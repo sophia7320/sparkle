@@ -1,0 +1,6 @@
+[package]
+name = "ostd"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

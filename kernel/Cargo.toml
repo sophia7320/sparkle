@@ -1,0 +1,8 @@
+[package]
+name = "sparkle-kernel"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ostd = { path = "../ostd" }
+sparkle-verified = { path = "../verified" }
