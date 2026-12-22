@@ -10,6 +10,10 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 - 支持 `riscv64` 与 `loongarch64` 架构，在 QEMU 上启动和运行；
 - 对关键组件使用 Verus 做形式化验证。
 
+## 路线图
+
+当前阶段目标与子里程碑见 `ROADMAP.md`：先通过初赛 `basic` 测试集，再依次推进 `busybox`、`lua`、`libc-test` 等测试集。
+
 ## 架构约束
 
 采用框内核（framekernel）架构：
@@ -24,10 +28,11 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 
 - 使用 Verus 验证关键算法与不变量，例如内存分配器、页表与地址空间、权限隔离、引用计数、锁与并发协议。
 - 验证代码位于 `verified/` crate，使用 `verus!` 宏编写，`#![no_std]`，依赖 `vstd`（`default-features = false`）。
-- 验证代码与可执行代码是同一份实现：`verified/` 既是 Verus 的验证对象，也作为普通 Rust 依赖被 `kernel/` 编译进内核，不维护独立的验证模型。
+- `verified/` 是独立的 Cargo 项目（不属于根 workspace），不被 `make all` 构建；内核构建不依赖任何第三方 crate，保证评测环境离线可编译。
+- 验证代码与可执行代码应共用同一份实现，不维护独立的验证模型。将 `verified/` 代码链接进内核时，必须先把 `vstd` 等第三方源码随仓库提交并配置离线构建（禁止构建时在线下载、禁止提交二进制文件）。
 - `verified/Cargo.toml` 中的 `vstd` 版本必须与本机安装的 Verus 版本一致。
 - 新增需要证明的内核算法或安全不变量时，优先放入 `verified/` 并给出 `requires` / `ensures` 规格。
-- 验证入口：`make verify`（调用 `cargo verus verify -p sparkle-verified`）。
+- 验证入口：`make verify`（在 `verified/` 中调用 `cargo verus verify`）。
 
 ## 目标平台
 
@@ -36,13 +41,29 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 | riscv64 | `riscv64gc-unknown-none-elf` | `virt` | `0x80200000` | OpenSBI |
 | loongarch64 | `loongarch64-unknown-none` | `virt` | `0x200000` | QEMU 直接加载 ELF |
 
+评测环境（`zhouzhouyi/os-contest:20260510`）默认工具链为 `nightly-2025-01-18`（rustc 1.86），已安装两架构 target。内核代码必须保持与该工具链兼容。
+
+## 评测约束
+
+- 评测在项目根目录执行 `make all`，必须生成根目录下的 ELF 文件 `kernel-rv` 与 `kernel-la`。
+- 评测用 QEMU 以 `-kernel kernel-rv` / `-kernel kernel-la` 启动，并附加 `-smp`、`-m`、`-drive`（EXT4 测试磁盘）、virtio-blk/net、`-icount`、`-no-reboot` 等参数；内核需在多核参数下正常启动。
+- 内核输出测试结果后必须主动关机（riscv64 通过 SBI SRST，loongarch64 通过 ACPI GED S5），使 QEMU 进程退出。
+- 评测 clone 仓库时会过滤所有隐藏文件与目录；构建不得依赖 `.cargo` 等隐藏目录，如确需使用需改名并在 Makefile 中处理。
+- 构建期间禁止在线下载依赖，禁止提交二进制第三方库；第三方库必须以源码形式随仓库提交。
+- 当前内核仅输出 `Hello, world!`，尚未实现磁盘扫描与测试脚本执行。
+
 ## 目录结构
 
 ```
 sparkle/
 ├── Cargo.toml              # workspace
 ├── Makefile                # 构建与 QEMU 运行入口
-├── verified/               # Verus 验证的 no_std 基础原语（同一份代码编入内核）
+├── ROADMAP.md              # 阶段目标与子里程碑进度
+├── doc/                    # 声明式项目文档（由独立文档 agent 管理，索引见 doc/README.md）
+│   ├── architecture.md     # 架构与模块划分
+│   ├── build.md            # 构建、运行与评测约束
+│   └── verification.md     # Verus 验证流程
+├── verified/               # 独立的 Verus 验证项目（不参与 make all）
 │   └── src/lib.rs          # 页对齐等已验证函数
 ├── ostd/                   # 操作系统标准库（全部 unsafe 所在处）
 │   └── src/
@@ -58,7 +79,7 @@ sparkle/
 ## 构建与运行
 
 ```sh
-make build              # 构建 riscv64 与 loongarch64 内核
+make all                # 构建并生成根目录下的 kernel-rv 与 kernel-la（评测入口）
 make verify             # 使用 Verus 验证 verified/ crate
 make run-riscv64        # 在 QEMU 上运行 riscv64 内核
 make run-loongarch64    # 在 QEMU 上运行 loongarch64 内核
@@ -73,5 +94,40 @@ make clean
 - 依赖必须适配 `no_std` 与目标架构，不引入无法验证或不必要的依赖。
 - 用户态 ABI 与系统调用以 Linux 兼容为目标，保持 POSIX 语义。
 - 涉及启动路径的改动必须实际在 QEMU 上验证两个架构。
-- 修改 `verified/` 后必须运行 `make verify`，再运行 `make build` 确认内核仍可构建。
+- 修改 `verified/` 后必须运行 `make verify`，再运行 `make all` 确认内核仍可构建。
+- 修改构建流程后必须用评测工具链（`CARGO="cargo +nightly-2025-01-18" make all`）和评测 QEMU 参数验证。
 - 不扩大当前任务范围；文档采用声明式写法，只描述当前事实、设计与约束。
+
+## 多 Agent 协作规范
+
+### 权限与区域
+
+- 每个 agent 只对被分派到的文件夹或文件有写入权限；权限必须在分派任务时显式指派，并同时列出可读路径。
+- 写入权限按区域互斥，同一文件同一时刻只有一个写者；扩权前必须释放原区域或等原持有者完成。
+- 共享文件（`Cargo.toml`、`Cargo.lock`、`Makefile`、`AGENTS.md`、`ROADMAP.md` 等）默认归主 agent 所有，agent 不得直接编辑，只能请求主 agent 修改。
+- `doc/` 目录由独立的文档 agent 统一管理；其他 agent 不得直接写入 `doc/`，文档变更需请求文档 agent。
+- agent 不得删除、重命名权限外的文件。
+
+### 接口与信息
+
+- 接口遵循最小、简洁的原则。
+- 主 agent 分派时提供共享接口契约：类型、签名、语义、错误处理、所有权/借用约束、内存布局。
+- agent 不得擅自修改接口契约；需要变更时提交变更请求（原因、期望签名、影响文件），由主 agent 裁决并统一更新。
+- 任务输入包含目标、非目标、接口契约、可写/可读路径、相关代码位置摘要与验收命令；agent 只持有最少够用信息，不重复扫描仓库；缺信息先询问，不猜测。
+
+### 阻塞与请求
+
+- 缺少所需资源（如未提供某个函数、需要新增接口）时，不得自行实现，也不得用临时 stub、mock 或重复实现绕过；必须向主 agent 或上层 agent 汇报并请求，阻塞等待请求完成后再继续。
+- 请求必须说明：缺失的接口/资源、期望的最小签名与语义、当前阻塞点、已完成且独立的部分。
+
+### 验证与完成
+
+- agent 只运行覆盖自身改动的窄检查（如单 crate 构建），不跑全仓库构建，不启动 QEMU；最终集成、两架构构建与评测风格 QEMU 验证由主 agent 在合并后统一执行。
+- agent 不修改生成物，不新增第三方依赖，不联网下载，不改全局工具链，不修改评测约束。
+- 完成报告包含：修改文件清单、对外接口/行为变化、已运行检查及结果、未解决问题与风险、需主 agent 集成的事项；未运行的验证必须明确标注。
+- 完成定义：指定工具链与目标编译通过、无新增 warning、符合接口契约、验收检查通过、无越权修改；否则视为未完成。
+
+### Git 与文档
+
+- agent 不执行 `git add`、`git commit`、`git checkout`、`git reset`、`git clean` 等操作，由主 agent 统一提交。
+- 文档改动遵循声明式写法，只描述当前事实、设计与约束，不写工作日志或过程叙事。

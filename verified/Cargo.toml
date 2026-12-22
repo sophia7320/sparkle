@@ -1,6 +1,8 @@
+[workspace]
+
 [package]
 name = "sparkle-verified"
-version.workspace = true
+version = "0.1.0"
 edition = "2021"
 
 [dependencies]
