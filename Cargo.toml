@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["ostd", "kernel"]
+members = ["ostd", "kernel", "virtio"]
 exclude = ["verified"]
 
 [workspace.package]

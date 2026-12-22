@@ -3,5 +3,9 @@ name = "sparkle-kernel"
 version.workspace = true
 edition.workspace = true
 
+[features]
+block-correctness = []
+
 [dependencies]
 ostd = { path = "../ostd" }
+virtio = { path = "../virtio" }
