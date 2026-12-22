@@ -59,7 +59,7 @@ check-block-rv: vendor-restore
 	@out=$$(timeout 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
 		-drive file=$(BLOCK_TEST_IMG_rv),if=none,format=raw,id=x0 \
-		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); echo "$$out"; echo "$$out" | grep -q "block correctness: OK"
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "block correctness: OK"
 
 check-block-la: vendor-restore
 	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-kernel --features block-correctness
@@ -67,7 +67,7 @@ check-block-la: vendor-restore
 	@out=$$(timeout 30 $(QEMU_loongarch64) -machine virt -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_loongarch64)/release/sparkle-kernel \
 		-drive file=$(BLOCK_TEST_IMG_la),if=none,format=raw,id=x0 \
-		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "block correctness: OK"
+		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "block correctness: OK"
 
 # Smoke test tier (milestone check): EXT4 image, mount, list root, read a known file.
 EXT4_ROOT := target/ext4-root
@@ -83,7 +83,7 @@ smoke-block-rv: vendor-restore
 	@out=$$(timeout 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
 		-drive file=$(BLOCK_SMOKE_IMG_rv),if=none,format=raw,id=x0 \
-		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); echo "$$out"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
 
 smoke-block-la: vendor-restore
 	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-kernel --features selftest
@@ -94,7 +94,7 @@ smoke-block-la: vendor-restore
 	@out=$$(timeout 30 $(QEMU_loongarch64) -machine virt -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_loongarch64)/release/sparkle-kernel \
 		-drive file=$(BLOCK_SMOKE_IMG_la),if=none,format=raw,id=x0 \
-		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
+		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
 
 clean:
 	$(CARGO) clean

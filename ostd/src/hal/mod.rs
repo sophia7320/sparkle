@@ -8,19 +8,19 @@
 mod riscv64;
 #[cfg(target_arch = "riscv64")]
 pub use riscv64::{
-    console_write, exit, fence, halt, pci_ecam, pci_mmio_window, virtio_mmio_slots,
+    console_write, exit, fence, halt, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
 };
 
 #[cfg(target_arch = "loongarch64")]
 mod loongarch64;
 #[cfg(target_arch = "loongarch64")]
 pub use loongarch64::{
-    console_write, exit, fence, halt, pci_ecam, pci_mmio_window, virtio_mmio_slots,
+    console_write, exit, fence, halt, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
 };
 
 #[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 mod host;
 #[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub use host::{
-    console_write, exit, fence, halt, pci_ecam, pci_mmio_window, virtio_mmio_slots,
+    console_write, exit, fence, halt, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
 };

@@ -85,6 +85,11 @@ pub fn virtio_mmio_slots() -> &'static [(usize, usize)] {
     &VIRTIO_MMIO_SLOTS
 }
 
+/// Physical RAM range reserved for page allocation as `(start, end)`.
+pub fn ram_range() -> (usize, usize) {
+    (0x8100_0000, 0x8200_0000)
+}
+
 /// PCI ECAM window as `(base, size)`, if available.
 pub fn pci_ecam() -> Option<(usize, usize)> {
     None

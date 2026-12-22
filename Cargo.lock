@@ -102,8 +102,18 @@ version = "0.1.0"
 dependencies = [
  "ext4-view",
  "ostd",
+ "sparkle-syscall-macros",
  "sparkle-tests",
  "virtio",
+]
+
+[[package]]
+name = "sparkle-syscall-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
 ]
 
 [[package]]

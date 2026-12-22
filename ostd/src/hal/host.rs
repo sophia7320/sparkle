@@ -20,6 +20,10 @@ pub fn virtio_mmio_slots() -> &'static [(usize, usize)] {
     &[]
 }
 
+pub fn ram_range() -> (usize, usize) {
+    (0, 0)
+}
+
 pub fn pci_ecam() -> Option<(usize, usize)> {
     None
 }

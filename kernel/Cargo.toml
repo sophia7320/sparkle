@@ -10,5 +10,6 @@ block-correctness = ["selftest"]
 [dependencies]
 ext4-view = { version = "=1.0.0", default-features = false }
 ostd = { path = "../ostd" }
+sparkle-syscall-macros = { path = "../syscall-macros" }
 sparkle-tests = { path = "../tests", optional = true }
 virtio = { path = "../virtio" }
