@@ -14,7 +14,7 @@
 
 ### 子里程碑
 
-- [ ] B0 存储与文件系统：virtio-blk（rv MMIO / la PCI）、EXT4 只读解析、目录遍历，能定位磁盘根目录的 `basic/`。
+- [x] B0 存储与文件系统：virtio-blk（rv MMIO / la PCI）、EXT4 只读解析、目录遍历，能定位磁盘根目录的 `basic/`。
 - [ ] B1 用户态执行：ELF64 静态加载器、用户页表、U/S 特权级切换、syscall 入口（rv `ecall` / la `syscall`）；先跑通 `write`、`exit`、`getpid`。
 - [ ] B2 进程与内存：`fork`、`clone`、`execve`、`wait`、`waitpid`、调度器、`brk`、`mmap`、`munmap`。
 - [ ] B3 VFS 与管道：`open`、`openat`、`read`、`write`、`close`、`dup`、`dup2`、`pipe`、`fstat`、`getcwd`、`chdir`、`getdents`、`mkdir_`、`unlink`，可写文件系统、`mount`、`umount`。

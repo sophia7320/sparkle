@@ -69,11 +69,25 @@ sparkle/
 │   └── src/
 │       ├── hal/            # 硬件抽象层：各架构启动、串口、关机、屏障、平台内存图
 │       │   └── linker/     # 各架构链接脚本
+│       ├── dma.rs          # 静态 DMA 池与 volatile 访问（Verus 已验证分配布局）
+│       ├── alloc.rs        # buddy_system_allocator 堆封装与全局分配器 facade
+│       ├── mmio.rs         # volatile MMIO 访问
 │       ├── console.rs      # print!/println!
 │       └── panic.rs        # panic handler
+├── virtio/                 # 安全 Rust 的 virtio-blk 驱动（Verus 已验证状态机与布局）
+├── vendor/                 # 离线第三方依赖（含 ext4-view、vstd 等）
 └── kernel/                 # 内核主体（安全 Rust）
     ├── build.rs            # 按架构注入 HAL 链接脚本
-    └── src/main.rs         # 内核入口 kernel_main
+    └── src/
+        ├── main.rs         # 内核入口 kernel_main：初始化后调用链接进来的 main
+        ├── kmain.rs        # 链接进来的 main（当前运行自测，后续接入真实内核流程）
+        ├── tests/          # 当前里程碑自测（block 正确性 / ext4 冒烟）
+        ├── fs/             # 文件系统：ext4_view 适配与挂载
+        ├── mm/             # 内存管理：全局分配器注册与初始化
+        ├── task/           # 任务与进程管理
+        ├── hal/            # 硬件抽象 facade（转发 ostd::hal）
+        ├── sync/           # 同步原语
+        └── syscall/        # 系统调用
 ```
 
 ## 构建与运行

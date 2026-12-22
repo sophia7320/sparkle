@@ -19,4 +19,8 @@ pub use loongarch64::{
 };
 
 #[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
-compile_error!("ostd only supports riscv64 and loongarch64");
+mod host;
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
+pub use host::{
+    console_write, exit, fence, halt, pci_ecam, pci_mmio_window, virtio_mmio_slots,
+};

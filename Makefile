@@ -70,26 +70,32 @@ check-block-la: vendor-restore
 		-drive file=$(BLOCK_TEST_IMG_la),if=none,format=raw,id=x0 \
 		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "block correctness: OK"
 
-# Smoke test tier (milestone check): EXT4 image, probe capacity and superblock magic.
+# Smoke test tier (milestone check): EXT4 image, mount, list root, read a known file.
+EXT4_ROOT := target/ext4-root
+
 smoke-block: smoke-block-rv smoke-block-la
 
 smoke-block-rv: vendor-restore
 	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel
+	rm -rf $(EXT4_ROOT) && mkdir -p $(EXT4_ROOT)/basic
+	printf 'sparkle-ext4-ok\n' > $(EXT4_ROOT)/basic/hello.txt
 	truncate -s 16M $(BLOCK_SMOKE_IMG_rv)
-	mkfs.ext4 -q -F $(BLOCK_SMOKE_IMG_rv)
+	mkfs.ext4 -q -F -d $(EXT4_ROOT) $(BLOCK_SMOKE_IMG_rv)
 	@out=$$(timeout 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
 		-drive file=$(BLOCK_SMOKE_IMG_rv),if=none,format=raw,id=x0 \
-		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); echo "$$out"; echo "$$out" | grep -q "ext4 superblock: OK"
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); echo "$$out"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
 
 smoke-block-la: vendor-restore
 	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-kernel
+	rm -rf $(EXT4_ROOT) && mkdir -p $(EXT4_ROOT)/basic
+	printf 'sparkle-ext4-ok\n' > $(EXT4_ROOT)/basic/hello.txt
 	truncate -s 16M $(BLOCK_SMOKE_IMG_la)
-	mkfs.ext4 -q -F $(BLOCK_SMOKE_IMG_la)
+	mkfs.ext4 -q -F -d $(EXT4_ROOT) $(BLOCK_SMOKE_IMG_la)
 	@out=$$(timeout 30 $(QEMU_loongarch64) -machine virt -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_loongarch64)/release/sparkle-kernel \
 		-drive file=$(BLOCK_SMOKE_IMG_la),if=none,format=raw,id=x0 \
-		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "ext4 superblock: OK"
+		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
 
 clean:
 	$(CARGO) clean
