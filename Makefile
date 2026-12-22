@@ -14,7 +14,7 @@ VENDOR_DIR := $(CURDIR)/vendor
 CARGO_VENDOR_ARGS := --config 'source.crates-io.replace-with="vendored-sources"' \
 	--config 'source.vendored-sources.directory="$(VENDOR_DIR)"'
 
-.PHONY: all build kernel-rv kernel-la vendor-restore verify verify-primitives verify-virtio \
+.PHONY: all build kernel-rv kernel-la vendor-restore verify verify-primitives verify-ostd verify-virtio \
 	run-riscv64 run-loongarch64 \
 	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la clean
 
@@ -44,6 +44,9 @@ verify: verify-primitives verify-virtio
 
 verify-primitives: vendor-restore
 	cd verified && $(CARGO) $(CARGO_VENDOR_ARGS) verus verify
+
+verify-ostd: vendor-restore
+	$(CARGO) $(CARGO_VENDOR_ARGS) verus verify -p ostd --target $(TARGET_riscv64)
 
 verify-virtio: vendor-restore
 	$(CARGO) $(CARGO_VENDOR_ARGS) verus verify -p virtio --target $(TARGET_riscv64)

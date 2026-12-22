@@ -4,3 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+vstd = { version = "=0.0.0-2026-12-20-0236", default-features = false }
+
+[package.metadata.verus]
+verify = true

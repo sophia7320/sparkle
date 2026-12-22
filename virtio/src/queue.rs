@@ -3,6 +3,7 @@ use ostd::sync::fence;
 use vstd::prelude::*;
 
 use crate::blk::BlockError;
+use crate::state::{begin, classify_used, finish, is_idle, BlkState, Outcome, UsedOutcome};
 
 verus! {
 
@@ -88,6 +89,7 @@ pub(crate) struct Queue {
     buf: DmaBuffer,
     avail_idx: u16,
     last_used_idx: u16,
+    state: BlkState,
 }
 
 impl Queue {
@@ -101,7 +103,16 @@ impl Queue {
             buf,
             avail_idx: 0,
             last_used_idx: 0,
+            state: BlkState::Idle,
         })
+    }
+
+    pub(crate) fn check_ready(&self) -> Result<(), BlockError> {
+        if is_idle(self.state) {
+            Ok(())
+        } else {
+            Err(BlockError::Io)
+        }
     }
 
     pub(crate) fn phys_addr(&self) -> usize {
@@ -124,7 +135,11 @@ impl Queue {
     }
 
     /// Publishes `head` in the available ring and advances `avail.idx`.
-    pub(crate) fn submit(&mut self, head: u16) {
+    pub(crate) fn submit(&mut self, head: u16) -> Result<(), BlockError> {
+        let Some(next_state) = begin(self.state) else {
+            return Err(BlockError::Io);
+        };
+        self.state = next_state;
         let slot = ring_slot(self.avail_idx);
         let off = avail_ring_offset(slot);
         self.buf.write_u16(off, head);
@@ -133,6 +148,7 @@ impl Queue {
         self.buf.write_u16(AVAIL_OFFSET + AVAIL_IDX_OFFSET, next);
         fence();
         self.avail_idx = next;
+        Ok(())
     }
 
     /// Waits for the single in-flight request to complete and validates its id.
@@ -146,17 +162,36 @@ impl Queue {
             core::hint::spin_loop();
         }
         if !done {
+            self.state = finish(self.state, Outcome::Timeout);
             return Err(BlockError::Timeout);
         }
         fence();
-        let slot = ring_slot(self.last_used_idx);
-        let entry = used_entry_offset(slot);
-        let id = self.buf.read_u32(entry);
-        let _len = self.buf.read_u32(entry + 4);
-        if id != 0 {
-            return Err(BlockError::Io);
+        let used_idx = self.buf.read_u16(USED_OFFSET + USED_IDX_OFFSET);
+        let expected = self.last_used_idx.wrapping_add(1);
+        let entry_id = if used_idx == expected {
+            let slot = ring_slot(self.last_used_idx);
+            let entry = used_entry_offset(slot);
+            let _len = self.buf.read_u32(entry + 4);
+            self.buf.read_u32(entry)
+        } else {
+            0
+        };
+        match classify_used(used_idx, self.last_used_idx, entry_id) {
+            UsedOutcome::Valid => {
+                self.last_used_idx = expected;
+                self.state = finish(self.state, Outcome::Completed);
+                Ok(())
+            }
+            UsedOutcome::BadId => {
+                self.last_used_idx = expected;
+                self.state = finish(self.state, Outcome::ProtocolViolation);
+                Err(BlockError::Io)
+            }
+            UsedOutcome::Jump => {
+                self.last_used_idx = used_idx;
+                self.state = finish(self.state, Outcome::ProtocolViolation);
+                Err(BlockError::Io)
+            }
         }
-        self.last_used_idx = self.last_used_idx.wrapping_add(1);
-        Ok(())
     }
 }

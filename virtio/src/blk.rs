@@ -156,6 +156,7 @@ impl VirtioBlk {
     }
 
     pub fn read_sectors(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        self.queue.check_ready()?;
         validate_request(sector, buf.len(), self.capacity)?;
         if buf.is_empty() {
             return Ok(());
@@ -166,6 +167,7 @@ impl VirtioBlk {
     }
 
     pub fn write_sectors(&mut self, sector: u64, buf: &[u8]) -> Result<(), BlockError> {
+        self.queue.check_ready()?;
         validate_request(sector, buf.len(), self.capacity)?;
         if buf.is_empty() {
             return Ok(());
@@ -201,7 +203,7 @@ impl VirtioBlk {
         self.queue
             .write_desc(2, status_phys, 1, VRING_DESC_F_WRITE, 0);
 
-        self.queue.submit(0);
+        self.queue.submit(0)?;
         self.transport.notify(0);
         self.queue.wait_used()?;
 
