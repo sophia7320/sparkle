@@ -1,12 +1,11 @@
+use ext4_view::{Ext4, Ext4Error};
 use ostd::println;
-use virtio::probe_block;
-
-use crate::fs;
+use virtio::{VirtioBlk, probe_block};
 
 const EXT4_SUPERBLOCK_MAGIC: u16 = 0xEF53;
 const EXT4_MAGIC_OFFSET: usize = 0x438;
 
-pub fn run() {
+pub fn run_ext4_smoke(mount: fn(VirtioBlk) -> Result<Ext4, Ext4Error>) {
     let Some(mut blk) = probe_block() else {
         println!("virtio-blk: not found");
         return;
@@ -32,11 +31,14 @@ pub fn run() {
         }
     }
 
-    run_ext4_smoke(blk);
+    run_ext4_smoke_inner(blk, mount);
 }
 
-fn run_ext4_smoke(blk: virtio::VirtioBlk) {
-    let filesystem = match fs::mount(blk) {
+fn run_ext4_smoke_inner(
+    blk: VirtioBlk,
+    mount: fn(VirtioBlk) -> Result<Ext4, Ext4Error>,
+) {
+    let filesystem = match mount(blk) {
         Ok(filesystem) => filesystem,
         Err(err) => {
             println!("ext4 mount: failed: {err}");

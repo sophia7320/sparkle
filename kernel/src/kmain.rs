@@ -1,7 +1,12 @@
 //! Linked-in kernel main flow.
 
 #[unsafe(no_mangle)]
-pub extern "C" fn main() -> ! {
-    crate::tests::run();
-    crate::hal::exit(0);
+pub extern "C" fn main() {
+    #[cfg(feature = "selftest")]
+    {
+        #[cfg(feature = "block-correctness")]
+        sparkle_tests::run_block_correctness();
+        #[cfg(not(feature = "block-correctness"))]
+        sparkle_tests::run_ext4_smoke(crate::fs::mount);
+    }
 }

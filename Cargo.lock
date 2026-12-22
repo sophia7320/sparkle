@@ -102,7 +102,24 @@ version = "0.1.0"
 dependencies = [
  "ext4-view",
  "ostd",
+ "sparkle-tests",
  "virtio",
+]
+
+[[package]]
+name = "sparkle-tests"
+version = "0.1.0"
+dependencies = [
+ "ext4-view",
+ "ostd",
+ "virtio",
+]
+
+[[package]]
+name = "sparkle-verified"
+version = "0.1.0"
+dependencies = [
+ "vstd",
 ]
 
 [[package]]

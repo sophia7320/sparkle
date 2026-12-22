@@ -14,7 +14,7 @@ VENDOR_DIR := $(CURDIR)/vendor
 CARGO_VENDOR_ARGS := --config 'source.crates-io.replace-with="vendored-sources"' \
 	--config 'source.vendored-sources.directory="$(VENDOR_DIR)"'
 
-.PHONY: all build kernel-rv kernel-la vendor-restore verify verify-primitives verify-ostd verify-virtio \
+.PHONY: all build kernel-rv kernel-la vendor-restore verify verify-fast verify-full \
 	run-riscv64 run-loongarch64 \
 	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la clean
 
@@ -40,16 +40,15 @@ run-riscv64: kernel-rv
 run-loongarch64: kernel-la
 	$(QEMU_loongarch64) -machine virt -nographic -kernel kernel-la
 
-verify: verify-primitives verify-virtio
+# Fast path: verify workspace crates only (skip re-verifying vendored vstd).
+verify: verify-fast
 
-verify-primitives: vendor-restore
-	cd verified && $(CARGO) $(CARGO_VENDOR_ARGS) verus verify
+verify-fast: vendor-restore
+	$(CARGO) $(CARGO_VENDOR_ARGS) verus focus -p sparkle-verified -p ostd -p virtio --target $(TARGET_riscv64)
 
-verify-ostd: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) verus verify -p ostd --target $(TARGET_riscv64)
-
-verify-virtio: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) verus verify -p virtio --target $(TARGET_riscv64)
+# Full path: also verify vendored vstd.
+verify-full: vendor-restore
+	$(CARGO) $(CARGO_VENDOR_ARGS) verus verify -p sparkle-verified -p ostd -p virtio --target $(TARGET_riscv64)
 
 # Correctness test tier (default development test): blank raw disk, read/write/error paths.
 check-block: check-block-rv check-block-la
@@ -76,7 +75,7 @@ EXT4_ROOT := target/ext4-root
 smoke-block: smoke-block-rv smoke-block-la
 
 smoke-block-rv: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel
+	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel --features selftest
 	rm -rf $(EXT4_ROOT) && mkdir -p $(EXT4_ROOT)/basic
 	printf 'sparkle-ext4-ok\n' > $(EXT4_ROOT)/basic/hello.txt
 	truncate -s 16M $(BLOCK_SMOKE_IMG_rv)
@@ -87,7 +86,7 @@ smoke-block-rv: vendor-restore
 		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); echo "$$out"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
 
 smoke-block-la: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-kernel
+	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-kernel --features selftest
 	rm -rf $(EXT4_ROOT) && mkdir -p $(EXT4_ROOT)/basic
 	printf 'sparkle-ext4-ok\n' > $(EXT4_ROOT)/basic/hello.txt
 	truncate -s 16M $(BLOCK_SMOKE_IMG_la)

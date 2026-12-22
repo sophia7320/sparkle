@@ -12,14 +12,14 @@ mod mm;
 mod sync;
 mod syscall;
 mod task;
-mod tests;
 
 unsafe extern "C" {
-    fn main() -> !;
+    fn main();
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_main() -> ! {
     mm::init();
-    unsafe { main() }
+    unsafe { main() };
+    hal::exit(0)
 }

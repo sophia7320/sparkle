@@ -63,7 +63,7 @@ sparkle/
 │   ├── architecture.md     # 架构与模块划分
 │   ├── build.md            # 构建、运行与评测约束
 │   └── verification.md     # Verus 验证流程
-├── verified/               # 独立的 Verus 验证项目（不参与 make all）
+├── verified/               # Verus 验证 crate（workspace 成员，不参与 make all）
 │   └── src/lib.rs          # 页对齐等已验证函数
 ├── ostd/                   # 操作系统标准库（全部 unsafe 所在处）
 │   └── src/
@@ -75,13 +75,14 @@ sparkle/
 │       ├── console.rs      # print!/println!
 │       └── panic.rs        # panic handler
 ├── virtio/                 # 安全 Rust 的 virtio-blk 驱动（Verus 已验证状态机与布局）
+├── tests/                  # 独立自测 crate（sparkle-tests，通过 kernel 的 selftest feature 链接）
+│   └── src/                # block 正确性与 ext4 冒烟测试
 ├── vendor/                 # 离线第三方依赖（含 ext4-view、vstd 等）
 └── kernel/                 # 内核主体（安全 Rust）
     ├── build.rs            # 按架构注入 HAL 链接脚本
     └── src/
-        ├── main.rs         # 内核入口 kernel_main：初始化后调用链接进来的 main
-        ├── kmain.rs        # 链接进来的 main（当前运行自测，后续接入真实内核流程）
-        ├── tests/          # 当前里程碑自测（block 正确性 / ext4 冒烟）
+        ├── main.rs         # 内核入口 kernel_main：初始化后调用链接进来的 main，末尾 exit
+        ├── kmain.rs        # 链接进来的 main（selftest feature 下调用自测 crate）
         ├── fs/             # 文件系统：ext4_view 适配与挂载
         ├── mm/             # 内存管理：全局分配器注册与初始化
         ├── task/           # 任务与进程管理
@@ -94,7 +95,8 @@ sparkle/
 
 ```sh
 make all                # 构建并生成根目录下的 kernel-rv 与 kernel-la（评测入口）
-make verify             # 使用 Verus 验证 verified/ crate
+make verify             # 快速验证：Verus focus 验证 workspace 内三个 crate（跳过 vstd 重验证）
+make verify-full        # 完整验证：连同 vendored vstd 一起验证
 make run-riscv64        # 在 QEMU 上运行 riscv64 内核
 make run-loongarch64    # 在 QEMU 上运行 loongarch64 内核
 make clean
@@ -108,7 +110,7 @@ make clean
 - 依赖必须适配 `no_std` 与目标架构，不引入无法验证或不必要的依赖。
 - 用户态 ABI 与系统调用以 Linux 兼容为目标，保持 POSIX 语义。
 - 涉及启动路径的改动必须实际在 QEMU 上验证两个架构。
-- 修改 `verified/` 后必须运行 `make verify`，再运行 `make all` 确认内核仍可构建。
+- 修改 `verified/`、`ostd` 或 `virtio` 后必须运行 `make verify`，再运行 `make all` 确认内核仍可构建；修改 vendored 依赖时运行 `make verify-full`。
 - 修改构建流程后必须用评测工具链（`CARGO="cargo +nightly-2025-01-18" make all`）和评测 QEMU 参数验证。
 - 不扩大当前任务范围；文档采用声明式写法，只描述当前事实、设计与约束。
 

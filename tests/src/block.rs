@@ -1,15 +1,15 @@
 use ostd::println;
 use virtio::{BlockError, SECTOR_SIZE, probe_block};
 
-pub fn run() {
-    if run_block_correctness() {
+pub fn run_block_correctness() {
+    if check_block_correctness() {
         println!("block correctness: OK");
     } else {
         println!("block correctness: FAILED");
     }
 }
 
-fn run_block_correctness() -> bool {
+fn check_block_correctness() -> bool {
     let Some(mut blk) = probe_block() else {
         println!("block correctness: no virtio-blk device");
         return false;

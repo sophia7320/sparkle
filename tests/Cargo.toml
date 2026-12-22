@@ -1,0 +1,9 @@
+[package]
+name = "sparkle-tests"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ext4-view = { version = "=1.0.0", default-features = false }
+ostd = { path = "../ostd" }
+virtio = { path = "../virtio" }

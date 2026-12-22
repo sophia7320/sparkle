@@ -4,9 +4,11 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-block-correctness = []
+selftest = ["dep:sparkle-tests"]
+block-correctness = ["selftest"]
 
 [dependencies]
 ext4-view = { version = "=1.0.0", default-features = false }
 ostd = { path = "../ostd" }
+sparkle-tests = { path = "../tests", optional = true }
 virtio = { path = "../virtio" }

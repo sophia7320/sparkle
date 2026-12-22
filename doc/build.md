@@ -10,23 +10,32 @@
 
 | 目标 | 说明 |
 | --- | --- |
-| `make all` | 评测入口：构建并生成根目录下的 `kernel-rv` 与 `kernel-la`（ELF） |
+| `make all` | 评测入口：构建并生成根目录下的 `kernel-rv` 与 `kernel-la`（ELF），不链接测试 |
 | `make build` | 同 `all` |
 | `make kernel-rv` | 构建 riscv64 内核并复制为 `kernel-rv` |
 | `make kernel-la` | 构建 loongarch64 内核并复制为 `kernel-la` |
-| `make verify` | 在 `verified/` 中运行 `cargo verus verify` |
+| `make verify` | 等价于 `make verify-fast`，用 `cargo verus focus` 验证工作区包 `sparkle-verified`、`ostd`、`virtio` |
+| `make verify-fast` | 同 `verify`，跳过重新验证 vendored `vstd` |
+| `make verify-full` | 用 `cargo verus verify` 验证同样三个包，同时验证 vendored `vstd` |
+| `make check-block` | 块设备正确性测试（默认测试层）：以 `--features block-correctness` 构建并运行双架构测试 |
+| `make smoke-block` | 块设备 smoke 测试：以 `--features selftest` 构建，挂载 EXT4 镜像并读取文件 |
 | `make run-riscv64` | 在 QEMU 中运行 `kernel-rv` |
 | `make run-loongarch64` | 在 QEMU 中运行 `kernel-la` |
 | `make clean` | 清理构建产物与 `kernel-rv`、`kernel-la` |
+
+`check-block` 与 `smoke-block` 各有 `-rv` / `-la` 子目标；`block-correctness` feature 隐含启用 `selftest`。构建与验证目标均依赖 `vendor-restore`，并传入 `source.crates-io` 替换为 `source.vendored-sources` 的 Cargo 配置以使用 `vendor/`。
 
 可使用 `CARGO="cargo +nightly-2025-01-18" make all` 以评测工具链构建。
 
 ## 构建流程
 
+- 根 workspace 成员：`ostd`、`kernel`、`virtio`、`tests`、`verified`。
+- `kernel` 依赖 `ext4-view` 1.0.0、`ostd`、`virtio`，以及可选的 `sparkle-tests`；`kernel/src/fs/ext4.rs` 通过只读 `ext4-view` 访问文件系统。
+- `ostd` 的堆分配器使用 `buddy_system_allocator` 的 `LockedHeap<32>`。
+- 第三方 crate（含 `ext4-view`、`buddy_system_allocator`、`vstd`）以源码形式位于 `vendor/`，离线构建；评测 clone 过滤隐藏文件，`vendor-restore` 从 `vendor-hidden.tar` 恢复 `vendor/` 的隐藏元数据。
 - `kernel/build.rs` 按目标架构注入链接脚本 `ostd/src/hal/linker/<arch>.ld` 与 `--gc-sections`。
 - 链接地址：riscv64 `0x80200000`，loongarch64 `0x200000`。
 - 构建产物为静态 ELF，不依赖动态链接器。
-- 内核 workspace 只包含 `ostd` 与 `kernel`，无第三方依赖，可离线构建。
 
 ## 评测约束
 
@@ -39,4 +48,4 @@
 
 ## 当前行为
 
-内核启动后在串口输出 `Hello, world!`，随后主动关机，QEMU 退出码为 0。
+`make all` 构建的内核不链接测试：`kernel_main` 初始化堆后调用空的 `main`，随后主动关机，QEMU 退出码为 0。`check-block` 与 `smoke-block` 构建的内核在 `selftest` 下运行对应测试。
