@@ -27,6 +27,18 @@ global_asm!(
 
 const UART0: *mut u8 = 0x1000_0000 as *mut u8;
 
+/// Virtio-mmio slots exposed by QEMU `virt`.
+const VIRTIO_MMIO_SLOTS: [(usize, usize); 8] = [
+    (0x1000_1000, 0x1000),
+    (0x1000_2000, 0x1000),
+    (0x1000_3000, 0x1000),
+    (0x1000_4000, 0x1000),
+    (0x1000_5000, 0x1000),
+    (0x1000_6000, 0x1000),
+    (0x1000_7000, 0x1000),
+    (0x1000_8000, 0x1000),
+];
+
 pub fn console_write(s: &str) {
     for &byte in s.as_bytes() {
         unsafe {
@@ -58,4 +70,27 @@ pub fn halt() -> ! {
             core::arch::asm!("wfi", options(nomem, nostack));
         }
     }
+}
+
+/// Full memory fence with compiler barrier semantics.
+pub fn fence() {
+    unsafe {
+        core::arch::asm!("fence", options(nostack));
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Virtio-mmio slots as `(base, length)` pairs.
+pub fn virtio_mmio_slots() -> &'static [(usize, usize)] {
+    &VIRTIO_MMIO_SLOTS
+}
+
+/// PCI ECAM window as `(base, size)`, if available.
+pub fn pci_ecam() -> Option<(usize, usize)> {
+    None
+}
+
+/// PCI MMIO window as `(base, size)`, if available.
+pub fn pci_mmio_window() -> Option<(usize, usize)> {
+    None
 }

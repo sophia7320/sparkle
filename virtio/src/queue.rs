@@ -1,5 +1,5 @@
 use ostd::dma::DmaBuffer;
-use ostd::sync::fence;
+use ostd::hal::fence;
 use vstd::prelude::*;
 
 use crate::blk::BlockError;

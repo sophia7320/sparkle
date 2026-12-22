@@ -23,7 +23,7 @@
 
 ## 构建流程
 
-- `kernel/build.rs` 按目标架构注入链接脚本 `kernel/linker/<arch>.ld` 与 `--gc-sections`。
+- `kernel/build.rs` 按目标架构注入链接脚本 `ostd/src/hal/linker/<arch>.ld` 与 `--gc-sections`。
 - 链接地址：riscv64 `0x80200000`，loongarch64 `0x200000`。
 - 构建产物为静态 ELF，不依赖动态链接器。
 - 内核 workspace 只包含 `ostd` 与 `kernel`，无第三方依赖，可离线构建。

@@ -1,5 +1,5 @@
 use ostd::mmio::MmioRegion;
-use ostd::platform::virtio_mmio_slots;
+use ostd::hal::virtio_mmio_slots;
 
 use super::Transport;
 

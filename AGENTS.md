@@ -67,12 +67,12 @@ sparkle/
 │   └── src/lib.rs          # 页对齐等已验证函数
 ├── ostd/                   # 操作系统标准库（全部 unsafe 所在处）
 │   └── src/
-│       ├── arch/           # riscv64 / loongarch64 启动、串口、关机
+│       ├── hal/            # 硬件抽象层：各架构启动、串口、关机、屏障、平台内存图
+│       │   └── linker/     # 各架构链接脚本
 │       ├── console.rs      # print!/println!
 │       └── panic.rs        # panic handler
 └── kernel/                 # 内核主体（安全 Rust）
-    ├── build.rs            # 按架构注入链接脚本
-    ├── linker/             # 各架构链接脚本
+    ├── build.rs            # 按架构注入 HAL 链接脚本
     └── src/main.rs         # 内核入口 kernel_main
 ```
 

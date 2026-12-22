@@ -25,7 +25,7 @@ pub extern "C" fn kernel_main() -> ! {
     {
         run_block_smoke();
     }
-    ostd::arch::exit(0);
+    ostd::hal::exit(0);
 }
 
 #[cfg(not(feature = "block-correctness"))]

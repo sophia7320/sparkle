@@ -1,9 +1,9 @@
 use core::panic::PanicInfo;
 
-use crate::{arch, println};
+use crate::{hal, println};
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     println!("kernel panic: {info}");
-    arch::halt();
+    hal::halt();
 }

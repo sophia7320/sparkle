@@ -1,13 +1,13 @@
 use core::fmt::{self, Write};
 
-use crate::arch;
+use crate::hal;
 
 pub fn write_fmt(args: fmt::Arguments<'_>) {
     struct Writer;
 
     impl Write for Writer {
         fn write_str(&mut self, s: &str) -> fmt::Result {
-            arch::console_write(s);
+            hal::console_write(s);
             Ok(())
         }
     }

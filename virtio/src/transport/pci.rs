@@ -37,8 +37,8 @@ impl PciTransport {
     }
 
     pub(crate) fn probe() -> Option<Self> {
-        let (ecam_base, ecam_size) = ostd::platform::pci_ecam()?;
-        let (win_base, win_size) = ostd::platform::pci_mmio_window()?;
+        let (ecam_base, ecam_size) = ostd::hal::pci_ecam()?;
+        let (win_base, win_size) = ostd::hal::pci_mmio_window()?;
         let ecam = MmioRegion::new(ecam_base, ecam_size);
 
         let dev_off = Self::find_device(&ecam)?;

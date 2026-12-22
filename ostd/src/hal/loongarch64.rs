@@ -52,3 +52,26 @@ pub fn halt() -> ! {
         core::hint::spin_loop();
     }
 }
+
+/// Full memory fence with compiler barrier semantics.
+pub fn fence() {
+    unsafe {
+        core::arch::asm!("dbar 0", options(nostack));
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Virtio-mmio slots as `(base, length)` pairs (none known yet).
+pub fn virtio_mmio_slots() -> &'static [(usize, usize)] {
+    &[]
+}
+
+/// PCI ECAM window as `(base, size)`.
+pub fn pci_ecam() -> Option<(usize, usize)> {
+    Some((0x2000_0000, 0x0800_0000))
+}
+
+/// PCI MMIO window as `(base, size)`.
+pub fn pci_mmio_window() -> Option<(usize, usize)> {
+    Some((0x4000_0000, 0x4000_0000))
+}
