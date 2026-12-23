@@ -3,17 +3,17 @@ use crate::syscall::syscall_api;
 const EBADF: isize = -9;
 const EFAULT: isize = -14;
 const EINVAL: isize = -22;
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+#[cfg(target_arch = "riscv64")]
 const ENOENT: isize = -2;
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+#[cfg(target_arch = "riscv64")]
 const ENOTDIR: isize = -20;
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+#[cfg(target_arch = "riscv64")]
 const EEXIST: isize = -17;
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+#[cfg(target_arch = "riscv64")]
 const ERANGE: isize = -34;
-#[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+#[cfg(not(target_arch = "riscv64"))]
 const ENOSYS: isize = -38;
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+#[cfg(target_arch = "riscv64")]
 const ENOMEM: isize = -12;
 
 #[syscall_api]
@@ -24,11 +24,11 @@ mod handlers {
 
     #[syscall(GetCwd, 17)]
     pub fn sys_getcwd(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::getcwd_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -37,11 +37,11 @@ mod handlers {
 
     #[syscall(Dup, 23)]
     pub fn sys_dup(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::dup_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -50,11 +50,11 @@ mod handlers {
 
     #[syscall(Dup3, 24)]
     pub fn sys_dup3(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::dup3_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -63,11 +63,11 @@ mod handlers {
 
     #[syscall(MkdirAt, 34)]
     pub fn sys_mkdirat(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::mkdirat_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -76,11 +76,11 @@ mod handlers {
 
     #[syscall(UnlinkAt, 35)]
     pub fn sys_unlinkat(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::unlinkat_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -89,11 +89,11 @@ mod handlers {
 
     #[syscall(Umount2, 39)]
     pub fn sys_umount2(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::umount2_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -102,11 +102,11 @@ mod handlers {
 
     #[syscall(Mount, 40)]
     pub fn sys_mount(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::mount_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -115,11 +115,11 @@ mod handlers {
 
     #[syscall(Chdir, 49)]
     pub fn sys_chdir(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::chdir_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -128,11 +128,11 @@ mod handlers {
 
     #[syscall(OpenAt, 56)]
     pub fn sys_openat(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::openat_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -141,11 +141,11 @@ mod handlers {
 
     #[syscall(Close, 57)]
     pub fn sys_close(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::close_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -154,11 +154,11 @@ mod handlers {
 
     #[syscall(Pipe2, 59)]
     pub fn sys_pipe2(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::pipe2_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -167,11 +167,11 @@ mod handlers {
 
     #[syscall(GetDents64, 61)]
     pub fn sys_getdents64(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::getdents64_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -180,11 +180,11 @@ mod handlers {
 
     #[syscall(Read, 63)]
     pub fn sys_read(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::read_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -193,14 +193,14 @@ mod handlers {
 
     #[syscall(Write, 64)]
     pub fn sys_write(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::write_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let fd = args.args[0];
-            let addr = args.args[1];
+            let addr = ostd::mm::UserAddr::from_usize(args.args[1]);
             let len = args.args[2];
             if fd != 1 && fd != 2 {
                 return EBADF;
@@ -215,7 +215,7 @@ mod handlers {
             let mut done = 0usize;
             while done < len {
                 let chunk = core::cmp::min(len - done, buf.len());
-                let Some(va) = addr.checked_add(done) else {
+                let Some(va) = ostd::mm::MemoryAddr::checked_add(addr, done) else {
                     return EFAULT;
                 };
                 if !ostd::mm::copy_from_user(va, &mut buf[..chunk]) {
@@ -230,11 +230,11 @@ mod handlers {
 
     #[syscall(Fstat, 80)]
     pub fn sys_fstat(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             super::fstat_impl(args)
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
             ENOSYS
@@ -244,8 +244,8 @@ mod handlers {
 
 pub use handlers::*;
 
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
-mod basic_impl {
+#[cfg(target_arch = "riscv64")]
+mod sys_impl {
     use super::*;
     use crate::fs::vfs::{normalize, with_vfs};
     use crate::syscall::{SyscallArgs, SyscallResult, read_user_cstring};
@@ -253,6 +253,7 @@ mod basic_impl {
     use alloc::string::{String, ToString};
     use alloc::vec;
     use alloc::vec::Vec;
+    use ostd::mm::{MemoryAddr, UserAddr};
 
     const AT_FDCWD: isize = -100;
     const O_ACCMODE: usize = 3;
@@ -266,23 +267,25 @@ mod basic_impl {
         } else {
             let fd = usize::try_from(dirfd).ok()?;
             with_current_process(|proc| match proc.get_fd(fd) {
-                Some(FdKind::Dir { path }) => Some(path.clone()),
+                Some(FdKind::Dir { path, .. }) => Some(path.clone()),
                 _ => None,
             })??
         };
         Some(normalize(&base, path))
     }
 
-    fn copy_to_user(addr: usize, data: &[u8]) -> bool {
+    fn copy_to_user(addr: UserAddr, data: &[u8]) -> bool {
         ostd::mm::copy_to_user(addr, data)
     }
 
-    fn copy_from_user(addr: usize, data: &mut [u8]) -> bool {
+    fn copy_from_user(addr: UserAddr, data: &mut [u8]) -> bool {
         ostd::mm::copy_from_user(addr, data)
     }
 
     pub fn openat_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(path) = read_user_cstring(args.args[1] as usize) else {
+        let Some(path) =
+            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[1]))
+        else {
             return EFAULT;
         };
         let flags = args.args[2] as usize;
@@ -295,7 +298,10 @@ mod basic_impl {
         let result = with_vfs(|vfs| {
             if flags & O_DIRECTORY != 0 {
                 if vfs.is_dir(&canonical) {
-                    return Ok(FdKind::Dir { path: canonical.clone() });
+                    return Ok(FdKind::Dir {
+                        path: canonical.clone(),
+                        offset: 0,
+                    });
                 }
                 if vfs.exists(&canonical) {
                     return Err(ENOTDIR);
@@ -303,7 +309,10 @@ mod basic_impl {
                 return Err(ENOENT);
             }
             if vfs.is_dir(&canonical) {
-                return Ok(FdKind::Dir { path: canonical.clone() });
+                return Ok(FdKind::Dir {
+                    path: canonical.clone(),
+                    offset: 0,
+                });
             }
             if vfs.exists(&canonical) {
                 return Ok(FdKind::File {
@@ -379,7 +388,7 @@ mod basic_impl {
     }
 
     pub fn pipe2_impl(args: &SyscallArgs) -> SyscallResult {
-        let addr = args.args[0];
+        let addr = UserAddr::from_usize(args.args[0]);
         let Some(id) = with_vfs(|vfs| vfs.create_pipe()) else {
             return ENOMEM;
         };
@@ -402,7 +411,7 @@ mod basic_impl {
 
     pub fn read_impl(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
-        let addr = args.args[1];
+        let addr = UserAddr::from_usize(args.args[1]);
         let len = args.args[2];
         let kind = with_current_process(|proc| proc.get_fd(fd).cloned());
         let Some(Some(kind)) = kind else {
@@ -469,7 +478,7 @@ mod basic_impl {
 
     pub fn write_impl(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
-        let addr = args.args[1];
+        let addr = UserAddr::from_usize(args.args[1]);
         let len = args.args[2];
         let kind = with_current_process(|proc| proc.get_fd(fd).cloned());
         let Some(Some(kind)) = kind else {
@@ -561,7 +570,7 @@ mod basic_impl {
 
     pub fn fstat_impl(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
-        let addr = args.args[1];
+        let addr = UserAddr::from_usize(args.args[1]);
         let kind = with_current_process(|proc| proc.get_fd(fd).cloned());
         let Some(Some(kind)) = kind else {
             return EBADF;
@@ -569,7 +578,7 @@ mod basic_impl {
         let (mode, nlink, size, inode) = match kind {
             FdKind::Stdin | FdKind::Stdout | FdKind::Stderr => (0o020666u32, 1u32, 0u64, 0u64),
             FdKind::PipeRead(_) | FdKind::PipeWrite(_) => (0o010600u32, 1u32, 0u64, 0u64),
-            FdKind::Dir { path } | FdKind::File { path, .. } => {
+            FdKind::Dir { path, .. } | FdKind::File { path, .. } => {
                 let meta = with_vfs(|vfs| vfs.metadata(&path)).flatten();
                 let Some(meta) = meta else {
                     return ENOENT;
@@ -592,7 +601,7 @@ mod basic_impl {
     }
 
     pub fn getcwd_impl(args: &SyscallArgs) -> SyscallResult {
-        let buf = args.args[0];
+        let buf = UserAddr::from_usize(args.args[0]);
         let size = args.args[1];
         let Some(cwd) = with_current_process(|proc| proc.cwd.clone()) else {
             return EINVAL;
@@ -601,14 +610,16 @@ mod basic_impl {
         if size <= bytes.len() {
             return ERANGE;
         }
-        if !copy_to_user(buf, bytes) || !copy_to_user(buf + bytes.len(), &[0]) {
+        if !copy_to_user(buf, bytes) || !copy_to_user(buf.add(bytes.len()), &[0]) {
             return EFAULT;
         }
-        buf as isize
+        buf.as_usize() as isize
     }
 
     pub fn chdir_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(path) = read_user_cstring(args.args[0] as usize) else {
+        let Some(path) =
+            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[0]))
+        else {
             return EFAULT;
         };
         let Some(canonical) = resolve_at(AT_FDCWD, &path) else {
@@ -623,7 +634,9 @@ mod basic_impl {
     }
 
     pub fn mkdirat_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(path) = read_user_cstring(args.args[1] as usize) else {
+        let Some(path) =
+            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[1]))
+        else {
             return EFAULT;
         };
         let Some(canonical) = resolve_at(args.args[0] as isize, &path) else {
@@ -639,7 +652,9 @@ mod basic_impl {
     }
 
     pub fn unlinkat_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(path) = read_user_cstring(args.args[1] as usize) else {
+        let Some(path) =
+            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[1]))
+        else {
             return EFAULT;
         };
         let Some(canonical) = resolve_at(args.args[0] as isize, &path) else {
@@ -651,10 +666,10 @@ mod basic_impl {
 
     pub fn getdents64_impl(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
-        let addr = args.args[1];
+        let addr = UserAddr::from_usize(args.args[1]);
         let len = args.args[2];
         let kind = with_current_process(|proc| proc.get_fd(fd).cloned());
-        let Some(Some(FdKind::Dir { path })) = kind else {
+        let Some(Some(FdKind::Dir { path, offset })) = kind else {
             return EBADF;
         };
         let entries = with_vfs(|vfs| vfs.list_dir(&path));
@@ -666,7 +681,8 @@ mod basic_impl {
         all.push((".".to_string(), true));
         all.push(("..".to_string(), true));
         all.extend(entries);
-        for (index, (name, is_dir)) in all.into_iter().enumerate() {
+        let mut consumed = 0usize;
+        for (index, (name, is_dir)) in all.into_iter().enumerate().skip(offset) {
             let name_bytes = name.as_bytes();
             let record_len = (19 + name_bytes.len() + 1 + 7) & !7;
             if output.len() + record_len > len {
@@ -680,6 +696,14 @@ mod basic_impl {
                 .copy_from_slice(&(record_len as u16).to_le_bytes());
             output[start + 18] = if is_dir { 4 } else { 8 };
             output[start + 19..start + 19 + name_bytes.len()].copy_from_slice(name_bytes);
+            consumed += 1;
+        }
+        if consumed > 0 {
+            with_current_process(|proc| {
+                if let Some(FdKind::Dir { offset, .. }) = proc.get_fd_mut(fd) {
+                    *offset += consumed;
+                }
+            });
         }
         if !copy_to_user(addr, &output) {
             return EFAULT;
@@ -688,13 +712,19 @@ mod basic_impl {
     }
 
     pub fn mount_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(_special) = read_user_cstring(args.args[0] as usize) else {
+        let Some(_special) =
+            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[0]))
+        else {
             return EFAULT;
         };
-        let Some(dir) = read_user_cstring(args.args[1] as usize) else {
+        let Some(dir) =
+            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[1]))
+        else {
             return EFAULT;
         };
-        let Some(fstype) = read_user_cstring(args.args[2] as usize) else {
+        let Some(fstype) =
+            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[2]))
+        else {
             return EFAULT;
         };
         let _ = fstype;
@@ -709,7 +739,9 @@ mod basic_impl {
     }
 
     pub fn umount2_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(target) = read_user_cstring(args.args[0] as usize) else {
+        let Some(target) =
+            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[0]))
+        else {
             return EFAULT;
         };
         let Some(canonical) = resolve_at(AT_FDCWD, &target) else {
@@ -723,5 +755,5 @@ mod basic_impl {
     }
 }
 
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
-use basic_impl::*;
+#[cfg(target_arch = "riscv64")]
+use sys_impl::*;

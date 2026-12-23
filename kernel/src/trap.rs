@@ -6,9 +6,9 @@ use sparkle_console::println;
 pub extern "C" fn __sparkle_trap_rust(frame: &mut TrapFrame) {
     if frame.is_syscall() {
         let args = frame.syscall_args();
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         frame.advance_sepc(4);
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         crate::task::process::prepare_syscall(frame);
         let result = crate::syscall::sparkle_syscall_dispatch(
             frame.syscall_number(),
@@ -19,12 +19,12 @@ pub extern "C" fn __sparkle_trap_rust(frame: &mut TrapFrame) {
             args[4],
             args[5],
         );
-        #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+        #[cfg(target_arch = "riscv64")]
         {
             crate::task::process::finish_syscall(frame, result);
             return;
         }
-        #[cfg(not(all(feature = "basic-test", target_arch = "riscv64")))]
+        #[cfg(not(target_arch = "riscv64"))]
         {
             frame.set_syscall_return(result);
             frame.advance_sepc(4);

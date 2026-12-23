@@ -1,6 +1,6 @@
 //! In-memory writable VFS imported from the read-only ext4 root image.
 //!
-//! The basic test suite needs create/write/unlink/directory operations while
+//! User processes need create/write/unlink/directory operations while
 //! the kernel block layer is still read-only. The filesystem is therefore
 //! snapshotted into kernel memory at boot, and all subsequent mutation stays in
 //! this in-memory tree.

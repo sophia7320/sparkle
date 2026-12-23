@@ -2,18 +2,12 @@
 
 pub mod api;
 
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
-mod basic;
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+#[cfg(target_arch = "riscv64")]
 mod elf;
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+#[cfg(target_arch = "riscv64")]
 pub(crate) mod process;
+#[cfg(target_arch = "riscv64")]
+mod init;
 
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
-pub use basic::run_basic_suite;
-
-#[cfg(feature = "user-smoke")]
-mod user;
-
-#[cfg(feature = "user-smoke")]
-pub use user::run_user_test;
+#[cfg(target_arch = "riscv64")]
+pub use init::run_init;

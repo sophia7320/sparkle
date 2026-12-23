@@ -1,5 +1,6 @@
-use ostd::mmio::MmioRegion;
 use ostd::hal::virtio_mmio_slots;
+use ostd::mm::PhysAddr;
+use ostd::mmio::MmioRegion;
 
 use super::Transport;
 
@@ -89,26 +90,26 @@ impl Transport for MmioTransport {
         &mut self,
         queue: u16,
         size: u16,
-        desc_phys: usize,
-        avail_phys: usize,
-        used_phys: usize,
+        desc_phys: PhysAddr,
+        avail_phys: PhysAddr,
+        used_phys: PhysAddr,
     ) {
         self.region.write32(0x030, queue as u32);
         self.region.write32(0x038, size as u32);
         if self.modern {
-            let desc = desc_phys as u64;
+            let desc = desc_phys.as_usize() as u64;
             self.region.write32(0x080, desc as u32);
             self.region.write32(0x084, (desc >> 32) as u32);
-            let avail = avail_phys as u64;
+            let avail = avail_phys.as_usize() as u64;
             self.region.write32(0x090, avail as u32);
             self.region.write32(0x094, (avail >> 32) as u32);
-            let used = used_phys as u64;
+            let used = used_phys.as_usize() as u64;
             self.region.write32(0x0a0, used as u32);
             self.region.write32(0x0a4, (used >> 32) as u32);
             self.region.write32(0x044, 1);
         } else {
             self.region.write32(0x03c, 4096);
-            self.region.write32(0x040, (desc_phys >> 12) as u32);
+            self.region.write32(0x040, (desc_phys.as_usize() >> 12) as u32);
         }
     }
 

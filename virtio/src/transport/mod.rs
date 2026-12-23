@@ -1,3 +1,5 @@
+use ostd::mm::PhysAddr;
+
 pub(crate) mod mmio;
 pub(crate) mod pci;
 
@@ -24,9 +26,9 @@ pub(crate) trait Transport {
         &mut self,
         queue: u16,
         size: u16,
-        desc_phys: usize,
-        avail_phys: usize,
-        used_phys: usize,
+        desc_phys: PhysAddr,
+        avail_phys: PhysAddr,
+        used_phys: PhysAddr,
     );
 
     fn notify(&mut self, queue: u16);
@@ -94,9 +96,9 @@ impl Transport for DeviceTransport {
         &mut self,
         queue: u16,
         size: u16,
-        desc_phys: usize,
-        avail_phys: usize,
-        used_phys: usize,
+        desc_phys: PhysAddr,
+        avail_phys: PhysAddr,
+        used_phys: PhysAddr,
     ) {
         match self {
             Self::Mmio(t) => t.setup_queue(queue, size, desc_phys, avail_phys, used_phys),

@@ -16,9 +16,12 @@ pub struct SyscallArgs {
 pub type SyscallResult = isize;
 pub const ENOSYS: SyscallResult = -38;
 
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
-pub fn read_user_cstring(addr: usize) -> Option<alloc::string::String> {
+#[cfg(target_arch = "riscv64")]
+pub fn read_user_cstring(
+    addr: ostd::mm::UserAddr,
+) -> Option<alloc::string::String> {
     use alloc::string::String;
+    use ostd::mm::MemoryAddr;
     let mut bytes = alloc::vec::Vec::new();
     for offset in 0..256usize {
         let mut byte = [0u8; 1];

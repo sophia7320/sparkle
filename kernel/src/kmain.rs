@@ -2,25 +2,21 @@
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
-    #[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
-    {
-        crate::task::run_basic_suite();
-    }
-    #[cfg(all(feature = "basic-test", not(target_arch = "riscv64")))]
-    {
-        crate::hal::exit(0);
-    }
-    #[cfg(all(feature = "user-smoke", not(feature = "basic-test")))]
+    #[cfg(feature = "user-smoke")]
     {
         sparkle_tests::run_page_allocator();
-        crate::task::run_user_test();
+        crate::task::run_init();
     }
-    #[cfg(all(feature = "selftest", not(feature = "user-smoke"), not(feature = "basic-test")))]
+    #[cfg(all(feature = "selftest", not(feature = "user-smoke")))]
     {
         sparkle_tests::run_page_allocator();
         #[cfg(feature = "block-correctness")]
         sparkle_tests::run_block_correctness();
         #[cfg(not(feature = "block-correctness"))]
         sparkle_tests::run_ext4_smoke(crate::fs::mount);
+    }
+    #[cfg(all(target_arch = "riscv64", not(any(feature = "user-smoke", feature = "selftest"))))]
+    {
+        crate::task::run_init();
     }
 }

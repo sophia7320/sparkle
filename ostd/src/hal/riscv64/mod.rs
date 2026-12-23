@@ -1,5 +1,7 @@
 use core::arch::global_asm;
 
+use crate::mm::{PhysAddr, UserAddr};
+
 pub(crate) mod paging;
 pub(crate) mod trap;
 
@@ -9,7 +11,7 @@ pub(crate) use trap::{enter_user_root, switch_root};
 /// ELF `e_machine` value for riscv64.
 pub const ELF_MACHINE: u16 = 243;
 /// Top of the initial user stack.
-pub const USER_STACK_TOP: usize = 0x0000_0000_7fff_f000;
+pub const USER_STACK_TOP: UserAddr = UserAddr::from_usize(0x0000_0000_7fff_f000);
 /// Number of pages mapped for the initial user stack.
 pub const USER_STACK_PAGES: usize = 16;
 /// Bytes below `USER_STACK_TOP` used for the initial stack pointer.
@@ -43,15 +45,15 @@ global_asm!(
 const UART0: *mut u8 = 0x1000_0000 as *mut u8;
 
 /// Virtio-mmio slots exposed by QEMU `virt`.
-const VIRTIO_MMIO_SLOTS: [(usize, usize); 8] = [
-    (0x1000_1000, 0x1000),
-    (0x1000_2000, 0x1000),
-    (0x1000_3000, 0x1000),
-    (0x1000_4000, 0x1000),
-    (0x1000_5000, 0x1000),
-    (0x1000_6000, 0x1000),
-    (0x1000_7000, 0x1000),
-    (0x1000_8000, 0x1000),
+const VIRTIO_MMIO_SLOTS: [(PhysAddr, usize); 8] = [
+    (PhysAddr::from_usize(0x1000_1000), 0x1000),
+    (PhysAddr::from_usize(0x1000_2000), 0x1000),
+    (PhysAddr::from_usize(0x1000_3000), 0x1000),
+    (PhysAddr::from_usize(0x1000_4000), 0x1000),
+    (PhysAddr::from_usize(0x1000_5000), 0x1000),
+    (PhysAddr::from_usize(0x1000_6000), 0x1000),
+    (PhysAddr::from_usize(0x1000_7000), 0x1000),
+    (PhysAddr::from_usize(0x1000_8000), 0x1000),
 ];
 
 pub fn console_write(s: &str) {
@@ -137,31 +139,40 @@ pub fn fence() {
 }
 
 /// Virtio-mmio slots as `(base, length)` pairs.
-pub fn virtio_mmio_slots() -> &'static [(usize, usize)] {
+pub fn virtio_mmio_slots() -> &'static [(PhysAddr, usize)] {
     &VIRTIO_MMIO_SLOTS
 }
 
 /// Physical RAM range reserved for page allocation as `(start, end)`.
-pub fn ram_range() -> (usize, usize) {
-    (0x8100_0000, 0x8200_0000)
+pub fn ram_range() -> (PhysAddr, PhysAddr) {
+    (
+        PhysAddr::from_usize(0x8100_0000),
+        PhysAddr::from_usize(0x8200_0000),
+    )
 }
 
 /// Kernel RAM range mapped identity with 2 MiB pages.
-pub fn kernel_identity_range() -> (usize, usize) {
-    (0x8000_0000, 0x9000_0000)
+pub fn kernel_identity_range() -> (PhysAddr, PhysAddr) {
+    (
+        PhysAddr::from_usize(0x8000_0000),
+        PhysAddr::from_usize(0x9000_0000),
+    )
 }
 
 /// MMIO range mapped identity with 4 KiB pages.
-pub fn mmio_identity_range() -> (usize, usize) {
-    (0x1000_0000, 0x1001_0000)
+pub fn mmio_identity_range() -> (PhysAddr, PhysAddr) {
+    (
+        PhysAddr::from_usize(0x1000_0000),
+        PhysAddr::from_usize(0x1001_0000),
+    )
 }
 
 /// PCI ECAM window as `(base, size)`, if available.
-pub fn pci_ecam() -> Option<(usize, usize)> {
+pub fn pci_ecam() -> Option<(PhysAddr, usize)> {
     None
 }
 
 /// PCI MMIO window as `(base, size)`, if available.
-pub fn pci_mmio_window() -> Option<(usize, usize)> {
+pub fn pci_mmio_window() -> Option<(PhysAddr, usize)> {
     None
 }

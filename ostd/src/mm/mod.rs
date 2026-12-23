@@ -3,6 +3,17 @@
 use buddy_system_allocator::LockedFrameAllocator;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+pub use ax_memory_addr::{MemoryAddr, PhysAddr, VirtAddr};
+
+ax_memory_addr::def_usize_addr! {
+    /// A virtual address in a user process address space.
+    pub type UserAddr;
+}
+
+ax_memory_addr::def_usize_addr_formatter! {
+    UserAddr = "UA:{}";
+}
+
 use crate::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 mod address_space;
@@ -31,22 +42,24 @@ static FRAMES: LockedFrameAllocator<FRAME_ORDER> = LockedFrameAllocator::new();
 static FRAME_LOCKS: [RwLock<()>; FRAME_LOCK_COUNT] = [const { RwLock::new(()) }; FRAME_LOCK_COUNT];
 static INIT: AtomicBool = AtomicBool::new(false);
 
-fn frame_lock_index(phys_addr: usize) -> usize {
-    (phys_addr / PAGE_SIZE) & (FRAME_LOCK_COUNT - 1)
+fn frame_lock_index(phys_addr: PhysAddr) -> usize {
+    (phys_addr.as_usize() / PAGE_SIZE) & (FRAME_LOCK_COUNT - 1)
 }
 
 /// Acquires the read lock protecting the physical page containing `phys_addr`.
-pub fn lock_page_read(phys_addr: usize) -> RwLockReadGuard<'static, ()> {
+pub fn lock_page_read(phys_addr: PhysAddr) -> RwLockReadGuard<'static, ()> {
     FRAME_LOCKS[frame_lock_index(phys_addr)].read()
 }
 
 /// Acquires the write lock protecting the physical page containing `phys_addr`.
-pub fn lock_page_write(phys_addr: usize) -> RwLockWriteGuard<'static, ()> {
+pub fn lock_page_write(phys_addr: PhysAddr) -> RwLockWriteGuard<'static, ()> {
     FRAME_LOCKS[frame_lock_index(phys_addr)].write()
 }
 
 /// Initializes the frame allocator with the byte range `[start, end)`.
-pub fn init(start: usize, end: usize) {
+pub fn init(start: PhysAddr, end: PhysAddr) {
+    let start = start.as_usize();
+    let end = end.as_usize();
     if start >= end || INIT.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -68,17 +81,21 @@ pub fn init(start: usize, end: usize) {
 
 /// Allocates `count` contiguous pages; the buddy allocator rounds the size up
 /// to a power of two and returns the first page address.
-pub fn alloc_pages(count: usize) -> Option<usize> {
+pub fn alloc_pages(count: usize) -> Option<PhysAddr> {
     if count == 0 {
         return None;
     }
-    FRAMES.lock().alloc(count).map(|frame| frame * PAGE_SIZE)
+    FRAMES
+        .lock()
+        .alloc(count)
+        .map(|frame| PhysAddr::from_usize(frame * PAGE_SIZE))
 }
 
 /// Frees `count` pages previously returned by `alloc_pages`.
-pub fn free_pages(addr: usize, count: usize) {
-    if count == 0 || addr % PAGE_SIZE != 0 {
+pub fn free_pages(addr: PhysAddr, count: usize) {
+    let raw = addr.as_usize();
+    if count == 0 || raw % PAGE_SIZE != 0 {
         return;
     }
-    FRAMES.lock().dealloc(addr / PAGE_SIZE, count);
+    FRAMES.lock().dealloc(raw / PAGE_SIZE, count);
 }

@@ -1,6 +1,6 @@
 //! RAII tracking for physically contiguous frames.
 
-use super::{PAGE_SIZE, alloc_pages, free_pages, lock_page_write};
+use super::{MemoryAddr, PAGE_SIZE, PhysAddr, alloc_pages, free_pages, lock_page_write};
 
 /// Owns a contiguous, power-of-two-sized range of physical frames.
 ///
@@ -9,7 +9,7 @@ use super::{PAGE_SIZE, alloc_pages, free_pages, lock_page_write};
 /// ownership, and a frame cannot be freed twice.
 #[derive(Debug)]
 pub struct FrameTracker {
-    base: usize,
+    base: PhysAddr,
     pages: usize,
 }
 
@@ -28,23 +28,23 @@ impl FrameTracker {
     pub fn alloc_zeroed(pages: usize) -> Option<Self> {
         let frame = Self::alloc(pages)?;
         for index in 0..frame.pages {
-            let page = frame.base + index * PAGE_SIZE;
+            let page = frame.base.add(index * PAGE_SIZE);
             let _guard = lock_page_write(page);
             unsafe {
-                core::ptr::write_bytes(page as *mut u8, 0, PAGE_SIZE);
+                core::ptr::write_bytes(page.as_usize() as *mut u8, 0, PAGE_SIZE);
             }
         }
         Some(frame)
     }
 
     /// Physical base address of the first page.
-    pub fn phys_addr(&self) -> usize {
+    pub fn phys_addr(&self) -> PhysAddr {
         self.base
     }
 
     /// Physical page number of the first page.
     pub fn pfn(&self) -> usize {
-        self.base / PAGE_SIZE
+        self.base.as_usize() / PAGE_SIZE
     }
 
     /// Number of allocated pages (already rounded to a power of two).
@@ -61,14 +61,14 @@ impl FrameTracker {
     ///
     /// The caller becomes responsible for returning the frames to the
     /// allocator exactly once.
-    pub fn leak(self) -> usize {
+    pub fn leak(self) -> PhysAddr {
         let base = self.base;
         core::mem::forget(self);
         base
     }
 
     /// Alias for [`Self::leak`], returning the physical base address.
-    pub fn into_raw(self) -> usize {
+    pub fn into_raw(self) -> PhysAddr {
         self.leak()
     }
 }

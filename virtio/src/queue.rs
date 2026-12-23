@@ -1,5 +1,6 @@
 use ostd::dma::DmaBuffer;
 use ostd::hal::fence;
+use ostd::mm::PhysAddr;
 
 use crate::blk::BlockError;
 use crate::state::{begin, classify_used, finish, is_idle, BlkState, Outcome, UsedOutcome};
@@ -79,20 +80,20 @@ impl Queue {
         }
     }
 
-    pub(crate) fn phys_addr(&self) -> usize {
+    pub(crate) fn phys_addr(&self) -> PhysAddr {
         self.buf.phys_addr()
     }
 
     pub(crate) fn write_desc(
         &mut self,
         index: usize,
-        addr: usize,
+        addr: PhysAddr,
         len: u32,
         flags: u16,
         next: u16,
     ) {
         let off = desc_offset(index);
-        self.buf.write_u64(off, addr as u64);
+        self.buf.write_u64(off, addr.as_usize() as u64);
         self.buf.write_u32(off + 8, len);
         self.buf.write_u16(off + 12, flags);
         self.buf.write_u16(off + 14, next);

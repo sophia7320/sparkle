@@ -3,6 +3,10 @@ name = "ostd"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+test = false
+bench = false
+
 [dependencies]
 ax-memory-addr = { version = "=0.7.1", default-features = false }
 buddy_system_allocator = { version = "=0.13.0", default-features = false, features = ["use_spin", "alloc"] }

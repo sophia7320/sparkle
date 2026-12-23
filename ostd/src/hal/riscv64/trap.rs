@@ -3,6 +3,7 @@
 use core::arch::global_asm;
 
 use super::paging::SATP_MODE_SV39;
+use crate::mm::{PhysAddr, UserAddr};
 
 global_asm!(
     r#"
@@ -152,20 +153,20 @@ impl TrapFrame {
     ///
     /// The parent's `sepc` is already advanced past the syscall. When
     /// `new_sp` is provided, it becomes the child's initial stack pointer.
-    pub fn fork_child(&self, new_sp: Option<usize>) -> Self {
+    pub fn fork_child(&self, new_sp: Option<UserAddr>) -> Self {
         let mut child = *self;
         child.regs[10] = 0;
         if let Some(sp) = new_sp {
-            child.regs[2] = sp;
+            child.regs[2] = sp.as_usize();
         }
         child
     }
 
     /// Replaces user register state for a fresh program image (`execve`).
-    pub fn reset_user(&mut self, entry: usize, stack_pointer: usize) {
+    pub fn reset_user(&mut self, entry: UserAddr, stack_pointer: UserAddr) {
         self.regs = [0; 32];
-        self.regs[2] = stack_pointer;
-        self.sepc = entry;
+        self.regs[2] = stack_pointer.as_usize();
+        self.sepc = entry.as_usize();
         self.scause = 0;
         self.stval = 0;
     }
@@ -174,12 +175,12 @@ impl TrapFrame {
         self.scause
     }
 
-    pub fn sepc(&self) -> usize {
-        self.sepc
+    pub fn sepc(&self) -> UserAddr {
+        UserAddr::from_usize(self.sepc)
     }
 
-    pub fn stval(&self) -> usize {
-        self.stval
+    pub fn stval(&self) -> UserAddr {
+        UserAddr::from_usize(self.stval)
     }
 }
 
@@ -189,8 +190,8 @@ unsafe extern "C" {
 }
 
 /// Switches the active page table root without entering user mode.
-pub fn switch_root(root_phys_addr: usize) {
-    let satp = (SATP_MODE_SV39 << 60) | (root_phys_addr >> 12);
+pub fn switch_root(root_phys_addr: PhysAddr) {
+    let satp = (SATP_MODE_SV39 << 60) | (root_phys_addr.as_usize() >> 12);
     unsafe {
         core::arch::asm!(
             "csrw satp, {satp}",
@@ -202,8 +203,12 @@ pub fn switch_root(root_phys_addr: usize) {
 }
 
 /// Switches to U-mode using the root page-table physical address.
-pub fn enter_user_root(root_phys_addr: usize, entry: usize, stack_top: usize) -> ! {
-    let satp = (SATP_MODE_SV39 << 60) | (root_phys_addr >> 12);
+pub fn enter_user_root(
+    root_phys_addr: PhysAddr,
+    entry: UserAddr,
+    stack_top: UserAddr,
+) -> ! {
+    let satp = (SATP_MODE_SV39 << 60) | (root_phys_addr.as_usize() >> 12);
     let trap_entry = __sparkle_user_trap_entry as *const () as usize;
     let trap_top = core::ptr::addr_of!(__sparkle_trap_stack_top) as usize;
     let mut sstatus: usize;
@@ -224,9 +229,9 @@ pub fn enter_user_root(root_phys_addr: usize, entry: usize, stack_top: usize) ->
             trap_entry = in(reg) trap_entry,
             satp = in(reg) satp,
             trap_top = in(reg) trap_top,
-            entry = in(reg) entry,
+            entry = in(reg) entry.as_usize(),
             status = in(reg) new_sstatus,
-            stack = in(reg) stack_top,
+            stack = in(reg) stack_top.as_usize(),
             options(noreturn)
         );
     }

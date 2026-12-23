@@ -6,7 +6,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::hal::enter_user_root;
 use crate::hal::paging::{PTE_A, PTE_D, PTE_FLAGS, PTE_R, PTE_U, PTE_V, PTE_W, PTE_X};
 use crate::hal::{flush_tlb, kernel_identity_range, mmio_identity_range, switch_root};
-use crate::mm::{FrameTracker, PAGE_SIZE, lock_page_read, lock_page_write};
+use crate::mm::{
+    FrameTracker, MemoryAddr, PAGE_SIZE, PhysAddr, UserAddr, VirtAddr, lock_page_read,
+    lock_page_write,
+};
 use crate::sync::RwLock;
 
 pub const USER_PERM_READ: u8 = 1;
@@ -18,16 +21,16 @@ pub const USER_PERM_EXEC: u8 = 4;
 pub struct RootPageNumber(usize);
 
 impl RootPageNumber {
-    pub const fn from_phys(phys_addr: usize) -> Self {
-        Self(phys_addr / PAGE_SIZE)
+    pub const fn from_phys(phys_addr: PhysAddr) -> Self {
+        Self(phys_addr.as_usize() / PAGE_SIZE)
     }
 
     pub const fn pfn(self) -> usize {
         self.0
     }
 
-    pub const fn phys_addr(self) -> usize {
-        self.0 * PAGE_SIZE
+    pub const fn phys_addr(self) -> PhysAddr {
+        PhysAddr::from_usize(self.0 * PAGE_SIZE)
     }
 }
 
@@ -84,7 +87,7 @@ impl TablePage {
         })
     }
 
-    fn phys_addr(&self) -> usize {
+    fn phys_addr(&self) -> PhysAddr {
         self.frame.phys_addr()
     }
 }
@@ -107,11 +110,11 @@ impl PageTable {
         self.root
     }
 
-    fn root_phys_addr(&self) -> usize {
+    fn root_phys_addr(&self) -> PhysAddr {
         self.root.phys_addr()
     }
 
-    fn table_index(&self, phys_addr: usize) -> Option<usize> {
+    fn table_index(&self, phys_addr: PhysAddr) -> Option<usize> {
         self.tables
             .iter()
             .position(|table| table.phys_addr() == phys_addr)
@@ -120,14 +123,14 @@ impl PageTable {
     fn read_entry(&self, table_index: usize, entry_index: usize) -> u64 {
         let table = &self.tables[table_index];
         let _guard = table.lock.read();
-        let addr = table.phys_addr() + entry_index * 8;
+        let addr = table.phys_addr().add(entry_index * 8).as_usize();
         unsafe { (addr as *const u64).read_volatile() }
     }
 
     fn write_entry(&mut self, table_index: usize, entry_index: usize, value: u64) {
         let table = &mut self.tables[table_index];
         let _guard = table.lock.write();
-        let addr = table.phys_addr() + entry_index * 8;
+        let addr = table.phys_addr().add(entry_index * 8).as_usize();
         unsafe { (addr as *mut u64).write_volatile(value) }
     }
 
@@ -140,7 +143,7 @@ impl PageTable {
     ) {
         let table = &mut self.tables[table_index];
         let _guard = table.lock.write();
-        let addr = table.phys_addr() + entry_index * 8;
+        let addr = table.phys_addr().add(entry_index * 8).as_usize();
         unsafe { (addr as *mut u64).write_volatile(value) }
         table.meta[entry_index] = meta;
     }
@@ -154,7 +157,7 @@ impl PageTable {
     ) {
         let table = &mut self.tables[table_index];
         let _guard = table.lock.write();
-        let addr = table.phys_addr() + entry_index * 8;
+        let addr = table.phys_addr().add(entry_index * 8).as_usize();
         unsafe { (addr as *mut u64).write_volatile(value) }
         table.meta[entry_index].writable = writable;
     }
@@ -167,7 +170,11 @@ impl PageTable {
             }
             let child = TablePage::new()?;
             let child_pa = child.phys_addr();
-            self.write_entry(parent, entry, ((child_pa as u64) >> 12) << 10 | PTE_V);
+            self.write_entry(
+                parent,
+                entry,
+                ((child_pa.as_usize() as u64) >> 12) << 10 | PTE_V,
+            );
             self.tables.push(child);
             return Some(self.tables.len() - 1);
         }
@@ -179,7 +186,8 @@ impl PageTable {
 
     fn map_kernel_identity(&mut self) -> bool {
         let (ram_start, ram_end) = kernel_identity_range();
-        let mut addr = ram_start;
+        let mut addr = ram_start.as_usize();
+        let ram_end = ram_end.as_usize();
         while addr < ram_end {
             let vpn2 = (addr >> 30) & 0x1ff;
             let vpn1 = (addr >> 21) & 0x1ff;
@@ -194,7 +202,8 @@ impl PageTable {
             addr += 2 * 1024 * 1024;
         }
         let (mmio_start, mmio_end) = mmio_identity_range();
-        let mut addr = mmio_start;
+        let mut addr = mmio_start.as_usize();
+        let mmio_end = mmio_end.as_usize();
         while addr < mmio_end {
             let vpn2 = (addr >> 30) & 0x1ff;
             let vpn1 = (addr >> 21) & 0x1ff;
@@ -215,7 +224,8 @@ impl PageTable {
         true
     }
 
-    fn find_leaf(&self, va: usize) -> Option<(usize, usize, u64)> {
+    fn find_leaf(&self, va: VirtAddr) -> Option<(usize, usize, u64)> {
+        let va = va.as_usize();
         let vpn2 = (va >> 30) & 0x1ff;
         let vpn1 = (va >> 21) & 0x1ff;
         let vpn0 = (va >> 12) & 0x1ff;
@@ -236,11 +246,13 @@ impl PageTable {
         Some((table0, vpn0, pte0))
     }
 
-    fn translate(&self, va: usize, write: bool) -> Option<usize> {
-        if va >= (1usize << 39) {
+    fn translate(&self, va: VirtAddr, write: bool) -> Option<PhysAddr> {
+        let raw = va.as_usize();
+        if raw >= (1usize << 39) {
             return None;
         }
         let need = if write { PTE_W } else { PTE_R };
+        let va = raw;
         let vpn2 = (va >> 30) & 0x1ff;
         let vpn1 = (va >> 21) & 0x1ff;
         let vpn0 = (va >> 12) & 0x1ff;
@@ -258,25 +270,26 @@ impl PageTable {
                 return None;
             }
             let base = pte_phys(pte1)?;
-            return Some(base | (va & (2 * 1024 * 1024 - 1)));
+            return Some(base.add(va & (2 * 1024 * 1024 - 1)));
         }
         let table0 = self.table_index(pte_phys(pte1)?)?;
         let pte0 = self.read_entry(table0, vpn0);
         if pte0 & PTE_V == 0 || pte0 & PTE_U == 0 || pte0 & need == 0 {
             return None;
         }
-        Some(pte_phys(pte0)? | (va & (PAGE_SIZE - 1)))
+        Some(pte_phys(pte0)?.add(va & (PAGE_SIZE - 1)))
     }
 
     /// Maps a zeroed user page at `va`. If a user page already exists at
     /// `va`, its permissions are extended. Returns false on conflict or OOM.
-    pub fn map_user_page(&mut self, va: usize, perm: u8) -> bool {
-        let va = va & !(PAGE_SIZE - 1);
-        if va >= (1usize << 39) {
+    pub fn map_user_page(&mut self, va: UserAddr, perm: u8) -> bool {
+        let va = va.align_down_4k();
+        let raw = va.as_usize();
+        if raw >= (1usize << 39) {
             return false;
         }
         let flags = user_flags(perm);
-        if let Some((table, entry, pte)) = self.find_leaf(va) {
+        if let Some((table, entry, pte)) = self.find_leaf(VirtAddr::from_usize(raw)) {
             if pte & PTE_U == 0 {
                 return false;
             }
@@ -284,9 +297,9 @@ impl PageTable {
             self.update_entry_perm(table, entry, updated, perm & USER_PERM_WRITE != 0);
             return true;
         }
-        let vpn2 = (va >> 30) & 0x1ff;
-        let vpn1 = (va >> 21) & 0x1ff;
-        let vpn0 = (va >> 12) & 0x1ff;
+        let vpn2 = (raw >> 30) & 0x1ff;
+        let vpn1 = (raw >> 21) & 0x1ff;
+        let vpn0 = (raw >> 12) & 0x1ff;
         let Some(table1) = self.ensure_child(0, vpn2) else {
             return false;
         };
@@ -303,14 +316,14 @@ impl PageTable {
             cow: false,
             dirty: false,
         };
-        let pte = ((phys as u64) >> 12) << 10 | flags;
+        let pte = ((phys.as_usize() as u64) >> 12) << 10 | flags;
         self.write_entry_meta(table0, vpn0, pte, meta);
         true
     }
 
-    pub fn set_user_page_perm(&mut self, va: usize, perm: u8) -> bool {
-        let va = va & !(PAGE_SIZE - 1);
-        let Some((table, entry, pte)) = self.find_leaf(va) else {
+    pub fn set_user_page_perm(&mut self, va: UserAddr, perm: u8) -> bool {
+        let va = va.align_down_4k();
+        let Some((table, entry, pte)) = self.find_leaf(VirtAddr::from_usize(va.as_usize())) else {
             return false;
         };
         if pte & PTE_U == 0 {
@@ -321,12 +334,12 @@ impl PageTable {
         true
     }
     /// Removes a user mapping at `va`, releasing its backing frame.
-    pub fn unmap_user_page(&mut self, va: usize) -> bool {
-        let va = va & !(PAGE_SIZE - 1);
-        if va >= (1usize << 39) {
+    pub fn unmap_user_page(&mut self, va: UserAddr) -> bool {
+        let va = va.align_down_4k();
+        if va.as_usize() >= (1usize << 39) {
             return false;
         }
-        let Some((table, entry, pte)) = self.find_leaf(va) else {
+        let Some((table, entry, pte)) = self.find_leaf(VirtAddr::from_usize(va.as_usize())) else {
             return false;
         };
         if pte & PTE_U == 0 {
@@ -361,17 +374,19 @@ impl PageTable {
                     if pte0 & PTE_V == 0 || pte0 & PTE_U == 0 {
                         continue;
                     }
-                    let va = (vpn2 << 30) | (vpn1 << 21) | (vpn0 << 12);
+                    let va = UserAddr::from_usize(
+                        (vpn2 << 30) | (vpn1 << 21) | (vpn0 << 12),
+                    );
                     let perm = pte_to_perm(pte0);
                     if !child.map_user_page(va, perm | USER_PERM_WRITE) {
                         return None;
                     }
                     let src = pte_phys(pte0)?;
                     let mut page = [0u8; PAGE_SIZE];
-                    let _guard = lock_page_read(src & !(PAGE_SIZE - 1));
+                    let _guard = lock_page_read(src.align_down_4k());
                     unsafe {
                         core::ptr::copy_nonoverlapping(
-                            src as *const u8,
+                            src.as_usize() as *const u8,
                             page.as_mut_ptr(),
                             PAGE_SIZE,
                         );
@@ -397,7 +412,7 @@ impl PageTable {
     /// mutable references through another call.
     pub unsafe fn translated_byte_buffer<'a>(
         &'a self,
-        addr: usize,
+        addr: UserAddr,
         len: usize,
     ) -> Option<Vec<&'a mut [u8]>> {
         unsafe { translate_byte_buffer_mut(self, addr, len) }
@@ -410,27 +425,28 @@ impl PageTable {
     /// Caller must ensure range remains mapped and is not concurrently changed.
     pub unsafe fn translated_byte_buffer_ro<'a>(
         &'a self,
-        addr: usize,
+        addr: UserAddr,
         len: usize,
     ) -> Option<Vec<&'a [u8]>> {
         unsafe { translate_byte_buffer_ro(self, addr, len) }
     }
 
-    pub fn read_user(&self, addr: usize, data: &mut [u8]) -> bool {
+    pub fn read_user(&self, addr: UserAddr, data: &mut [u8]) -> bool {
         let mut done = 0usize;
+        let addr = addr.as_usize();
         while done < data.len() {
             let Some(va) = addr.checked_add(done) else {
                 return false;
             };
-            let Some(pa) = self.translate(va, false) else {
+            let Some(pa) = self.translate(VirtAddr::from_usize(va), false) else {
                 return false;
             };
             let page_off = va & (PAGE_SIZE - 1);
             let chunk = core::cmp::min(data.len() - done, PAGE_SIZE - page_off);
-            let _guard = lock_page_read(pa & !(PAGE_SIZE - 1));
+            let _guard = lock_page_read(pa.align_down_4k());
             unsafe {
                 core::ptr::copy_nonoverlapping(
-                    pa as *const u8,
+                    pa.as_usize() as *const u8,
                     data.as_mut_ptr().add(done),
                     chunk,
                 );
@@ -440,22 +456,23 @@ impl PageTable {
         true
     }
 
-    pub fn write_user(&self, addr: usize, data: &[u8]) -> bool {
+    pub fn write_user(&self, addr: UserAddr, data: &[u8]) -> bool {
         let mut done = 0usize;
+        let addr = addr.as_usize();
         while done < data.len() {
             let Some(va) = addr.checked_add(done) else {
                 return false;
             };
-            let Some(pa) = self.translate(va, true) else {
+            let Some(pa) = self.translate(VirtAddr::from_usize(va), true) else {
                 return false;
             };
             let page_off = va & (PAGE_SIZE - 1);
             let chunk = core::cmp::min(data.len() - done, PAGE_SIZE - page_off);
-            let _guard = lock_page_write(pa & !(PAGE_SIZE - 1));
+            let _guard = lock_page_write(pa.align_down_4k());
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     data.as_ptr().add(done),
-                    pa as *mut u8,
+                    pa.as_usize() as *mut u8,
                     chunk,
                 );
             }
@@ -479,12 +496,12 @@ fn pte_to_perm(pte: u64) -> u8 {
     perm
 }
 
-fn pte_phys(pte: u64) -> Option<usize> {
+fn pte_phys(pte: u64) -> Option<PhysAddr> {
     let pa = (((pte >> 10) & 0x0000_0fff_ffff_ffff) as usize) << 12;
     if pa == 0 {
         None
     } else {
-        Some(pa)
+        Some(PhysAddr::from_usize(pa))
     }
 }
 
@@ -504,9 +521,10 @@ fn user_flags(perm: u8) -> u64 {
 
 unsafe fn translate_byte_buffer_mut<'a>(
     space: &PageTable,
-    addr: usize,
+    addr: UserAddr,
     len: usize,
 ) -> Option<Vec<&'a mut [u8]>> {
+    let addr = addr.as_usize();
     if len == 0 {
         return Some(Vec::new());
     }
@@ -525,8 +543,9 @@ unsafe fn translate_byte_buffer_mut<'a>(
     while start < end {
         let page_off = start & (PAGE_SIZE - 1);
         let chunk = core::cmp::min(end - start, PAGE_SIZE - page_off);
-        let pa = space.translate(start, true)?;
-        let slice = unsafe { core::slice::from_raw_parts_mut(pa as *mut u8, chunk) };
+        let pa = space.translate(VirtAddr::from_usize(start), true)?;
+        let slice =
+            unsafe { core::slice::from_raw_parts_mut(pa.as_usize() as *mut u8, chunk) };
         buffers.push(slice);
         start += chunk;
     }
@@ -535,9 +554,10 @@ unsafe fn translate_byte_buffer_mut<'a>(
 
 unsafe fn translate_byte_buffer_ro<'a>(
     space: &PageTable,
-    addr: usize,
+    addr: UserAddr,
     len: usize,
 ) -> Option<Vec<&'a [u8]>> {
+    let addr = addr.as_usize();
     if len == 0 {
         return Some(Vec::new());
     }
@@ -556,8 +576,8 @@ unsafe fn translate_byte_buffer_ro<'a>(
     while start < end {
         let page_off = start & (PAGE_SIZE - 1);
         let chunk = core::cmp::min(end - start, PAGE_SIZE - page_off);
-        let pa = space.translate(start, false)?;
-        let slice = unsafe { core::slice::from_raw_parts(pa as *const u8, chunk) };
+        let pa = space.translate(VirtAddr::from_usize(start), false)?;
+        let slice = unsafe { core::slice::from_raw_parts(pa.as_usize() as *const u8, chunk) };
         buffers.push(slice);
         start += chunk;
     }
@@ -567,7 +587,7 @@ unsafe fn translate_byte_buffer_ro<'a>(
 static ACTIVE_SPACE: AtomicUsize = AtomicUsize::new(0);
 
 /// Copies bytes from the current user address space into kernel memory.
-pub fn copy_from_user(addr: usize, dst: &mut [u8]) -> bool {
+pub fn copy_from_user(addr: UserAddr, dst: &mut [u8]) -> bool {
     let ptr = ACTIVE_SPACE.load(Ordering::Acquire);
     if ptr == 0 {
         return false;
@@ -577,7 +597,7 @@ pub fn copy_from_user(addr: usize, dst: &mut [u8]) -> bool {
 }
 
 /// Copies bytes from kernel memory into the current user address space.
-pub fn copy_to_user(addr: usize, src: &[u8]) -> bool {
+pub fn copy_to_user(addr: UserAddr, src: &[u8]) -> bool {
     let ptr = ACTIVE_SPACE.load(Ordering::Acquire);
     if ptr == 0 {
         return false;
@@ -588,7 +608,7 @@ pub fn copy_to_user(addr: usize, src: &[u8]) -> bool {
 
 
 /// Switches to U-mode at `entry` with a user stack at `stack_top`.
-pub fn enter_user(space: &AddressSpace, entry: usize, stack_top: usize) -> ! {
+pub fn enter_user(space: &AddressSpace, entry: UserAddr, stack_top: UserAddr) -> ! {
     ACTIVE_SPACE.store(space as *const AddressSpace as usize, Ordering::Release);
     enter_user_root(space.page_table.root_phys_addr(), entry, stack_top)
 }
@@ -600,17 +620,17 @@ impl AddressSpace {
         })
     }
 
-    pub fn map_user_page(&mut self, va: usize, perm: u8) -> bool {
+    pub fn map_user_page(&mut self, va: UserAddr, perm: u8) -> bool {
         self.page_table.map_user_page(va, perm)
     }
 
-    pub fn set_user_page_perm(&mut self, va: usize, perm: u8) -> bool {
+    pub fn set_user_page_perm(&mut self, va: UserAddr, perm: u8) -> bool {
         self.page_table.set_user_page_perm(va, perm)
     }
 
     pub unsafe fn translated_byte_buffer<'a>(
         &'a self,
-        addr: usize,
+        addr: UserAddr,
         len: usize,
     ) -> Option<Vec<&'a mut [u8]>> {
         unsafe { translate_byte_buffer_mut(&self.page_table, addr, len) }
@@ -618,17 +638,17 @@ impl AddressSpace {
 
     pub unsafe fn translated_byte_buffer_ro<'a>(
         &'a self,
-        addr: usize,
+        addr: UserAddr,
         len: usize,
     ) -> Option<Vec<&'a [u8]>> {
         unsafe { translate_byte_buffer_ro(&self.page_table, addr, len) }
     }
 
-    pub fn read_user(&self, addr: usize, data: &mut [u8]) -> bool {
+    pub fn read_user(&self, addr: UserAddr, data: &mut [u8]) -> bool {
         self.page_table.read_user(addr, data)
     }
 
-    pub fn write_user(&self, addr: usize, data: &[u8]) -> bool {
+    pub fn write_user(&self, addr: UserAddr, data: &[u8]) -> bool {
         self.page_table.write_user(addr, data)
     }
 
@@ -640,7 +660,7 @@ impl AddressSpace {
     }
 
     /// Removes a user mapping at `va`.
-    pub fn unmap_user_page(&mut self, va: usize) -> bool {
+    pub fn unmap_user_page(&mut self, va: UserAddr) -> bool {
         self.page_table.unmap_user_page(va)
     }
 
@@ -651,12 +671,16 @@ impl AddressSpace {
     }
 
     /// Returns the physical address of the root page table.
-    pub fn root_phys_addr(&self) -> usize {
+    pub fn root_phys_addr(&self) -> PhysAddr {
         self.page_table.root_phys_addr()
     }
 }
 
 /// Switches to U-mode with an already-prepared active address space.
-pub fn enter_user_root_phys(root_phys_addr: usize, entry: usize, stack_top: usize) -> ! {
+pub fn enter_user_root_phys(
+    root_phys_addr: PhysAddr,
+    entry: UserAddr,
+    stack_top: UserAddr,
+) -> ! {
     enter_user_root(root_phys_addr, entry, stack_top)
 }

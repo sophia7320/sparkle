@@ -11,7 +11,10 @@ pub fn run_page_allocator() {
         println!("page allocator: FAILED (alloc 4)");
         return;
     };
-    if one % PAGE_SIZE != 0 || four % (PAGE_SIZE * 4) != 0 || one == four {
+    if one.as_usize() % PAGE_SIZE != 0
+        || four.as_usize() % (PAGE_SIZE * 4) != 0
+        || one == four
+    {
         free_pages(one, 1);
         free_pages(four, 4);
         println!("page allocator: FAILED (alignment)");

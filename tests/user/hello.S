@@ -10,7 +10,7 @@ _start:
 
     li a7, 172
     ecall
-    li t0, 1
+    li t0, 2
     bne a0, t0, fail
 
     li a7, 64

@@ -3,12 +3,16 @@ name = "sparkle-kernel"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "sparkle-kernel"
+path = "src/main.rs"
+test = false
+bench = false
+
 [features]
 selftest = ["dep:sparkle-tests"]
 block-correctness = ["selftest"]
 user-smoke = ["selftest"]
-basic-test = ["selftest"]
-basic-single = ["basic-test"]
 
 [dependencies]
 ext4-view = { version = "=1.0.0", default-features = false }

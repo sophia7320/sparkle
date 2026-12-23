@@ -1,5 +1,7 @@
 //! DMA memory backed by a static BSS pool (no free).
 
+use crate::mm::PhysAddr;
+
 pub(crate) const POOL_SIZE: usize = 64 * 1024;
 
 /// Computes `(aligned_offset, end_offset)` for a bump allocation.
@@ -32,7 +34,7 @@ static mut NEXT: usize = 0;
 /// Allocation is single-threaded (B0) usage. Dropping the buffer does not
 /// return its memory to the pool.
 pub struct DmaBuffer {
-    addr: usize,
+    addr: PhysAddr,
     len: usize,
 }
 
@@ -51,12 +53,12 @@ impl DmaBuffer {
             *next = end;
         }
         Some(Self {
-            addr: pool_addr + aligned,
+            addr: PhysAddr::from_usize(pool_addr + aligned),
             len: size,
         })
     }
 
-    pub fn phys_addr(&self) -> usize {
+    pub fn phys_addr(&self) -> PhysAddr {
         self.addr
     }
 
@@ -73,42 +75,42 @@ impl DmaBuffer {
 
     pub fn read_u8(&self, offset: usize) -> u8 {
         self.check(offset, 1);
-        unsafe { ((self.addr + offset) as *const u8).read_volatile() }
+        unsafe { ((self.addr.as_usize() + offset) as *const u8).read_volatile() }
     }
 
     pub fn read_u16(&self, offset: usize) -> u16 {
         self.check(offset, 2);
-        unsafe { ((self.addr + offset) as *const u16).read_volatile() }
+        unsafe { ((self.addr.as_usize() + offset) as *const u16).read_volatile() }
     }
 
     pub fn read_u32(&self, offset: usize) -> u32 {
         self.check(offset, 4);
-        unsafe { ((self.addr + offset) as *const u32).read_volatile() }
+        unsafe { ((self.addr.as_usize() + offset) as *const u32).read_volatile() }
     }
 
     pub fn read_u64(&self, offset: usize) -> u64 {
         self.check(offset, 8);
-        unsafe { ((self.addr + offset) as *const u64).read_volatile() }
+        unsafe { ((self.addr.as_usize() + offset) as *const u64).read_volatile() }
     }
 
     pub fn write_u8(&mut self, offset: usize, value: u8) {
         self.check(offset, 1);
-        unsafe { ((self.addr + offset) as *mut u8).write_volatile(value) }
+        unsafe { ((self.addr.as_usize() + offset) as *mut u8).write_volatile(value) }
     }
 
     pub fn write_u16(&mut self, offset: usize, value: u16) {
         self.check(offset, 2);
-        unsafe { ((self.addr + offset) as *mut u16).write_volatile(value) }
+        unsafe { ((self.addr.as_usize() + offset) as *mut u16).write_volatile(value) }
     }
 
     pub fn write_u32(&mut self, offset: usize, value: u32) {
         self.check(offset, 4);
-        unsafe { ((self.addr + offset) as *mut u32).write_volatile(value) }
+        unsafe { ((self.addr.as_usize() + offset) as *mut u32).write_volatile(value) }
     }
 
     pub fn write_u64(&mut self, offset: usize, value: u64) {
         self.check(offset, 8);
-        unsafe { ((self.addr + offset) as *mut u64).write_volatile(value) }
+        unsafe { ((self.addr.as_usize() + offset) as *mut u64).write_volatile(value) }
     }
 
     pub fn copy_from_slice(&mut self, offset: usize, src: &[u8]) {

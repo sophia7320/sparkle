@@ -1,9 +1,11 @@
 use core::arch::global_asm;
 
+use crate::mm::{PhysAddr, UserAddr};
+
 /// ELF `e_machine` value for loongarch64.
 pub const ELF_MACHINE: u16 = 258;
 /// Top of the initial user stack.
-pub const USER_STACK_TOP: usize = 0x0000_0000_7fff_f000;
+pub const USER_STACK_TOP: UserAddr = UserAddr::from_usize(0x0000_0000_7fff_f000);
 /// Number of pages mapped for the initial user stack.
 pub const USER_STACK_PAGES: usize = 16;
 /// Bytes below `USER_STACK_TOP` used for the initial stack pointer.
@@ -75,31 +77,34 @@ pub fn fence() {
 }
 
 /// Virtio-mmio slots as `(base, length)` pairs (none known yet).
-pub fn virtio_mmio_slots() -> &'static [(usize, usize)] {
+pub fn virtio_mmio_slots() -> &'static [(PhysAddr, usize)] {
     &[]
 }
 
 /// Physical RAM range reserved for page allocation as `(start, end)`.
-pub fn ram_range() -> (usize, usize) {
-    (0x0100_0000, 0x0200_0000)
+pub fn ram_range() -> (PhysAddr, PhysAddr) {
+    (
+        PhysAddr::from_usize(0x0100_0000),
+        PhysAddr::from_usize(0x0200_0000),
+    )
 }
 
 /// Kernel RAM range mapped identity (not implemented yet).
-pub fn kernel_identity_range() -> (usize, usize) {
-    (0, 0)
+pub fn kernel_identity_range() -> (PhysAddr, PhysAddr) {
+    (PhysAddr::from_usize(0), PhysAddr::from_usize(0))
 }
 
 /// MMIO range mapped identity (not implemented yet).
-pub fn mmio_identity_range() -> (usize, usize) {
-    (0, 0)
+pub fn mmio_identity_range() -> (PhysAddr, PhysAddr) {
+    (PhysAddr::from_usize(0), PhysAddr::from_usize(0))
 }
 
 /// PCI ECAM window as `(base, size)`.
-pub fn pci_ecam() -> Option<(usize, usize)> {
-    Some((0x2000_0000, 0x0800_0000))
+pub fn pci_ecam() -> Option<(PhysAddr, usize)> {
+    Some((PhysAddr::from_usize(0x2000_0000), 0x0800_0000))
 }
 
 /// PCI MMIO window as `(base, size)`.
-pub fn pci_mmio_window() -> Option<(usize, usize)> {
-    Some((0x4000_0000, 0x4000_0000))
+pub fn pci_mmio_window() -> Option<(PhysAddr, usize)> {
+    Some((PhysAddr::from_usize(0x4000_0000), 0x4000_0000))
 }

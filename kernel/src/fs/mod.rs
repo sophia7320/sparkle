@@ -1,12 +1,12 @@
 //! Filesystem subsystem.
 
-#[cfg(all(feature = "selftest", not(feature = "block-correctness")))]
+#[allow(dead_code)]
 mod ext4;
 
-#[cfg(all(feature = "selftest", not(feature = "block-correctness")))]
+#[allow(unused_imports)]
 pub use ext4::mount;
 
 pub mod api;
 
-#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+#[cfg(target_arch = "riscv64")]
 pub mod vfs;

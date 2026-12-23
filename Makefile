@@ -12,6 +12,32 @@ BASIC_DIR := testsuite/basic/user/build/riscv64
 BASIC_ROOT := target/basic-root
 BASIC_IMG := target/basic-smoke-rv.img
 
+ARCH ?= riscv64
+OFFICIAL_ARCH ?= $(ARCH)
+ifeq ($(OFFICIAL_ARCH),riscv64)
+OFFICIAL_KERNEL := kernel-rv
+OFFICIAL_QEMU := $(QEMU_riscv64)
+OFFICIAL_BASIC_DIR := testsuite/basic/user/build/riscv64
+OFFICIAL_ROOT := target/official-rv-root
+OFFICIAL_IMG := target/official-rv.img
+OFFICIAL_MACHINE := -machine virt
+OFFICIAL_BIOS := -bios default
+OFFICIAL_BLK := -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+OFFICIAL_NET := -device virtio-net-device,netdev=net0 -netdev user,id=net0
+else ifeq ($(OFFICIAL_ARCH),loongarch64)
+OFFICIAL_KERNEL := kernel-la
+OFFICIAL_QEMU := $(QEMU_loongarch64)
+OFFICIAL_BASIC_DIR := testsuite/basic/user/build/loongarch64
+OFFICIAL_ROOT := target/official-la-root
+OFFICIAL_IMG := target/official-la.img
+OFFICIAL_MACHINE :=
+OFFICIAL_BIOS :=
+OFFICIAL_BLK := -device virtio-blk-pci,drive=x0,bus=virtio-mmio-bus.0
+OFFICIAL_NET := -device virtio-net-pci,netdev=net0 -netdev user,id=net0,hostfwd=tcp::5555-:5555,hostfwd=udp::5555-:5555
+else
+$(error OFFICIAL_ARCH must be riscv64 or loongarch64)
+endif
+
 BLOCK_TEST_IMG_rv := target/block-test-rv.img
 BLOCK_TEST_IMG_la := target/block-test-la.img
 BLOCK_SMOKE_IMG_rv := target/block-smoke-rv.img
@@ -24,7 +50,7 @@ CARGO_VENDOR_ARGS := --config 'source.crates-io.replace-with="vendored-sources"'
 .PHONY: all build kernel-rv kernel-la vendor-restore \
 	run-riscv64 run-loongarch64 \
 	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la \
-	user-smoke basic-smoke clean
+	user-smoke basic-smoke official-test clean
 
 all: kernel-rv kernel-la
 
@@ -106,10 +132,10 @@ user-smoke: vendor-restore
 		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
 		-drive file=$(USER_IMG),if=none,format=raw,id=x0 \
 		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); status=$$?; echo "$$out"; \
-		test $$status -eq 0 && echo "$$out" | grep -q "user smoke: entering U-mode" && echo "$$out" | grep -q "user write: OK"
+		test $$status -eq 0 && echo "$$out" | grep -q "user start" && echo "$$out" | grep -q "user write: OK"
 
 basic-smoke: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel --features basic-test
+	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel
 	rm -rf $(BASIC_ROOT)
 	mkdir -p $(BASIC_ROOT)/basic
 	cp -r $(BASIC_DIR)/. $(BASIC_ROOT)/basic/
@@ -119,6 +145,31 @@ basic-smoke: vendor-restore
 		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
 		-drive file=$(BASIC_IMG),if=none,format=raw,id=x0 \
 		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); status=$$?; echo "$$out"; \
+		test $$status -eq 0 && \
+		echo "$$out" | grep -q "#### OS COMP TEST GROUP START basic ####" && \
+		echo "$$out" | grep -q "#### OS COMP TEST GROUP END basic ####" && \
+		echo "$$out" | grep -q "getpid success." && \
+		test $$(echo "$$out" | grep -c '^Testing ') -eq 32
+
+# Official layout and QEMU command line from the contest instructions.
+official-test: all
+	rm -rf $(OFFICIAL_ROOT)
+	mkdir -p $(OFFICIAL_ROOT)/basic
+	cp -r $(OFFICIAL_BASIC_DIR)/. $(OFFICIAL_ROOT)/basic/
+	printf '%s\n' \
+		'./busybox echo "#### OS COMP TEST GROUP START basic ####"' \
+		'cd ./basic' \
+		'./run-all.sh' \
+		'cd ..' \
+		'./busybox echo "#### OS COMP TEST GROUP END basic ####"' \
+		> $(OFFICIAL_ROOT)/basic_testcode.sh
+	truncate -s 32M $(OFFICIAL_IMG)
+	mkfs.ext4 -q -F -d $(OFFICIAL_ROOT) $(OFFICIAL_IMG)
+	@out=$$(timeout 60 $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m 256M -nographic -smp 1 $(OFFICIAL_BIOS) \
+		-drive file=$(OFFICIAL_IMG),if=none,format=raw,id=x0 \
+		$(OFFICIAL_BLK) -no-reboot \
+		$(OFFICIAL_NET) \
+		-icount shift=3,align=off,sleep=off -rtc base=utc,clock=vm 2>&1); status=$$?; echo "$$out"; \
 		test $$status -eq 0 && \
 		echo "$$out" | grep -q "#### OS COMP TEST GROUP START basic ####" && \
 		echo "$$out" | grep -q "#### OS COMP TEST GROUP END basic ####" && \

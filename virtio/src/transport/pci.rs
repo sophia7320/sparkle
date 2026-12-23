@@ -1,3 +1,4 @@
+use ostd::mm::MemoryAddr;
 use ostd::mmio::MmioRegion;
 
 use super::Transport;
@@ -67,8 +68,8 @@ impl PciTransport {
             return None;
         }
 
-        ecam.write32(dev_off + 0x20, base as u32);
-        ecam.write32(dev_off + 0x24, (base as u64 >> 32) as u32);
+        ecam.write32(dev_off + 0x20, base.as_usize() as u32);
+        ecam.write32(dev_off + 0x24, (base.as_usize() as u64 >> 32) as u32);
         ecam.write16(dev_off + 0x04, cmd | 0x6);
 
         // Parse capabilities.
@@ -91,12 +92,16 @@ impl PciTransport {
                 let length = ecam.read32(dev_off + ptr + 12) as usize;
                 if bar == 4 {
                     match cfg_type {
-                        COMMON_CFG => common = Some(MmioRegion::new(base + offset, length)),
+                        COMMON_CFG => {
+                            common = Some(MmioRegion::new(base.add(offset), length))
+                        }
                         NOTIFY_CFG => {
                             notify_multiplier = ecam.read32(dev_off + ptr + 16);
-                            notify = Some(MmioRegion::new(base + offset, length));
+                            notify = Some(MmioRegion::new(base.add(offset), length));
                         }
-                        DEVICE_CFG => device = Some(MmioRegion::new(base + offset, length)),
+                        DEVICE_CFG => {
+                            device = Some(MmioRegion::new(base.add(offset), length))
+                        }
                         _ => {}
                     }
                 }
@@ -154,15 +159,15 @@ impl Transport for PciTransport {
         &mut self,
         queue: u16,
         size: u16,
-        desc_phys: usize,
-        avail_phys: usize,
-        used_phys: usize,
+        desc_phys: ostd::mm::PhysAddr,
+        avail_phys: ostd::mm::PhysAddr,
+        used_phys: ostd::mm::PhysAddr,
     ) {
         self.common.write16(0x16, queue);
         self.common.write16(0x18, size);
-        self.common.write64(QUEUE_DESC, desc_phys as u64);
-        self.common.write64(QUEUE_DRIVER, avail_phys as u64);
-        self.common.write64(QUEUE_DEVICE, used_phys as u64);
+        self.common.write64(QUEUE_DESC, desc_phys.as_usize() as u64);
+        self.common.write64(QUEUE_DRIVER, avail_phys.as_usize() as u64);
+        self.common.write64(QUEUE_DEVICE, used_phys.as_usize() as u64);
         self.common.write16(0x1c, 1);
     }
 

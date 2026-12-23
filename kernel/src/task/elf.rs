@@ -3,7 +3,8 @@ use ostd::hal::{
     ELF_MACHINE, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP,
 };
 use ostd::mm::{
-    AddressSpace, PAGE_SIZE, USER_PERM_EXEC, USER_PERM_READ, USER_PERM_WRITE,
+    AddressSpace, MemoryAddr, PAGE_SIZE, USER_PERM_EXEC, USER_PERM_READ, USER_PERM_WRITE,
+    UserAddr,
 };
 
 const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
@@ -52,8 +53,8 @@ fn user_perm(flags: u32) -> u8 {
 
 pub struct LoadedElf {
     pub space: AddressSpace,
-    pub entry: usize,
-    pub brk_start: usize,
+    pub entry: UserAddr,
+    pub brk_start: UserAddr,
 }
 
 pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
@@ -68,7 +69,7 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
     if machine != ELF_MACHINE {
         return None;
     }
-    let entry = read_u64(elf, 24)? as usize;
+    let entry = UserAddr::from_usize(read_u64(elf, 24)? as usize);
     let phoff = read_u64(elf, 32)? as usize;
     let phentsize = read_u16(elf, 54)? as usize;
     let phnum = read_u16(elf, 56)? as usize;
@@ -77,7 +78,7 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
     }
 
     let mut space = AddressSpace::new()?;
-    let mut brk_start = 0usize;
+    let mut brk_start = UserAddr::default();
     for index in 0..phnum {
         let ph = phoff.checked_add(index.checked_mul(phentsize)?)?;
         if read_u32(elf, ph)? != PT_LOAD {
@@ -104,28 +105,32 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
         if page_start >= page_end || page_end > (1usize << 39) {
             return None;
         }
-        brk_start = core::cmp::max(brk_start, page_end);
+        brk_start = core::cmp::max(brk_start, UserAddr::from_usize(page_end));
         let perm = user_perm(flags);
         let mut page = page_start;
         while page < page_end {
-            if !space.map_user_page(page, perm | USER_PERM_WRITE) {
+            if !space.map_user_page(UserAddr::from_usize(page), perm | USER_PERM_WRITE) {
                 return None;
             }
             page += PAGE_SIZE;
         }
-        if !space.write_user(vaddr, &elf[offset..file_end]) {
+        if !space.write_user(UserAddr::from_usize(vaddr), &elf[offset..file_end]) {
             return None;
         }
         page = page_start;
         while page < page_end {
-            if !space.set_user_page_perm(page, perm) {
+            if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
                 return None;
             }
             page += PAGE_SIZE;
         }
     }
 
-    let stack_start = USER_STACK_TOP.checked_sub(USER_STACK_PAGES * PAGE_SIZE)?;
+    let stack_start = UserAddr::from_usize(
+        USER_STACK_TOP
+            .as_usize()
+            .checked_sub(USER_STACK_PAGES * PAGE_SIZE)?,
+    );
     let mut page = stack_start;
     while page < USER_STACK_TOP {
         if !space.map_user_page(page, USER_PERM_READ | USER_PERM_WRITE) {
@@ -142,9 +147,11 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
 }
 
 /// Writes an initial `argc/argv/envp` frame onto the user stack.
-pub fn setup_user_stack(space: &AddressSpace, argv: &[&str]) -> Option<usize> {
-    let base = (USER_STACK_TOP - 0x100 - USER_STACK_INITIAL_OFFSET) & !0xf;
-    let mut string_cursor = base + 0x40;
+pub fn setup_user_stack(space: &AddressSpace, argv: &[&str]) -> Option<UserAddr> {
+    let base = UserAddr::from_usize(
+        (USER_STACK_TOP.as_usize() - 0x100 - USER_STACK_INITIAL_OFFSET) & !0xf,
+    );
+    let mut string_cursor = base.add(0x40);
     let mut pointers = Vec::new();
     for arg in argv {
         let bytes = arg.as_bytes();
@@ -152,7 +159,9 @@ pub fn setup_user_stack(space: &AddressSpace, argv: &[&str]) -> Option<usize> {
         if end >= USER_STACK_TOP {
             return None;
         }
-        if !space.write_user(string_cursor, bytes) || !space.write_user(end - 1, &[0]) {
+        if !space.write_user(string_cursor, bytes)
+            || !space.write_user(end.sub(1), &[0])
+        {
             return None;
         }
         pointers.push(string_cursor);
@@ -161,9 +170,9 @@ pub fn setup_user_stack(space: &AddressSpace, argv: &[&str]) -> Option<usize> {
     if !space.write_user(base, &(argv.len() as u64).to_le_bytes()) {
         return None;
     }
-    let mut cursor = base + 8;
+    let mut cursor = base.add(8);
     for pointer in pointers {
-        if !space.write_user(cursor, &(pointer as u64).to_le_bytes()) {
+        if !space.write_user(cursor, &(pointer.as_usize() as u64).to_le_bytes()) {
             return None;
         }
         cursor += 8;

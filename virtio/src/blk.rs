@@ -1,4 +1,5 @@
 use ostd::dma::DmaBuffer;
+use ostd::mm::MemoryAddr;
 
 use crate::queue::{
     Queue, AVAIL_OFFSET, QUEUE_SIZE, USED_OFFSET, VRING_DESC_F_NEXT, VRING_DESC_F_WRITE,
@@ -100,8 +101,8 @@ impl VirtioBlk {
             0,
             QUEUE_SIZE as u16,
             desc_phys,
-            desc_phys + AVAIL_OFFSET,
-            desc_phys + USED_OFFSET,
+            desc_phys.add(AVAIL_OFFSET),
+            desc_phys.add(USED_OFFSET),
         );
 
         if modern {
@@ -159,8 +160,8 @@ impl VirtioBlk {
         self.request.write_u8(STATUS_OFFSET, 0xFF);
 
         let header_phys = self.request.phys_addr();
-        let data_phys = header_phys + DATA_OFFSET;
-        let status_phys = header_phys + STATUS_OFFSET;
+        let data_phys = header_phys.add(DATA_OFFSET);
+        let status_phys = header_phys.add(STATUS_OFFSET);
 
         let data_flags = if is_read {
             VRING_DESC_F_NEXT | VRING_DESC_F_WRITE

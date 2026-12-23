@@ -3,6 +3,10 @@ name = "sparkle-tests"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+test = false
+bench = false
+
 [dependencies]
 ext4-view = { version = "=1.0.0", default-features = false }
 ostd = { path = "../ostd" }
