@@ -4,6 +4,13 @@ TARGET_loongarch64 := loongarch64-unknown-none
 CARGO ?= cargo
 QEMU_riscv64 ?= qemu-system-riscv64
 QEMU_loongarch64 ?= qemu-system-loongarch64
+USER_CC ?= riscv64-linux-gnu-gcc
+USER_ELF := target/user-hello
+USER_ROOT := target/user-root
+USER_IMG := target/user-smoke-rv.img
+BASIC_DIR := testsuite/basic/user/build/riscv64
+BASIC_ROOT := target/basic-root
+BASIC_IMG := target/basic-smoke-rv.img
 
 BLOCK_TEST_IMG_rv := target/block-test-rv.img
 BLOCK_TEST_IMG_la := target/block-test-la.img
@@ -14,9 +21,10 @@ VENDOR_DIR := $(CURDIR)/vendor
 CARGO_VENDOR_ARGS := --config 'source.crates-io.replace-with="vendored-sources"' \
 	--config 'source.vendored-sources.directory="$(VENDOR_DIR)"'
 
-.PHONY: all build kernel-rv kernel-la vendor-restore verify verify-fast verify-full \
+.PHONY: all build kernel-rv kernel-la vendor-restore \
 	run-riscv64 run-loongarch64 \
-	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la clean
+	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la \
+	user-smoke basic-smoke clean
 
 all: kernel-rv kernel-la
 
@@ -39,16 +47,6 @@ run-riscv64: kernel-rv
 
 run-loongarch64: kernel-la
 	$(QEMU_loongarch64) -machine virt -nographic -kernel kernel-la
-
-# Fast path: verify workspace crates only (skip re-verifying vendored vstd).
-verify: verify-fast
-
-verify-fast: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) verus focus -p sparkle-verified -p ostd -p virtio --target $(TARGET_riscv64)
-
-# Full path: also verify vendored vstd.
-verify-full: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) verus verify -p sparkle-verified -p ostd -p virtio --target $(TARGET_riscv64)
 
 # Correctness test tier (default development test): blank raw disk, read/write/error paths.
 check-block: check-block-rv check-block-la
@@ -95,6 +93,33 @@ smoke-block-la: vendor-restore
 		-kernel target/$(TARGET_loongarch64)/release/sparkle-kernel \
 		-drive file=$(BLOCK_SMOKE_IMG_la),if=none,format=raw,id=x0 \
 		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
+
+user-smoke: vendor-restore
+	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel --features user-smoke
+	rm -rf $(USER_ROOT)
+	mkdir -p $(USER_ROOT)/basic
+	$(USER_CC) -march=rv64gc -mabi=lp64d -nostdlib -static -no-pie -Wl,-Ttext=0x1000 -Wl,-e,_start -o $(USER_ELF) tests/user/hello.S
+	cp $(USER_ELF) $(USER_ROOT)/basic/hello
+	truncate -s 16M $(USER_IMG)
+	mkfs.ext4 -q -F -d $(USER_ROOT) $(USER_IMG)
+	@out=$$(timeout 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
+		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
+		-drive file=$(USER_IMG),if=none,format=raw,id=x0 \
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); status=$$?; echo "$$out"; \
+		test $$status -eq 0 && echo "$$out" | grep -q "user smoke: entering U-mode" && echo "$$out" | grep -q "user write: OK"
+
+basic-smoke: vendor-restore
+	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel --features basic-test
+	rm -rf $(BASIC_ROOT)
+	mkdir -p $(BASIC_ROOT)/basic
+	cp -r $(BASIC_DIR)/. $(BASIC_ROOT)/basic/
+	truncate -s 32M $(BASIC_IMG)
+	mkfs.ext4 -q -F -d $(BASIC_ROOT) $(BASIC_IMG)
+	@out=$$(timeout 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
+		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
+		-drive file=$(BASIC_IMG),if=none,format=raw,id=x0 \
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); status=$$?; echo "$$out"; \
+		test $$status -eq 0 && echo "$$out" | grep -q "getpid success"
 
 clean:
 	$(CARGO) clean

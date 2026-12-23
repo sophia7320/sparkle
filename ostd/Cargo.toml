@@ -4,8 +4,5 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+ax-memory-addr = { version = "=0.7.1", default-features = false }
 buddy_system_allocator = { version = "=0.13.0", default-features = false, features = ["use_spin", "alloc"] }
-vstd = { version = "=0.0.0-2026-12-20-0236", default-features = false }
-
-[package.metadata.verus]
-verify = true

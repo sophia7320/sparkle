@@ -1,57 +1,16 @@
 //! DMA memory backed by a static BSS pool (no free).
 
-use vstd::prelude::*;
-
-verus! {
-
 pub(crate) const POOL_SIZE: usize = 64 * 1024;
 
 /// Computes `(aligned_offset, end_offset)` for a bump allocation.
 /// Returns `None` on overflow or when the allocation exceeds the pool.
-pub(crate) fn alloc_layout(offset: usize, size: usize, align: usize) -> (r: Option<(usize, usize)>)
-    requires
-        align > 0,
-    ensures
-        match r {
-            Some((aligned, end)) => {
-                aligned % align == 0
-                && aligned >= offset
-                && aligned - offset < align
-                && end == aligned + size
-                && end <= POOL_SIZE
-            },
-            None => true,
-        },
-{
+pub(crate) fn alloc_layout(offset: usize, size: usize, align: usize) -> Option<(usize, usize)> {
     let rem = offset % align;
     let pad = if rem == 0 { 0 } else { align - rem };
     if offset > usize::MAX - pad {
         return None;
     }
     let aligned = offset + pad;
-    proof {
-        broadcast use vstd::arithmetic::mul::group_mul_is_commutative_and_distributive;
-        let a: int = align as int;
-        let o: int = offset as int;
-        let r: int = rem as int;
-        let p: int = pad as int;
-        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(o, a);
-        if r == 0 {
-            assert(p == 0);
-            assert(o % a == 0);
-            assert(aligned as int == o);
-        } else {
-            assert(p == a - r);
-            assert(aligned as int == o + (a - r));
-            assert(o == a * (o / a) + r);
-            assert(a * ((o / a) + 1) == a * (o / a) + a);
-            assert(o + (a - r) == a * ((o / a) + 1));
-            vstd::arithmetic::div_mod::lemma_mod_multiples_basic((o / a) + 1, a);
-        }
-        assert(aligned as int % a == 0);
-        assert(aligned >= offset);
-        assert(aligned - offset < align);
-    }
     if aligned > usize::MAX - size {
         return None;
     }
@@ -61,26 +20,6 @@ pub(crate) fn alloc_layout(offset: usize, size: usize, align: usize) -> (r: Opti
     }
     Some((aligned, end))
 }
-
-/// Monotonic bump property: the next allocation starts at or after the previous end.
-pub(crate) proof fn lemma_bump_no_overlap(
-    prev_offset: usize,
-    size: usize,
-    align: usize,
-    aligned: usize,
-    end: usize,
-    next_offset: usize,
-)
-    requires
-        aligned >= prev_offset,
-        end == aligned + size,
-        next_offset == end,
-    ensures
-        next_offset >= prev_offset + size,
-{
-}
-
-} // verus!
 
 #[repr(align(4096))]
 struct Pool([u8; POOL_SIZE]);

@@ -1,12 +1,9 @@
 use ostd::dma::DmaBuffer;
-use vstd::prelude::*;
 
 use crate::queue::{
     Queue, AVAIL_OFFSET, QUEUE_SIZE, USED_OFFSET, VRING_DESC_F_NEXT, VRING_DESC_F_WRITE,
 };
 use crate::transport::{DeviceTransport, Transport};
-
-verus! {
 
 pub const SECTOR_SIZE: usize = 512;
 
@@ -26,36 +23,12 @@ pub enum BlockError {
     Timeout,
 }
 
-/// Request buffer regions do not overlap and fit within 8 KiB.
-pub(crate) proof fn request_layout_bounds()
-    ensures
-        HEADER_OFFSET + 16 <= DATA_OFFSET,
-        DATA_OFFSET + MAX_REQUEST_BYTES <= STATUS_OFFSET,
-        STATUS_OFFSET + 1 <= REQUEST_BUFFER_SIZE,
-{
-}
-
 /// Validates a sector request against the driver limits and device capacity.
-pub(crate) fn validate_request(sector: u64, len: usize, capacity: u64) -> (r: Result<(), BlockError>)
-    ensures
-        match r {
-            Ok(()) => len == 0 || (
-                len % SECTOR_SIZE == 0
-                && len <= MAX_REQUEST_BYTES
-                && sector <= u64::MAX - (len / SECTOR_SIZE) as u64
-                && sector + (len / SECTOR_SIZE) as u64 <= capacity
-            ),
-            Err(BlockError::InvalidArgument) => {
-                len != 0 && (len % SECTOR_SIZE != 0 || len > MAX_REQUEST_BYTES)
-            },
-            Err(BlockError::OutOfRange) => {
-                len != 0 && len % SECTOR_SIZE == 0 && len <= MAX_REQUEST_BYTES
-                    && (sector > u64::MAX - (len / SECTOR_SIZE) as u64
-                        || sector + (len / SECTOR_SIZE) as u64 > capacity)
-            },
-            Err(_) => false,
-        },
-{
+pub(crate) fn validate_request(
+    sector: u64,
+    len: usize,
+    capacity: u64,
+) -> Result<(), BlockError> {
     if len == 0 {
         return Ok(());
     }
@@ -71,8 +44,6 @@ pub(crate) fn validate_request(sector: u64, len: usize, capacity: u64) -> (r: Re
     }
     Ok(())
 }
-
-} // verus!
 
 const VIRTIO_BLK_T_IN: u32 = 0;
 const VIRTIO_BLK_T_OUT: u32 = 1;

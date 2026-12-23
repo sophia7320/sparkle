@@ -1,0 +1,82 @@
+//! Physical page allocator backed by `buddy_system_allocator::FrameAllocator`.
+
+use buddy_system_allocator::LockedFrameAllocator;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+mod address_space;
+mod frame;
+#[cfg(target_arch = "riscv64")]
+pub use address_space::TrapFrame;
+pub use address_space::{
+    AddressSpace, USER_PERM_EXEC, USER_PERM_READ, USER_PERM_WRITE, copy_from_user,
+    copy_to_user, enter_user,
+};
+#[cfg(target_arch = "riscv64")]
+pub use address_space::{PageTable, RootPageNumber};
+pub use frame::FrameTracker;
+
+pub use crate::hal::PAGE_SIZE;
+const FRAME_ORDER: usize = 33;
+
+/// Number of per-physical-page locks in the static lock table.
+///
+/// Current platform RAM ranges are 16 MiB (4096 pages) aligned to this table.
+const FRAME_LOCK_COUNT: usize = 4096;
+
+static FRAMES: LockedFrameAllocator<FRAME_ORDER> = LockedFrameAllocator::new();
+static FRAME_LOCKS: [RwLock<()>; FRAME_LOCK_COUNT] = [const { RwLock::new(()) }; FRAME_LOCK_COUNT];
+static INIT: AtomicBool = AtomicBool::new(false);
+
+fn frame_lock_index(phys_addr: usize) -> usize {
+    (phys_addr / PAGE_SIZE) & (FRAME_LOCK_COUNT - 1)
+}
+
+/// Acquires the read lock protecting the physical page containing `phys_addr`.
+pub fn lock_page_read(phys_addr: usize) -> RwLockReadGuard<'static, ()> {
+    FRAME_LOCKS[frame_lock_index(phys_addr)].read()
+}
+
+/// Acquires the write lock protecting the physical page containing `phys_addr`.
+pub fn lock_page_write(phys_addr: usize) -> RwLockWriteGuard<'static, ()> {
+    FRAME_LOCKS[frame_lock_index(phys_addr)].write()
+}
+
+/// Initializes the frame allocator with the byte range `[start, end)`.
+pub fn init(start: usize, end: usize) {
+    if start >= end || INIT.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    assert!(
+        start % PAGE_SIZE == 0 && end % PAGE_SIZE == 0,
+        "physical memory range must be page aligned"
+    );
+    let pages = (end - start) / PAGE_SIZE;
+    assert!(
+        pages <= FRAME_LOCK_COUNT,
+        "physical memory range exceeds per-frame lock table"
+    );
+    assert!(
+        (start / PAGE_SIZE) % FRAME_LOCK_COUNT == 0,
+        "physical memory base must be aligned to the per-frame lock table"
+    );
+    FRAMES.lock().add_frame(start / PAGE_SIZE, end / PAGE_SIZE);
+}
+
+/// Allocates `count` contiguous pages; the buddy allocator rounds the size up
+/// to a power of two and returns the first page address.
+pub fn alloc_pages(count: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    FRAMES.lock().alloc(count).map(|frame| frame * PAGE_SIZE)
+}
+
+/// Frees `count` pages previously returned by `alloc_pages`.
+pub fn free_pages(addr: usize, count: usize) {
+    if count == 0 || addr % PAGE_SIZE != 0 {
+        return;
+    }
+    FRAMES.lock().dealloc(addr / PAGE_SIZE, count);
+}

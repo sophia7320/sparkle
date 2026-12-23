@@ -1,0 +1,7 @@
+[package]
+name = "sparkle-console"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ostd = { path = "../ostd" }

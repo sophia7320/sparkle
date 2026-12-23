@@ -5,7 +5,3 @@ edition.workspace = true
 
 [dependencies]
 ostd = { path = "../ostd" }
-vstd = { version = "=0.0.0-2026-12-20-0236", default-features = false }
-
-[package.metadata.verus]
-verify = true

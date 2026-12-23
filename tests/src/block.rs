@@ -1,4 +1,4 @@
-use ostd::println;
+use sparkle_console::println;
 use virtio::{BlockError, SECTOR_SIZE, probe_block};
 
 pub fn run_block_correctness() {

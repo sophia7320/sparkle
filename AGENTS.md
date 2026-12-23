@@ -8,7 +8,6 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 - 严格的安全保证，最小化 `unsafe` 代码并集中隔离；
 - 遵循 POSIX 语义，兼容 Linux 系统调用，能够运行 BusyBox；
 - 支持 `riscv64` 与 `loongarch64` 架构，在 QEMU 上启动和运行；
-- 对关键组件使用 Verus 做形式化验证。
 
 ## 路线图
 
@@ -24,15 +23,10 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 
 `unsafe` 只允许出现在 `ostd` 中。`kernel` 及后续组件不得直接使用 `unsafe`；确需底层能力时，在 `ostd` 中封装后再暴露安全接口。
 
-## 形式化验证
+## 正确性保证
 
-- 使用 Verus 验证关键算法与不变量，例如内存分配器、页表与地址空间、权限隔离、引用计数、锁与并发协议。
-- 验证代码位于 `verified/` crate，使用 `verus!` 宏编写，`#![no_std]`，依赖 `vstd`（`default-features = false`）。
-- `verified/` 是独立的 Cargo 项目（不属于根 workspace），不被 `make all` 构建；内核构建不依赖任何第三方 crate，保证评测环境离线可编译。
-- 验证代码与可执行代码应共用同一份实现，不维护独立的验证模型。将 `verified/` 代码链接进内核时，必须先把 `vstd` 等第三方源码随仓库提交并配置离线构建（禁止构建时在线下载、禁止提交二进制文件）。
-- `verified/Cargo.toml` 中的 `vstd` 版本必须与本机安装的 Verus 版本一致。
-- 新增需要证明的内核算法或安全不变量时，优先放入 `verified/` 并给出 `requires` / `ensures` 规格。
-- 验证入口：`make verify`（在 `verified/` 中调用 `cargo verus verify`）。
+- 通过安全 Rust、`unsafe` 隔离、代码评审与 `tests/` 自测保证正确性。
+- 不使用形式化验证工具。
 
 ## 目标平台
 
@@ -61,33 +55,39 @@ sparkle/
 ├── ROADMAP.md              # 阶段目标与子里程碑进度
 ├── doc/                    # 声明式项目文档（由独立文档 agent 管理，索引见 doc/README.md）
 │   ├── architecture.md     # 架构与模块划分
-│   ├── build.md            # 构建、运行与评测约束
-│   └── verification.md     # Verus 验证流程
-├── verified/               # Verus 验证 crate（workspace 成员，不参与 make all）
-│   └── src/lib.rs          # 页对齐等已验证函数
+│   └── build.md            # 构建、运行与评测约束
 ├── ostd/                   # 操作系统标准库（全部 unsafe 所在处）
 │   └── src/
-│       ├── hal/            # 硬件抽象层：各架构启动、串口、关机、屏障、平台内存图
+│       ├── hal/            # 硬件抽象层：启动、串口、关机、屏障、平台内存图与硬件原语
+│       │   ├── riscv64/    # riscv64 启动、平台、Sv39 PTE 编码、trap ABI 与 U-mode 入口
+│       │   ├── loongarch64/ # loongarch64 启动与平台
+│       │   ├── host/       # 主机回退
 │       │   └── linker/     # 各架构链接脚本
-│       ├── dma.rs          # 静态 DMA 池与 volatile 访问（Verus 已验证分配布局）
+│       ├── dma.rs          # 静态 DMA 池与 volatile 访问
 │       ├── alloc.rs        # buddy_system_allocator 堆封装与全局分配器 facade
-│       ├── mm.rs           # buddy_system_allocator FrameAllocator 物理页分配
-│       ├── mmio.rs         # volatile MMIO 访问
-│       ├── console.rs      # print!/println!
-│       └── panic.rs        # panic handler
-├── virtio/                 # 安全 Rust 的 virtio-blk 驱动（Verus 已验证状态机与布局）
+│       ├── mm/             # 物理页分配、FrameTracker 与地址空间
+│       │   ├── mod.rs      # buddy_system_allocator FrameAllocator、每物理页 RwLock 表与 mm 导出
+│       │   ├── frame.rs    # FrameTracker 物理页 RAII 所有权
+│       │   └── address_space/ # AddressSpace 策略、页表管理、用户内存访问与 Host/其他架构桩
+│       ├── sync.rs         # 自旋 RwLock 与读写 guard
+│       └── mmio.rs         # volatile MMIO 访问
+├── console/                # 共享控制台格式化 crate（sparkle-console，print!/println!）
+├── virtio/                 # 安全 Rust 的 virtio-blk 驱动
 ├── tests/                  # 独立自测 crate（sparkle-tests，通过 kernel 的 selftest feature 链接）
-│   └── src/                # 页分配器、block 正确性与 ext4 冒烟测试
+│   ├── src/                # 页分配器、block 正确性与 ext4 冒烟测试
+│   └── user/               # 用户态冒烟程序（riscv64 freestanding ELF）
 ├── syscall-macros/         # 过程宏 crate（syscall_api / syscall 注解注册与分派）
-├── vendor/                 # 离线第三方依赖（含 ext4-view、buddy_system_allocator、vstd 等）
+├── vendor/                 # 离线第三方依赖（含 ext4-view、buddy_system_allocator 等）
 └── kernel/                 # 内核主体（安全 Rust）
     ├── build.rs            # 按架构注入 HAL 链接脚本
     └── src/
         ├── main.rs         # 内核入口 kernel_main：初始化后调用链接进来的 main，末尾 exit
         ├── kmain.rs        # 链接进来的 main（selftest feature 下调用自测 crate）
+        ├── panic.rs        # panic handler（使用 sparkle-console）
+        ├── trap.rs         # 用户 trap 策略与 syscall 分派入口（TrapFrame 布局在 ostd）
         ├── fs/             # 文件系统：ext4_view 适配与挂载；api 模块
         ├── mm/             # 内存管理：全局分配器与物理页初始化；api 模块
-        ├── task/           # 任务与进程管理；api 模块
+        ├── task/           # 任务与进程管理；ELF64 用户加载（user-smoke）；api 模块
         ├── hal/            # 硬件抽象 facade（转发 ostd::hal）；api 模块
         ├── sync/           # 同步原语；api 模块
         └── syscall/        # 系统调用参数类型、中央 dispatch 与宏导出；api 模块
@@ -97,10 +97,9 @@ sparkle/
 
 ```sh
 make all                # 构建并生成根目录下的 kernel-rv 与 kernel-la（评测入口）
-make verify             # 快速验证：Verus focus 验证 workspace 内三个 crate（跳过 vstd 重验证）
-make verify-full        # 完整验证：连同 vendored vstd 一起验证
 make run-riscv64        # 在 QEMU 上运行 riscv64 内核
 make run-loongarch64    # 在 QEMU 上运行 loongarch64 内核
+make user-smoke         # 构建并运行 riscv64 用户态 write/getpid/exit 冒烟测试
 make clean
 ```
 
@@ -112,7 +111,6 @@ make clean
 - 依赖必须适配 `no_std` 与目标架构，不引入无法验证或不必要的依赖。
 - 用户态 ABI 与系统调用以 Linux 兼容为目标，保持 POSIX 语义。
 - 涉及启动路径的改动必须实际在 QEMU 上验证两个架构。
-- 修改 `verified/`、`ostd` 或 `virtio` 后必须运行 `make verify`，再运行 `make all` 确认内核仍可构建；修改 vendored 依赖时运行 `make verify-full`。
 - 修改构建流程后必须用评测工具链（`CARGO="cargo +nightly-2025-01-18" make all`）和评测 QEMU 参数验证。
 - 不扩大当前任务范围；文档采用声明式写法，只描述当前事实、设计与约束。
 

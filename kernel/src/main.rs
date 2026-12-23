@@ -9,9 +9,12 @@ mod fs;
 mod hal;
 mod kmain;
 mod mm;
+mod panic;
 mod sync;
 mod syscall;
 mod task;
+#[cfg(target_arch = "riscv64")]
+mod trap;
 
 unsafe extern "C" {
     fn main();

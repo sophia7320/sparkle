@@ -1,5 +1,5 @@
 use ext4_view::{Ext4, Ext4Error};
-use ostd::println;
+use sparkle_console::println;
 use virtio::{VirtioBlk, probe_block};
 
 const EXT4_SUPERBLOCK_MAGIC: u16 = 0xEF53;

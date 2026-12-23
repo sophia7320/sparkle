@@ -1,5 +1,5 @@
 use ostd::mm::{PAGE_SIZE, alloc_pages, free_pages};
-use ostd::println;
+use sparkle_console::println;
 
 pub fn run_page_allocator() {
     let Some(one) = alloc_pages(1) else {

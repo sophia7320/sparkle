@@ -39,3 +39,20 @@ pub fn dispatch(num: u16, args: &SyscallArgs) -> SyscallResult {
     }
     ENOSYS
 }
+
+/// C-ABI entry called from the architecture trap handler.
+#[unsafe(no_mangle)]
+pub extern "C" fn sparkle_syscall_dispatch(
+    num: usize,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+    a4: usize,
+    a5: usize,
+) -> isize {
+    let args = SyscallArgs {
+        args: [a0, a1, a2, a3, a4, a5],
+    };
+    dispatch(num as u16, &args)
+}

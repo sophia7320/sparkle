@@ -11,22 +11,24 @@
 
 | 组件 | 类型 | 职责 |
 | --- | --- | --- |
-| `ostd/` | `no_std` 库 | 操作系统标准库：包含 `alloc`、`console`、`dma`、`hal`、`mmio`、`panic` 模块；提供启动入口、硬件平台抽象、串口输出、关机、panic handler，以及全部 `unsafe` 封装 |
-| `virtio/` | `no_std` 库 | virtio 传输、队列与块设备驱动，包含已验证的队列布局、请求校验与块设备状态机 |
+| `ostd/` | `no_std` 库 | 操作系统标准库：包含 `alloc`、`dma`、`hal`、`mm`、`mmio`、`sync` 模块；提供启动入口、硬件平台抽象、串口字节输出、关机、内存管理与全部 `unsafe` 封装 |
+| `console/` | `no_std` 库（`sparkle-console`） | 基于 `ostd::hal::console_write` 的格式化控制台与 `print!`/`println!` 宏，供 kernel 与 tests 使用 |
+| `virtio/` | `no_std` 库 | virtio 传输、队列与块设备驱动，包含队列布局、请求校验与块设备状态机 |
 | `kernel/` | `no_std` 二进制 | 内核主体：安全 Rust 实现，入口 `kernel_main` |
 | `tests/` | `no_std` 库（`sparkle-tests`） | 集成测试：页分配器自测、块设备正确性测试与 EXT4 smoke 测试，作为 `kernel` 的可选依赖，仅在 `selftest` feature 下链接 |
-| `verified/` | workspace crate（`sparkle-verified`） | Verus 验证的基础原语，不参与 `make all` |
 | `syscall-macros/` | 过程宏库（`sparkle-syscall-macros`） | 系统调用声明与分派代码生成：`#[syscall_api]` 与 `#[syscall(Name, Num)]` |
 
 后续组件（内存管理、调度、进程、VFS、系统调用等）按 crate 拆分，保持边界清晰。
 
 ## 内核源码布局
 
-- `kernel/src/main.rs`：声明 `fs`、`hal`、`kmain`、`mm`、`sync`、`syscall`、`task` 模块，并定义 `kernel_main`：依次调用 `mm::init()`、链接进来的 `main`，最后调用 `hal::exit(0)`，返回类型为 `!`。
+- `kernel/src/main.rs`：声明 `fs`、`hal`、`kmain`、`mm`、`panic`、`sync`、`syscall`、`task`、`trap` 模块，并定义 `kernel_main`：依次调用 `mm::init()`、链接进来的 `main`，最后调用 `hal::exit(0)`，返回类型为 `!`。
 - `kernel/src/kmain.rs`：定义链接入口 `main`；仅在 `selftest` feature 下调用 `sparkle_tests`（先调用 `run_page_allocator`，再在启用 `block-correctness` 时调用 `run_block_correctness`，否则调用 `run_ext4_smoke`）；未启用 `selftest` 时为空函数。
+- `kernel/src/panic.rs`：定义 `#[panic_handler]`，打印 panic 信息后 `halt`；`kernel/src/trap.rs` 提供 `__sparkle_trap_rust`，实现 syscall 分派与未处理用户 trap 策略；`TrapFrame` 布局与偏移仍由 `ostd` 定义并导出。
 - `kernel/src/fs/`：`ext4.rs` 将 virtio 块设备适配为 `ext4_view::Ext4Read`，挂载只读 `ext4-view` 文件系统；仅在 `selftest` 且未启用 `block-correctness` 时编译。
 - `kernel/src/mm/`：将 `ostd::alloc::KernelAllocator` 注册为 `#[global_allocator]`，`init()` 先初始化 `ostd` 堆，再用 `hal::ram_range()` 返回的区间初始化物理页分配器。
 - `kernel/src/hal/`、`sync/`、`task/`、`syscall/`：内核侧平台适配（导出 `ostd::hal::exit` 与 `ostd::hal::ram_range`）、同步原语、任务与系统调用模块。
+- 用户 ELF 加载器使用 `ostd::hal` 提供的 `ELF_MACHINE`、`USER_STACK_TOP`、`USER_STACK_PAGES`、`USER_STACK_INITIAL_OFFSET`，不在 kernel 中硬编码架构常量。
 - `kernel/src/fs/`、`mm/`、`task/`、`hal/`、`sync/`、`syscall/` 各自包含 `api.rs`，作为该子系统的系统调用 API 模块；`task::api` 当前注册 `GetPid = 172`，返回 0，其余 API 模块为空。
 
 ## 系统调用基础设施
@@ -35,15 +37,15 @@
 - 宏为模块生成模块内 `enum Syscall { Name = Num, ... }` 与 `pub fn dispatch(num: u16, args: &SyscallArgs) -> Option<SyscallResult>`；分派通过编译期生成的 `match` 完成，不依赖链接段。
 - 宏校验同一模块内的 syscall 名与编号唯一；无处理函数的模块生成空 `enum Syscall {}` 与始终返回 `None` 的 `dispatch`。
 - `kernel/src/syscall/mod.rs` 定义 `SyscallArgs`、`SyscallResult`、`ENOSYS`，提供按 `fs/mm/task/hal/sync/syscall` 顺序查询各子系统 `api::dispatch` 的中央 `dispatch`，并重导出两个宏。
-- 用户态系统调用入口尚未实现。
+- riscv64 用户态系统调用入口通过 `ecall` 进入 `ostd` trap handler，再调用 `kernel/src/syscall/mod.rs` 的 `sparkle_syscall_dispatch`；当前已实现 `write`、`exit`、`getpid`。loongarch64 用户态系统调用入口尚未实现。
 
 ## 硬件抽象层
 
 `ostd/src/hal/` 集中所有硬件平台代码：
 
-- `mod.rs`：按目标架构导出统一接口。
-- `riscv64.rs`、`loongarch64.rs`：各架构实现，包含启动入口 `_start`、UART 串口输出、关机、内存屏障（`fence`）、平台内存映射（`virtio_mmio_slots`、`pci_ecam`、`pci_mmio_window`）与物理内存区间 `ram_range()`。
-- `host.rs`：非裸机目标的主机回退实现，`ram_range()` 返回空区间 `(0, 0)`。
+- `mod.rs`：按目标架构导出统一接口与 `PAGE_SIZE`。
+- `riscv64/`、`loongarch64/`：各架构硬件实现，包含启动入口 `_start`、UART 串口输出、关机、内存屏障（`fence`）、平台内存映射（`virtio_mmio_slots`、`pci_ecam`、`pci_mmio_window`）、物理内存区间 `ram_range()`、identity map 区间 `kernel_identity_range()` / `mmio_identity_range()`；riscv64 另外提供 Sv39 PTE 编码、`TrapFrame` 布局、trap 入口汇编与 U-mode 切换原语。
+- `host/`：非裸机目标的主机回退实现，`ram_range()` 返回空区间 `(0, 0)`。
 - `linker/<arch>.ld`：各架构链接脚本。
 
 各架构的 `ram_range()` 提供保守的可用物理内存区间：riscv64 为 `0x81000000..0x82000000`，loongarch64 为 `0x01000000..0x02000000`。
@@ -78,14 +80,25 @@
 
 ## 内存与地址空间
 
-- 当前内核运行在物理地址直接访问状态（identity mapping），尚未启用页表。
+- 地址空间策略统一位于 `ostd::mm::address_space`：`PageTable` 封装页表页描述符与页表操作，`RootPageNumber` 单独表示根页号，`AddressSpace` 持有 `PageTable` 并提供用户页权限、`copy_from_user`、`copy_to_user`、`translated_byte_buffer` 与 `enter_user`；硬件 PTE 编码、`TrapFrame` 布局和 U-mode/trap 汇编原语由 `ostd::hal` 提供。riscv64 已实现 Sv39 地址空间；loongarch64 仍为返回失败的桩实现。
+- 用户内存由 `AddressSpace` 翻译为按页拆分的字节切片：`translated_byte_buffer` 用于可写范围，`translated_byte_buffer_ro` 用于只读范围；校验用户位、读写权限、范围溢出与页边界，使用可失败分配，不向调用者暴露物理地址。切片跨页不保证物理连续，具体类型转换在 `ostd` 之外按切片分别处理，不能跨切片直接 cast。
+- `ostd::sync::RwLock` 提供自旋读写锁，用于物理页与页表并发访问保护。
 - 内核镜像布局由 `ostd/src/hal/linker/<arch>.ld` 定义：`.text`（入口段保留）、`.rodata`、`.data`、`.bss`、`.stack`（64 KiB）。
 - 堆分配器：`ostd::alloc` 封装 `buddy_system_allocator` 的 `LockedHeap<32>`，静态 2 MiB 堆位于 `.bss`，通过 `KernelAllocator` 实现 `GlobalAlloc`；内核 `mm` 注册并初始化该分配器。
 - 物理页分配器：`ostd::mm` 封装 `buddy_system_allocator` 的 `LockedFrameAllocator<33>`（启用 `alloc` feature），`PAGE_SIZE = 4096`；`init(start, end)` 以页帧为单位加入区间，`alloc_pages(count)` 分配连续页，`free_pages(addr, count)` 归还页。`init` 忽略空区间或重复初始化。
 - 文件系统：只读挂载 `ext4-view` 1.0.0，经 `kernel/src/fs/ext4.rs` 适配 virtio 块设备。
-- 尚未实现虚拟内存管理与用户态地址空间。
+- 用户态：`kernel/src/task/user.rs` 从 EXT4 读取静态 ELF64，映射 `PT_LOAD` 段与用户栈，进入 U-mode；当前 syscall 支持 `write(64)`、`exit(93)`、`getpid(172)`。loongarch64 用户态尚未实现。
+
+### 内存管理规则（CortenMM 方向）
+
+- 页表单层抽象：地址空间以页表作为唯一映射结构，不引入 VMA 树；映射属性、所有权、COW、dirty 等状态存放在 per-PTE metadata 中。
+- 页表页描述符：每个页表页对应一个描述符，保存页表页的 `FrameTracker`、per-PTE metadata 数组及一把 `RwLock`。
+- 锁协议：遍历页表时对路径上的页表页持读锁；修改目标 PTE 时在目标页表页写锁下完成。锁按页表层级顺序获取，持锁期间禁止分配内存、阻塞或进入用户态拷贝。
+- `FrameTracker`：物理页 RAII 所有权句柄，非 `Copy`/`Clone`，记录向 buddy 向上取整后的页数，`Drop` 时精确归还；所有权转移使用 `leak`/`into_raw`。用户页的生命周期由对应 PTE metadata 持有。
+- 用户内存访问：不向调用者暴露物理地址；翻译结果必须是带页锁的 guard，或在 guard 内完成拷贝。类型转换属于 `ostd` 之外。返回多个切片时按页分段，不允许跨切片直接 cast。
+- 当前实现已具备 `FrameTracker` 与页锁基础；`AddressSpace` 迁移到页表页描述符、per-PTE metadata 以及移除临时映射记录仍待完成，`translated_byte_buffer` 的裸切片接口仅作为 `unsafe` 低层接口保留。
 
 ## 当前状态
 
-- 已完成：双架构最小内核启动、串口输出、主动关机、堆分配器、物理页分配器、系统调用声明与分派框架、virtio 块设备驱动、只读 EXT4 挂载、页分配器自测、块设备正确性与 EXT4 smoke 测试、Verus 验证流程。
+- 已完成：双架构最小内核启动、串口输出、主动关机、堆分配器、物理页分配器、系统调用声明与分派框架、virtio 块设备驱动、只读 EXT4 挂载、页分配器自测、块设备正确性与 EXT4 smoke 测试、riscv64 用户态执行垂直切片。
 - 当前阶段目标与子里程碑见 `ROADMAP.md`。

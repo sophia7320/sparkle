@@ -2,7 +2,12 @@
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() {
-    #[cfg(feature = "selftest")]
+    #[cfg(feature = "user-smoke")]
+    {
+        sparkle_tests::run_page_allocator();
+        crate::task::run_user_test();
+    }
+    #[cfg(all(feature = "selftest", not(feature = "user-smoke")))]
     {
         sparkle_tests::run_page_allocator();
         #[cfg(feature = "block-correctness")]

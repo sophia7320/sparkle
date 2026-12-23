@@ -7,3 +7,4 @@ edition.workspace = true
 ext4-view = { version = "=1.0.0", default-features = false }
 ostd = { path = "../ostd" }
 virtio = { path = "../virtio" }
+sparkle-console = { path = "../console" }

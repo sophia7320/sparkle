@@ -4,23 +4,35 @@
 //! constants, memory barriers) lives here inside `ostd`, keeping `unsafe`
 //! confined to the privileged core.
 
+pub const PAGE_SIZE: usize = ax_memory_addr::PAGE_SIZE_4K;
+
 #[cfg(target_arch = "riscv64")]
-mod riscv64;
+pub(crate) mod riscv64;
 #[cfg(target_arch = "riscv64")]
 pub use riscv64::{
-    console_write, exit, fence, halt, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
+    ELF_MACHINE, TrapFrame, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP,
+    console_write, console_write_bytes, exit, fence, halt, kernel_identity_range,
+    mmio_identity_range, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
 };
+#[cfg(target_arch = "riscv64")]
+pub(crate) use riscv64::paging;
+#[cfg(target_arch = "riscv64")]
+pub(crate) use riscv64::enter_user_root;
 
 #[cfg(target_arch = "loongarch64")]
-mod loongarch64;
+pub(crate) mod loongarch64;
 #[cfg(target_arch = "loongarch64")]
 pub use loongarch64::{
-    console_write, exit, fence, halt, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
+    ELF_MACHINE, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP,
+    console_write, console_write_bytes, exit, fence, halt, kernel_identity_range,
+    mmio_identity_range, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
 };
 
 #[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
-mod host;
+pub(crate) mod host;
 #[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub use host::{
-    console_write, exit, fence, halt, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
+    ELF_MACHINE, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP,
+    console_write, console_write_bytes, exit, fence, halt, kernel_identity_range,
+    mmio_identity_range, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
 };

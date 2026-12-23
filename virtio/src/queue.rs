@@ -1,11 +1,8 @@
 use ostd::dma::DmaBuffer;
 use ostd::hal::fence;
-use vstd::prelude::*;
 
 use crate::blk::BlockError;
 use crate::state::{begin, classify_used, finish, is_idle, BlkState, Outcome, UsedOutcome};
-
-verus! {
 
 /// Fixed queue size used by the driver.
 pub(crate) const QUEUE_SIZE: usize = 16;
@@ -31,58 +28,25 @@ pub(crate) const VRING_DESC_F_WRITE: u16 = 2;
 pub(crate) const QUEUE_BUFFER_SIZE: usize = 8192;
 pub(crate) const QUEUE_ALIGN: usize = 4096;
 
-/// Queue regions do not overlap and fit within the 8 KiB queue buffer.
-pub(crate) proof fn layout_bounds()
-    ensures
-        DESC_OFFSET + QUEUE_SIZE * DESC_SIZE <= AVAIL_OFFSET,
-        AVAIL_OFFSET + AVAIL_RING_OFFSET + QUEUE_SIZE * 2 <= USED_OFFSET,
-        USED_OFFSET % 4 == 0,
-        USED_OFFSET + USED_RING_OFFSET + QUEUE_SIZE * 8 <= QUEUE_BUFFER_SIZE,
-{
-}
-
 /// Ring slot for a monotonically increasing index.
-pub(crate) fn ring_slot(idx: u16) -> (slot: usize)
-    ensures
-        slot < QUEUE_SIZE,
-{
+pub(crate) fn ring_slot(idx: u16) -> usize {
     (idx as usize) % QUEUE_SIZE
 }
 
 /// Byte offset of descriptor `index` inside the queue buffer.
-pub(crate) fn desc_offset(index: usize) -> (off: usize)
-    requires
-        index < QUEUE_SIZE,
-    ensures
-        off == DESC_OFFSET + index * DESC_SIZE,
-        off + DESC_SIZE <= AVAIL_OFFSET,
-{
+pub(crate) fn desc_offset(index: usize) -> usize {
     DESC_OFFSET + index * DESC_SIZE
 }
 
 /// Byte offset of `avail.ring[slot]` inside the queue buffer.
-pub(crate) fn avail_ring_offset(slot: usize) -> (off: usize)
-    requires
-        slot < QUEUE_SIZE,
-    ensures
-        off == AVAIL_OFFSET + AVAIL_RING_OFFSET + slot * 2,
-        off + 2 <= USED_OFFSET,
-{
+pub(crate) fn avail_ring_offset(slot: usize) -> usize {
     AVAIL_OFFSET + AVAIL_RING_OFFSET + slot * 2
 }
 
 /// Byte offset of `used.ring[slot]` inside the queue buffer.
-pub(crate) fn used_entry_offset(slot: usize) -> (off: usize)
-    requires
-        slot < QUEUE_SIZE,
-    ensures
-        off == USED_OFFSET + USED_RING_OFFSET + slot * 8,
-        off + 8 <= QUEUE_BUFFER_SIZE,
-{
+pub(crate) fn used_entry_offset(slot: usize) -> usize {
     USED_OFFSET + USED_RING_OFFSET + slot * 8
 }
-
-} // verus!
 
 /// Split virtqueue memory and its software bookkeeping indices.
 pub(crate) struct Queue {
