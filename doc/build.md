@@ -2,9 +2,10 @@
 
 ## 工具链
 
-- 本地默认工具链：Rust stable（当前 1.95.0），已安装 `riscv64gc-unknown-none-elf` 与 `loongarch64-unknown-none` target。
-- 评测工具链：`nightly-2025-01-18`（rustc 1.86），已安装两架构 target。
-- 内核代码必须同时兼容以上两种工具链，不依赖 nightly 专属特性。
+- 仓库根 `rust-toolchain.toml` 固定 `nightly-2025-01-18`（rustc 1.86）及 `riscv64gc-unknown-none-elf`、`loongarch64-unknown-none` target。
+- 内核代码必须与该工具链兼容，不依赖 nightly 专属特性。
+- `rust-analyzer` 本体独立使用 stable 工具链中的二进制；Neovim/rustaceanvim 直接指向该二进制，不使用 `rustup run stable rust-analyzer`，以保持子进程 `cargo`/`rustc` 遵循项目 pin。
+- 不在 `rust-toolchain.toml` 中添加 `rust-analyzer` 等可选组件。
 
 ## Makefile 目标
 

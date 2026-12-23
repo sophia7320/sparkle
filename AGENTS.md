@@ -37,6 +37,13 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 
 评测环境（`zhouzhouyi/os-contest:20260510`）默认工具链为 `nightly-2025-01-18`（rustc 1.86），已安装两架构 target。内核代码必须保持与该工具链兼容。
 
+工具链与编辑器规则：
+
+- 仓库根 `rust-toolchain.toml` 固定 `nightly-2025-01-18`；`cargo`/`rustc` 必须使用该 pin。
+- 不向 `rust-toolchain.toml` 添加 `rust-analyzer` 等可选组件；评测环境可能离线且不预装该组件。
+- `rust-analyzer` 本体独立使用 stable 二进制：Neovim/rustaceanvim 直接指向 `~/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rust-analyzer`。
+- 不使用 `rustup run stable rust-analyzer`，避免给 RA 进程设置 `RUSTUP_TOOLCHAIN=stable` 导致其子进程 `cargo`/`rustc` 忽略项目工具链 pin。
+
 ## 评测约束
 
 - 评测在项目根目录执行 `make all`，必须生成根目录下的 ELF 文件 `kernel-rv` 与 `kernel-la`。
