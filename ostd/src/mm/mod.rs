@@ -14,6 +14,8 @@ pub use address_space::{
     copy_to_user, enter_user,
 };
 #[cfg(target_arch = "riscv64")]
+pub use address_space::enter_user_root_phys;
+#[cfg(target_arch = "riscv64")]
 pub use address_space::{PageTable, RootPageNumber};
 pub use frame::FrameTracker;
 

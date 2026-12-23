@@ -7,3 +7,6 @@ mod ext4;
 pub use ext4::mount;
 
 pub mod api;
+
+#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+pub mod vfs;

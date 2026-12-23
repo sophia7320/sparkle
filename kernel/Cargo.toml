@@ -7,7 +7,8 @@ edition.workspace = true
 selftest = ["dep:sparkle-tests"]
 block-correctness = ["selftest"]
 user-smoke = ["selftest"]
-basic-test = ["user-smoke"]
+basic-test = ["selftest"]
+basic-single = ["basic-test"]
 
 [dependencies]
 ext4-view = { version = "=1.0.0", default-features = false }
@@ -16,3 +17,4 @@ sparkle-syscall-macros = { path = "../syscall-macros" }
 sparkle-tests = { path = "../tests", optional = true }
 virtio = { path = "../virtio" }
 sparkle-console = { path = "../console" }
+log = { version = "=0.4.32", default-features = false }

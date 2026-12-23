@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::hal::enter_user_root;
 use crate::hal::paging::{PTE_A, PTE_D, PTE_FLAGS, PTE_R, PTE_U, PTE_V, PTE_W, PTE_X};
-use crate::hal::{kernel_identity_range, mmio_identity_range};
+use crate::hal::{flush_tlb, kernel_identity_range, mmio_identity_range, switch_root};
 use crate::mm::{FrameTracker, PAGE_SIZE, lock_page_read, lock_page_write};
 use crate::sync::RwLock;
 
@@ -43,6 +43,7 @@ pub struct AddressSpace {
 }
 
 /// Per-PTE metadata owned by a page-table page descriptor.
+#[allow(dead_code)]
 struct PteMeta {
     frame: Option<FrameTracker>,
     writable: bool,
@@ -319,6 +320,74 @@ impl PageTable {
         self.update_entry_perm(table, entry, updated, perm & USER_PERM_WRITE != 0);
         true
     }
+    /// Removes a user mapping at `va`, releasing its backing frame.
+    pub fn unmap_user_page(&mut self, va: usize) -> bool {
+        let va = va & !(PAGE_SIZE - 1);
+        if va >= (1usize << 39) {
+            return false;
+        }
+        let Some((table, entry, pte)) = self.find_leaf(va) else {
+            return false;
+        };
+        if pte & PTE_U == 0 {
+            return false;
+        }
+        self.write_entry_meta(table, entry, 0, PteMeta::empty());
+        flush_tlb();
+        true
+    }
+
+    /// Creates an independent copy of all user mappings and their contents.
+    pub fn fork(&self) -> Option<Self> {
+        let mut child = Self::new()?;
+        for vpn2 in 0..512 {
+            let pte2 = self.read_entry(0, vpn2);
+            if pte2 & PTE_V == 0 || pte2 & (PTE_R | PTE_W | PTE_X) != 0 {
+                continue;
+            }
+            let Some(table1) = self.table_index(pte_phys(pte2)?) else {
+                continue;
+            };
+            for vpn1 in 0..512 {
+                let pte1 = self.read_entry(table1, vpn1);
+                if pte1 & PTE_V == 0 || pte1 & (PTE_R | PTE_W | PTE_X) != 0 {
+                    continue;
+                }
+                let Some(table0) = self.table_index(pte_phys(pte1)?) else {
+                    continue;
+                };
+                for vpn0 in 0..512 {
+                    let pte0 = self.read_entry(table0, vpn0);
+                    if pte0 & PTE_V == 0 || pte0 & PTE_U == 0 {
+                        continue;
+                    }
+                    let va = (vpn2 << 30) | (vpn1 << 21) | (vpn0 << 12);
+                    let perm = pte_to_perm(pte0);
+                    if !child.map_user_page(va, perm | USER_PERM_WRITE) {
+                        return None;
+                    }
+                    let src = pte_phys(pte0)?;
+                    let mut page = [0u8; PAGE_SIZE];
+                    let _guard = lock_page_read(src & !(PAGE_SIZE - 1));
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            src as *const u8,
+                            page.as_mut_ptr(),
+                            PAGE_SIZE,
+                        );
+                    }
+                    drop(_guard);
+                    if !child.write_user(va, &page) {
+                        return None;
+                    }
+                    if !child.set_user_page_perm(va, perm) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(child)
+    }
 
     /// Translates a user range into page-wise mutable byte slices.
     ///
@@ -394,6 +463,20 @@ impl PageTable {
         }
         true
     }
+}
+
+fn pte_to_perm(pte: u64) -> u8 {
+    let mut perm = 0;
+    if pte & PTE_R != 0 {
+        perm |= USER_PERM_READ;
+    }
+    if pte & PTE_W != 0 {
+        perm |= USER_PERM_WRITE;
+    }
+    if pte & PTE_X != 0 {
+        perm |= USER_PERM_EXEC;
+    }
+    perm
 }
 
 fn pte_phys(pte: u64) -> Option<usize> {
@@ -548,4 +631,32 @@ impl AddressSpace {
     pub fn write_user(&self, addr: usize, data: &[u8]) -> bool {
         self.page_table.write_user(addr, data)
     }
+
+    /// Deep-copies this address space into a new independent address space.
+    pub fn fork(&self) -> Option<Self> {
+        Some(Self {
+            page_table: self.page_table.fork()?,
+        })
+    }
+
+    /// Removes a user mapping at `va`.
+    pub fn unmap_user_page(&mut self, va: usize) -> bool {
+        self.page_table.unmap_user_page(va)
+    }
+
+    /// Switches the active hardware address space to this one.
+    pub fn activate(&self) {
+        ACTIVE_SPACE.store(self as *const AddressSpace as usize, Ordering::Release);
+        switch_root(self.page_table.root_phys_addr());
+    }
+
+    /// Returns the physical address of the root page table.
+    pub fn root_phys_addr(&self) -> usize {
+        self.page_table.root_phys_addr()
+    }
+}
+
+/// Switches to U-mode with an already-prepared active address space.
+pub fn enter_user_root_phys(root_phys_addr: usize, entry: usize, stack_top: usize) -> ! {
+    enter_user_root(root_phys_addr, entry, stack_top)
 }

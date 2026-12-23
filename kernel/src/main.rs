@@ -8,6 +8,7 @@ extern crate alloc;
 mod fs;
 mod hal;
 mod kmain;
+mod logging;
 mod mm;
 mod panic;
 mod sync;
@@ -22,6 +23,7 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_main() -> ! {
+    logging::init();
     mm::init();
     unsafe { main() };
     hal::exit(0)

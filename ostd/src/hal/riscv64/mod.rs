@@ -4,7 +4,7 @@ pub(crate) mod paging;
 pub(crate) mod trap;
 
 pub use trap::TrapFrame;
-pub(crate) use trap::enter_user_root;
+pub(crate) use trap::{enter_user_root, switch_root};
 
 /// ELF `e_machine` value for riscv64.
 pub const ELF_MACHINE: u16 = 243;
@@ -81,6 +81,43 @@ pub fn exit(code: i32) -> ! {
         );
     }
     halt()
+}
+
+const TIMEBASE_HZ: u64 = 10_000_000;
+const BOOT_TIME_OFFSET_US: u64 = 1_000_000;
+
+fn read_time() -> u64 {
+    let ticks: u64;
+    unsafe {
+        core::arch::asm!("rdtime {ticks}", ticks = out(reg) ticks, options(nomem, nostack));
+    }
+    ticks
+}
+
+/// Monotonic time in microseconds since an arbitrary kernel epoch.
+pub fn current_time_us() -> u64 {
+    BOOT_TIME_OFFSET_US + read_time() / (TIMEBASE_HZ / 1_000_000)
+}
+
+/// Monotonic time in milliseconds since an arbitrary kernel epoch.
+pub fn current_time_ms() -> u64 {
+    current_time_us() / 1_000
+}
+
+/// Busy-waits for `ms` milliseconds using the architecture time counter.
+pub fn busy_wait_ms(ms: u64) {
+    let ticks_per_ms = TIMEBASE_HZ / 1_000;
+    let deadline = read_time().saturating_add(ms.saturating_mul(ticks_per_ms));
+    while read_time() < deadline {
+        core::hint::spin_loop();
+    }
+}
+
+/// Flushes non-global TLB entries for the local hart.
+pub fn flush_tlb() {
+    unsafe {
+        core::arch::asm!("sfence.vma", options(nostack));
+    }
 }
 
 pub fn halt() -> ! {

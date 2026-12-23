@@ -110,6 +110,7 @@ __sparkle_trap_stack_top:
 /// The layout and field offsets are the ABI between the assembly trap entry
 /// in `ostd` and the Rust trap policy in the kernel.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct TrapFrame {
     regs: [usize; 32],
     sepc: usize,
@@ -147,6 +148,28 @@ impl TrapFrame {
         self.sepc = self.sepc.wrapping_add(bytes);
     }
 
+    /// Creates the child trap frame for `fork`/`clone`.
+    ///
+    /// The parent's `sepc` is already advanced past the syscall. When
+    /// `new_sp` is provided, it becomes the child's initial stack pointer.
+    pub fn fork_child(&self, new_sp: Option<usize>) -> Self {
+        let mut child = *self;
+        child.regs[10] = 0;
+        if let Some(sp) = new_sp {
+            child.regs[2] = sp;
+        }
+        child
+    }
+
+    /// Replaces user register state for a fresh program image (`execve`).
+    pub fn reset_user(&mut self, entry: usize, stack_pointer: usize) {
+        self.regs = [0; 32];
+        self.regs[2] = stack_pointer;
+        self.sepc = entry;
+        self.scause = 0;
+        self.stval = 0;
+    }
+
     pub fn cause(&self) -> usize {
         self.scause
     }
@@ -163,6 +186,19 @@ impl TrapFrame {
 unsafe extern "C" {
     fn __sparkle_user_trap_entry();
     static __sparkle_trap_stack_top: u8;
+}
+
+/// Switches the active page table root without entering user mode.
+pub fn switch_root(root_phys_addr: usize) {
+    let satp = (SATP_MODE_SV39 << 60) | (root_phys_addr >> 12);
+    unsafe {
+        core::arch::asm!(
+            "csrw satp, {satp}",
+            "sfence.vma",
+            satp = in(reg) satp,
+            options(nostack)
+        );
+    }
 }
 
 /// Switches to U-mode using the root page-table physical address.

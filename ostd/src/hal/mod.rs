@@ -11,13 +11,14 @@ pub(crate) mod riscv64;
 #[cfg(target_arch = "riscv64")]
 pub use riscv64::{
     ELF_MACHINE, TrapFrame, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP,
-    console_write, console_write_bytes, exit, fence, halt, kernel_identity_range,
-    mmio_identity_range, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
+    busy_wait_ms, console_write, console_write_bytes, current_time_ms, current_time_us, exit,
+    fence, flush_tlb, halt, kernel_identity_range, mmio_identity_range, pci_ecam,
+    pci_mmio_window, ram_range, virtio_mmio_slots,
 };
 #[cfg(target_arch = "riscv64")]
 pub(crate) use riscv64::paging;
 #[cfg(target_arch = "riscv64")]
-pub(crate) use riscv64::enter_user_root;
+pub(crate) use riscv64::{enter_user_root, switch_root};
 
 #[cfg(target_arch = "loongarch64")]
 pub(crate) mod loongarch64;

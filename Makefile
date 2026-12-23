@@ -115,11 +115,15 @@ basic-smoke: vendor-restore
 	cp -r $(BASIC_DIR)/. $(BASIC_ROOT)/basic/
 	truncate -s 32M $(BASIC_IMG)
 	mkfs.ext4 -q -F -d $(BASIC_ROOT) $(BASIC_IMG)
-	@out=$$(timeout 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
+	@out=$$(timeout 60 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
 		-drive file=$(BASIC_IMG),if=none,format=raw,id=x0 \
 		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); status=$$?; echo "$$out"; \
-		test $$status -eq 0 && echo "$$out" | grep -q "getpid success"
+		test $$status -eq 0 && \
+		echo "$$out" | grep -q "#### OS COMP TEST GROUP START basic ####" && \
+		echo "$$out" | grep -q "#### OS COMP TEST GROUP END basic ####" && \
+		echo "$$out" | grep -q "getpid success." && \
+		test $$(echo "$$out" | grep -c '^Testing ') -eq 32
 
 clean:
 	$(CARGO) clean

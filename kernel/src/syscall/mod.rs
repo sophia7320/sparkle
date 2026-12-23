@@ -16,6 +16,24 @@ pub struct SyscallArgs {
 pub type SyscallResult = isize;
 pub const ENOSYS: SyscallResult = -38;
 
+#[cfg(all(feature = "basic-test", target_arch = "riscv64"))]
+pub fn read_user_cstring(addr: usize) -> Option<alloc::string::String> {
+    use alloc::string::String;
+    let mut bytes = alloc::vec::Vec::new();
+    for offset in 0..256usize {
+        let mut byte = [0u8; 1];
+        let va = addr.checked_add(offset)?;
+        if !ostd::mm::copy_from_user(va, &mut byte) {
+            return None;
+        }
+        if byte[0] == 0 {
+            return String::from_utf8(bytes).ok();
+        }
+        bytes.push(byte[0]);
+    }
+    None
+}
+
 /// Dispatches a syscall number to the subsystem API modules.
 #[allow(dead_code)]
 pub fn dispatch(num: u16, args: &SyscallArgs) -> SyscallResult {
