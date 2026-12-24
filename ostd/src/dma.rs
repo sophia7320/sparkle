@@ -7,6 +7,9 @@ pub(crate) const POOL_SIZE: usize = 64 * 1024;
 /// Computes `(aligned_offset, end_offset)` for a bump allocation.
 /// Returns `None` on overflow or when the allocation exceeds the pool.
 pub(crate) fn alloc_layout(offset: usize, size: usize, align: usize) -> Option<(usize, usize)> {
+    if align == 0 || !align.is_power_of_two() {
+        return None;
+    }
     let rem = offset % align;
     let pad = if rem == 0 { 0 } else { align - rem };
     if offset > usize::MAX - pad {
@@ -40,10 +43,9 @@ pub struct DmaBuffer {
 
 impl DmaBuffer {
     pub fn alloc(size: usize, align: usize) -> Option<Self> {
-        assert!(
-            align.is_power_of_two(),
-            "DMA alignment must be a power of two"
-        );
+        if align == 0 || !align.is_power_of_two() {
+            return None;
+        }
         let next = core::ptr::addr_of_mut!(NEXT);
         let pool = unsafe { core::ptr::addr_of_mut!(POOL.0) as *mut u8 };
         let pool_addr = pool as usize;
@@ -73,43 +75,61 @@ impl DmaBuffer {
         );
     }
 
+    fn check_aligned(&self, offset: usize, align: usize) {
+        self.check(offset, align);
+        assert_eq!(
+            self.addr.as_usize() % align,
+            0,
+            "DMA buffer base must be aligned for typed access"
+        );
+        assert_eq!(offset % align, 0, "DMA buffer access must be aligned");
+    }
+
     pub fn read_u8(&self, offset: usize) -> u8 {
         self.check(offset, 1);
+        // SAFETY: bounds checked above; u8 has no alignment requirement.
         unsafe { ((self.addr.as_usize() + offset) as *const u8).read_volatile() }
     }
 
     pub fn read_u16(&self, offset: usize) -> u16 {
-        self.check(offset, 2);
+        self.check_aligned(offset, 2);
+        // SAFETY: bounds and alignment checked above.
         unsafe { ((self.addr.as_usize() + offset) as *const u16).read_volatile() }
     }
 
     pub fn read_u32(&self, offset: usize) -> u32 {
-        self.check(offset, 4);
+        self.check_aligned(offset, 4);
+        // SAFETY: bounds and alignment checked above.
         unsafe { ((self.addr.as_usize() + offset) as *const u32).read_volatile() }
     }
 
     pub fn read_u64(&self, offset: usize) -> u64 {
-        self.check(offset, 8);
+        self.check_aligned(offset, 8);
+        // SAFETY: bounds and alignment checked above.
         unsafe { ((self.addr.as_usize() + offset) as *const u64).read_volatile() }
     }
 
     pub fn write_u8(&mut self, offset: usize, value: u8) {
         self.check(offset, 1);
+        // SAFETY: bounds checked above; u8 has no alignment requirement.
         unsafe { ((self.addr.as_usize() + offset) as *mut u8).write_volatile(value) }
     }
 
     pub fn write_u16(&mut self, offset: usize, value: u16) {
-        self.check(offset, 2);
+        self.check_aligned(offset, 2);
+        // SAFETY: bounds and alignment checked above.
         unsafe { ((self.addr.as_usize() + offset) as *mut u16).write_volatile(value) }
     }
 
     pub fn write_u32(&mut self, offset: usize, value: u32) {
-        self.check(offset, 4);
+        self.check_aligned(offset, 4);
+        // SAFETY: bounds and alignment checked above.
         unsafe { ((self.addr.as_usize() + offset) as *mut u32).write_volatile(value) }
     }
 
     pub fn write_u64(&mut self, offset: usize, value: u64) {
-        self.check(offset, 8);
+        self.check_aligned(offset, 8);
+        // SAFETY: bounds and alignment checked above.
         unsafe { ((self.addr.as_usize() + offset) as *mut u64).write_volatile(value) }
     }
 

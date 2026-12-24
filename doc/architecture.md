@@ -80,14 +80,14 @@
 
 ## 内存与地址空间
 
-- 地址空间策略统一位于 `ostd::mm::address_space`：`PageTable` 封装页表页描述符与页表操作，`RootPageNumber` 单独表示根页号，`AddressSpace` 持有 `PageTable` 并提供用户页权限、`copy_from_user`、`copy_to_user`、`translated_byte_buffer` 与 `enter_user`；硬件 PTE 编码、`TrapFrame` 布局和 U-mode/trap 汇编原语由 `ostd::hal` 提供。riscv64 已实现 Sv39 地址空间；loongarch64 仍为返回失败的桩实现。
-- 用户内存由 `AddressSpace` 翻译为按页拆分的字节切片：`translated_byte_buffer` 用于可写范围，`translated_byte_buffer_ro` 用于只读范围；校验用户位、读写权限、范围溢出与页边界，使用可失败分配，不向调用者暴露物理地址。切片跨页不保证物理连续，具体类型转换在 `ostd` 之外按切片分别处理，不能跨切片直接 cast。
+- 地址空间策略统一位于 `ostd::mm::address_space`：`AddressSpace` 持有 `PageTable` 并提供用户页权限、`translated_byte_buffer`、`enter_user` 与 `activate`；riscv64 的 Sv39 PTE 编码、页表遍历/映射/翻译与 `RootPageNumber`/`PageTable` 描述符位于 `ostd::hal::riscv64::paging`，`TrapFrame` 布局和 U-mode/trap 汇编原语由 `ostd::hal` 提供。loongarch64 仍为返回失败的桩实现。
+- 用户内存由 `AddressSpace` 翻译为按页拆分的字节切片：`translated_byte_buffer` 用于可写范围，`translated_byte_buffer_ro` 用于只读范围；校验用户位、读写权限、范围溢出与页边界，使用可失败分配，不向调用者暴露物理地址。切片跨页不保证物理连续，具体类型转换在 `ostd` 之外按切片分别处理，不能跨切片直接 cast。内核通过当前进程的 `AddressSpace::read_user`/`write_user` 访问用户内存，不保存全局地址空间裸指针。
 - `ostd::sync::RwLock` 提供自旋读写锁，用于物理页与页表并发访问保护。
 - 内核镜像布局由 `ostd/src/hal/linker/<arch>.ld` 定义：`.text`（入口段保留）、`.rodata`、`.data`、`.bss`、`.stack`（64 KiB）。
 - 堆分配器：`ostd::alloc` 封装 `buddy_system_allocator` 的 `LockedHeap<32>`，静态 2 MiB 堆位于 `.bss`，通过 `KernelAllocator` 实现 `GlobalAlloc`；内核 `mm` 注册并初始化该分配器。
 - 物理页分配器：`ostd::mm` 封装 `buddy_system_allocator` 的 `LockedFrameAllocator<33>`（启用 `alloc` feature），`PAGE_SIZE = 4096`；`init(start, end)` 以页帧为单位加入区间，`alloc_pages(count)` 分配连续页，`free_pages(addr, count)` 归还页。`init` 忽略空区间或重复初始化。
 - 文件系统：只读挂载 `ext4-view` 1.0.0，经 `kernel/src/fs/ext4.rs` 适配 virtio 块设备。
-- 用户态：`kernel/src/task/user.rs` 从 EXT4 读取静态 ELF64，映射 `PT_LOAD` 段与用户栈，进入 U-mode；当前 syscall 支持 `write(64)`、`exit(93)`、`getpid(172)`。loongarch64 用户态尚未实现。
+- 用户态：`kernel/src/task/init.rs` 挂载 EXT4 并启动 `/init`；`kernel/src/task/elf.rs` 加载静态 ELF64、映射 `PT_LOAD` 段与用户栈；用户态 init 扫描磁盘测试组并通过 `clone`/`execve`/`wait4` 串行执行测试。loongarch64 用户态尚未实现。
 
 ### 内存管理规则（CortenMM 方向）
 
@@ -100,5 +100,5 @@
 
 ## 当前状态
 
-- 已完成：双架构最小内核启动、串口输出、主动关机、堆分配器、物理页分配器、系统调用声明与分派框架、virtio 块设备驱动、只读 EXT4 挂载、页分配器自测、块设备正确性与 EXT4 smoke 测试、riscv64 用户态执行垂直切片。
+- 已完成：双架构最小内核启动、串口输出、主动关机、堆分配器、物理页分配器、系统调用声明与分派框架、virtio 块设备驱动、只读 EXT4 挂载、页分配器自测、块设备正确性与 EXT4 smoke 测试、riscv64 用户态 init 与 basic 测试集执行。
 - 当前阶段目标与子里程碑见 `ROADMAP.md`。

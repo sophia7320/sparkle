@@ -9,6 +9,7 @@ typedef unsigned short u16;
 #define SYS_write 64
 #define SYS_openat 56
 #define SYS_close 57
+#define SYS_chdir 49
 #define SYS_getdents64 61
 #define SYS_exit 93
 #define SYS_clone 220
@@ -86,6 +87,10 @@ static long sys_openat(const char *path, long flags) {
 
 static long sys_close(int fd) {
     return syscall6(SYS_close, fd, 0, 0, 0, 0, 0);
+}
+
+static long sys_chdir(const char *path) {
+    return syscall6(SYS_chdir, (long)path, 0, 0, 0, 0, 0);
 }
 
 static long sys_getdents64(int fd, void *buf, long len) {
@@ -339,9 +344,11 @@ static void run_group(const char *group) {
     if (parse_run_all(group) == 0) {
         scan_group_dir(group);
     }
+    sys_chdir(join_path(group, 0));
     for (int i = 0; i < case_count; i++) {
         run_case(group, cases[i]);
     }
+    sys_chdir("/");
     puts_line("#### OS COMP TEST GROUP END ", group, " ####");
 }
 

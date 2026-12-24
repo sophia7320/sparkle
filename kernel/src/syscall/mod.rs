@@ -13,8 +13,32 @@ pub struct SyscallArgs {
     pub args: [usize; 6],
 }
 
-pub type SyscallResult = isize;
-pub const ENOSYS: SyscallResult = -38;
+/// Linux-compatible syscall error numbers.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(isize)]
+pub enum Errno {
+    ENOENT = 2,
+    EBADF = 9,
+    ECHILD = 10,
+    ENOMEM = 12,
+    EFAULT = 14,
+    EEXIST = 17,
+    ENOTDIR = 20,
+    EINVAL = 22,
+    EMFILE = 24,
+    ERANGE = 34,
+    ENOSYS = 38,
+}
+
+impl Errno {
+    /// Converts an error number into the negative value used by the syscall ABI.
+    pub const fn as_isize(self) -> isize {
+        -(self as isize)
+    }
+}
+
+pub type SyscallResult = Result<isize, Errno>;
 
 #[cfg(target_arch = "riscv64")]
 pub fn read_user_cstring(
@@ -26,9 +50,7 @@ pub fn read_user_cstring(
     for offset in 0..256usize {
         let mut byte = [0u8; 1];
         let va = addr.checked_add(offset)?;
-        if !ostd::mm::copy_from_user(va, &mut byte) {
-            return None;
-        }
+        crate::mm::copy_from_user(va, &mut byte).ok()?;
         if byte[0] == 0 {
             return String::from_utf8(bytes).ok();
         }
@@ -58,7 +80,7 @@ pub fn dispatch(num: u16, args: &SyscallArgs) -> SyscallResult {
     if let Some(result) = crate::syscall::api::dispatch(num, args) {
         return result;
     }
-    ENOSYS
+    Err(Errno::ENOSYS)
 }
 
 /// C-ABI entry called from the architecture trap handler.
@@ -75,5 +97,11 @@ pub extern "C" fn sparkle_syscall_dispatch(
     let args = SyscallArgs {
         args: [a0, a1, a2, a3, a4, a5],
     };
-    dispatch(num as u16, &args)
+    let Ok(num) = u16::try_from(num) else {
+        return Errno::ENOSYS.as_isize();
+    };
+    match dispatch(num, &args) {
+        Ok(value) => value,
+        Err(err) => err.as_isize(),
+    }
 }

@@ -3,9 +3,15 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let root = manifest_dir.parent().unwrap();
+    let arch = env::var("CARGO_CFG_TARGET_ARCH")
+        .expect("CARGO_CFG_TARGET_ARCH is set by Cargo");
+    let manifest_dir = PathBuf::from(
+        env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"),
+    );
+    let root = manifest_dir
+        .parent()
+        .expect("kernel manifest lives under the workspace root");
+
     let script = root
         .join("ostd/src/hal/linker")
         .join(format!("{arch}.ld"));
@@ -18,6 +24,7 @@ fn main() {
         let src = root.join("tests/user/init.c");
         let start = root.join("tests/user/init_start.S");
         let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("sparkle-init");
+        println!("cargo:rerun-if-env-changed=SPARKLE_INIT_CC");
         let cc = env::var("SPARKLE_INIT_CC").unwrap_or_else(|_| "riscv64-linux-gnu-gcc".into());
         println!("cargo:rerun-if-changed={}", src.display());
         println!("cargo:rerun-if-changed={}", start.display());

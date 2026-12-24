@@ -7,21 +7,25 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use ostd::mm::{
-    AddressSpace, MemoryAddr, TrapFrame, USER_PERM_EXEC, USER_PERM_READ, USER_PERM_WRITE,
-    UserAddr, enter_user_root_phys,
+    AddressSpace, MemoryAddr, PAGE_SIZE, TrapFrame, USER_PERM_EXEC, USER_PERM_READ,
+    USER_PERM_WRITE, UserAddr, enter_user_root_phys,
 };
 use ostd::sync::Mutex;
 
 use crate::fs::vfs::{normalize, with_vfs};
+use crate::syscall::{Errno, SyscallResult};
 use crate::task::elf::{LoadedElf, load_elf, setup_user_stack};
 
-pub const EINVAL: isize = -22;
-pub const ENOMEM: isize = -12;
-pub const EFAULT: isize = -14;
-pub const ECHILD: isize = -10;
-pub const ENOENT: isize = -2;
-
 const MMAP_BASE: UserAddr = UserAddr::from_usize(0x0000_0000_4000_0000);
+const MAX_FDS: usize = 1024;
+
+fn align_up_page(addr: UserAddr) -> Option<UserAddr> {
+    let aligned = addr
+        .as_usize()
+        .checked_add(PAGE_SIZE - 1)?
+        & !(PAGE_SIZE - 1);
+    Some(UserAddr::from_usize(aligned))
+}
 
 #[derive(Clone)]
 pub enum FdKind {
@@ -103,14 +107,18 @@ impl Process {
         }
     }
 
-    pub fn alloc_fd(&mut self, kind: FdKind) -> usize {
-        if let Some(index) = self.fds.iter().position(|fd| fd.is_none()) {
+    pub fn alloc_fd(&mut self, kind: FdKind) -> Result<usize, Errno> {
+        if let Some(index) = self.fds.iter().position(Option::is_none) {
             self.fds[index] = Some(kind);
-            return index;
+            return Ok(index);
         }
+        if self.fds.len() >= MAX_FDS {
+            return Err(Errno::EMFILE);
+        }
+        self.fds.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         let index = self.fds.len();
         self.fds.push(Some(kind));
-        index
+        Ok(index)
     }
 
     pub fn get_fd(&self, fd: usize) -> Option<&FdKind> {
@@ -131,12 +139,19 @@ impl Process {
         }
     }
 
-    pub fn set_fd(&mut self, fd: usize, kind: FdKind) -> bool {
-        while self.fds.len() <= fd {
-            self.fds.push(None);
+    pub fn set_fd(&mut self, fd: usize, kind: FdKind) -> Result<(), Errno> {
+        if fd >= MAX_FDS {
+            return Err(Errno::EBADF);
+        }
+        if self.fds.len() <= fd {
+            let needed = fd + 1 - self.fds.len();
+            self.fds
+                .try_reserve(needed)
+                .map_err(|_| Errno::ENOMEM)?;
+            self.fds.resize(fd + 1, None);
         }
         self.fds[fd] = Some(kind);
-        true
+        Ok(())
     }
 }
 
@@ -197,7 +212,10 @@ pub fn start_init() -> ! {
     let entry = loaded.entry;
     let root = {
         let mut guard = TASK_MANAGER.lock();
-        let state = guard.as_mut().unwrap();
+        let Some(state) = guard.as_mut() else {
+            log::error!("init: task manager is not initialized");
+            crate::hal::exit(1)
+        };
         let pid = 1usize;
         let proc = Box::new(Process::new(
             pid,
@@ -207,9 +225,16 @@ pub fn start_init() -> ! {
             loaded.brk_start,
             "/",
         ));
-        let space = proc.space.as_ref().unwrap();
-        space.activate();
-        let root = space.root_phys_addr();
+        let root = match proc.space.as_ref() {
+            Some(space) => {
+                space.activate();
+                space.root_phys_addr()
+            }
+            None => {
+                log::error!("init: process is missing an address space");
+                crate::hal::exit(1)
+            }
+        };
         state.procs.insert(pid, proc);
         state.current = pid;
         root
@@ -317,11 +342,22 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
         };
         if let Some(pid) = next {
             let mut guard = TASK_MANAGER.lock();
-            let state = guard.as_mut().unwrap();
-            let proc = state.procs.get_mut(&pid).unwrap();
-            let ctx = proc.ctx.expect("runnable process missing trap context");
+            let Some(state) = guard.as_mut() else {
+                log::error!("scheduler: task manager missing");
+                crate::hal::exit(1)
+            };
+            let Some(proc) = state.procs.get_mut(&pid) else {
+                log::error!("scheduler: selected process {pid} missing");
+                crate::hal::exit(1)
+            };
+            let Some(ctx) = proc.ctx else {
+                log::error!("scheduler: process {pid} missing trap context");
+                crate::hal::exit(1)
+            };
             *frame = ctx;
-            proc.space.as_ref().unwrap().activate();
+            if let Some(space) = proc.space.as_ref() {
+                space.activate();
+            }
             return;
         }
         crate::hal::exit(0)
@@ -336,34 +372,24 @@ pub fn with_current_process<R>(f: impl FnOnce(&mut Process) -> R) -> Option<R> {
     Some(f(proc.as_mut()))
 }
 
-pub fn current_pid() -> isize {
-    with_current_process(|proc| proc.pid as isize).unwrap_or(-1)
+pub fn current_pid() -> SyscallResult {
+    with_current_process(|proc| proc.pid as isize).ok_or(Errno::EINVAL)
 }
 
-pub fn current_ppid() -> isize {
-    with_current_process(|proc| proc.ppid as isize).unwrap_or(0)
+pub fn current_ppid() -> SyscallResult {
+    with_current_process(|proc| proc.ppid as isize).ok_or(Errno::EINVAL)
 }
 
-pub fn fork_current(new_sp: Option<UserAddr>) -> isize {
+pub fn fork_current(new_sp: Option<UserAddr>) -> SyscallResult {
     let mut guard = TASK_MANAGER.lock();
-    let Some(state) = guard.as_mut() else {
-        return EINVAL;
-    };
+    let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
     let child_pid = state.next_pid;
     let (parent_pid, child_space, child_ctx, cwd, fds, brk_start, brk, mmap_next, priority) = {
-        let Some(parent) = state.procs.get(&current) else {
-            return EINVAL;
-        };
-        let Some(parent_ctx) = parent.ctx else {
-            return EINVAL;
-        };
-        let Some(parent_space) = parent.space.as_ref() else {
-            return EINVAL;
-        };
-        let Some(child_space) = parent_space.fork() else {
-            return ENOMEM;
-        };
+        let parent = state.procs.get(&current).ok_or(Errno::EINVAL)?;
+        let parent_ctx = parent.ctx.ok_or(Errno::EINVAL)?;
+        let parent_space = parent.space.as_ref().ok_or(Errno::EINVAL)?;
+        let child_space = parent_space.fork().ok_or(Errno::ENOMEM)?;
         let child_ctx = parent_ctx.fork_child(new_sp);
         (
             parent.pid,
@@ -402,13 +428,13 @@ pub fn fork_current(new_sp: Option<UserAddr>) -> isize {
     if let Some(parent) = state.procs.get_mut(&current) {
         parent.resched = true;
     }
-    child_pid as isize
+    Ok(child_pid as isize)
 }
 
-pub fn exit_current(code: i32) -> isize {
+pub fn exit_current(code: i32) -> SyscallResult {
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
-        return 0;
+        return Ok(0);
     };
     let current = state.current;
     let mut parent_pid = 0usize;
@@ -445,20 +471,20 @@ pub fn exit_current(code: i32) -> isize {
             state.enqueue(parent_pid);
         }
     }
-    0
+    Ok(0)
 }
 
-pub fn yield_current() -> isize {
+pub fn yield_current() -> SyscallResult {
     with_current_process(|proc| {
         proc.resched = true;
     });
-    0
+    Ok(0)
 }
 
-pub fn wait4_current(pid: i32, status_addr: UserAddr, _options: i32) -> isize {
+pub fn wait4_current(pid: i32, status_addr: UserAddr, _options: i32) -> SyscallResult {
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
-        return ECHILD;
+        return Err(Errno::ECHILD);
     };
     let current = state.current;
     let mut zombie = None;
@@ -487,52 +513,56 @@ pub fn wait4_current(pid: i32, status_addr: UserAddr, _options: i32) -> isize {
                 .procs
                 .get(&current)
                 .and_then(|proc| proc.space.as_ref());
-            let Some(space) = space else {
-                return EFAULT;
-            };
+            let space = space.ok_or(Errno::EFAULT)?;
             if !space.write_user(status_addr, &status) {
-                return EFAULT;
+                return Err(Errno::EFAULT);
             }
         }
         state.procs.remove(&child_pid);
-        return child_pid as isize;
+        return Ok(child_pid as isize);
     }
     if !has_child {
-        return ECHILD;
+        return Err(Errno::ECHILD);
     }
     if let Some(proc) = state.procs.get_mut(&current) {
         proc.state = ProcState::WaitingChild;
         proc.wait_pid = pid;
         proc.wait_addr = status_addr;
     }
-    0
+    Ok(0)
 }
 
-pub fn brk_current(addr: UserAddr) -> isize {
+pub fn brk_current(addr: UserAddr) -> SyscallResult {
     with_current_process(|proc| {
         if addr.as_usize() == 0 {
-            return proc.brk.as_usize() as isize;
+            return Ok(proc.brk.as_usize() as isize);
         }
         if addr < proc.brk_start {
-            return proc.brk.as_usize() as isize;
+            return Ok(proc.brk.as_usize() as isize);
         }
         let Some(space) = proc.space.as_mut() else {
-            return -1;
+            return Err(Errno::EFAULT);
         };
         if addr > proc.brk {
-            let mut page = UserAddr::from_usize((proc.brk.as_usize() + 4095) & !4095);
-            let end = UserAddr::from_usize((addr.as_usize() + 4095) & !4095);
+            let mut page = match align_up_page(proc.brk) {
+                Some(page) => page,
+                None => return Err(Errno::ENOMEM),
+            };
+            let end = match align_up_page(addr) {
+                Some(end) => end,
+                None => return Err(Errno::ENOMEM),
+            };
             while page < end {
                 if !space.map_user_page(page, USER_PERM_READ | USER_PERM_WRITE) {
-                    return proc.brk.as_usize() as isize;
+                    return Ok(proc.brk.as_usize() as isize);
                 }
-                page += 4096;
+                page = page.checked_add(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
             }
         }
         proc.brk = addr;
-        proc.brk.as_usize() as isize
+        Ok(proc.brk.as_usize() as isize)
     })
-    .unwrap_or(-1)
+    .unwrap_or(Err(Errno::EINVAL))
 }
 
 pub fn mmap_current(
@@ -542,16 +572,14 @@ pub fn mmap_current(
     _flags: usize,
     fd: isize,
     offset: usize,
-) -> isize {
-    if len == 0 || addr.as_usize() % 4096 != 0 || offset % 4096 != 0 {
-        return -1;
+) -> SyscallResult {
+    if len == 0 || !addr.is_aligned_4k() || offset % PAGE_SIZE != 0 {
+        return Err(Errno::EINVAL);
     }
-    let Some(page_count) = len.checked_add(4095).map(|v| v / 4096) else {
-        return -1;
-    };
-    let Some(total) = page_count.checked_mul(4096) else {
-        return -1;
-    };
+    let page_count = len.div_ceil(PAGE_SIZE);
+    let total = page_count
+        .checked_mul(PAGE_SIZE)
+        .ok_or(Errno::ENOMEM)?;
     let mut perm = 0u8;
     if prot & 1 != 0 {
         perm |= USER_PERM_READ;
@@ -564,17 +592,19 @@ pub fn mmap_current(
     }
 
     let mut guard = TASK_MANAGER.lock();
-    let Some(state) = guard.as_mut() else {
-        return -1;
-    };
+    let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
-    let Some(proc) = state.procs.get_mut(&current) else {
-        return -1;
-    };
+    let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
     let target = if addr.as_usize() == 0 {
-        let base = proc.mmap_next.align_up_4k();
+        let base = UserAddr::from_usize(
+            proc.mmap_next
+                .as_usize()
+                .checked_add(PAGE_SIZE - 1)
+                .map(|value| value & !(PAGE_SIZE - 1))
+                .ok_or(Errno::ENOMEM)?,
+        );
         if base.checked_add(total).is_none() {
-            return -1;
+            return Err(Errno::ENOMEM);
         }
         base
     } else {
@@ -592,92 +622,82 @@ pub fn mmap_current(
         None
     };
 
-    let Some(space) = proc.space.as_mut() else {
-        return -1;
-    };
-    let end = target.add(total);
+    let space = proc.space.as_mut().ok_or(Errno::EFAULT)?;
+    let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
     let mut page = target;
     while page < end {
         if !space.map_user_page(page, perm | USER_PERM_WRITE) {
-            return -1;
+            return Err(Errno::ENOMEM);
         }
-        page += 4096;
+        page = page.checked_add(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
     }
     if let Some(data) = file_data {
         if offset < data.len() {
             let available = data.len() - offset;
             let copy_len = core::cmp::min(available, total);
             if !space.write_user(target, &data[offset..offset + copy_len]) {
-                return -1;
+                return Err(Errno::EFAULT);
             }
         }
     }
     let mut page = target;
     while page < end {
         if !space.set_user_page_perm(page, perm) {
-            return -1;
+            return Err(Errno::EFAULT);
         }
-        page += 4096;
+        page = page.checked_add(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
     }
     proc.mmap_next = end;
-    target.as_usize() as isize
+    Ok(target.as_usize() as isize)
 }
 
-pub fn munmap_current(addr: UserAddr, len: usize) -> isize {
-    if addr.as_usize() % 4096 != 0 || len == 0 {
-        return EINVAL;
+pub fn munmap_current(addr: UserAddr, len: usize) -> SyscallResult {
+    if !addr.is_aligned_4k() || len == 0 {
+        return Err(Errno::EINVAL);
     }
-    let Some(total) = len.checked_add(4095).map(|v| v & !4095) else {
-        return EINVAL;
-    };
+    let total = len
+        .checked_add(PAGE_SIZE - 1)
+        .map(|v| v & !(PAGE_SIZE - 1))
+        .ok_or(Errno::EINVAL)?;
     with_current_process(|proc| {
-        let Some(space) = proc.space.as_mut() else {
-            return EINVAL;
-        };
-        let end = addr.add(total);
+        let space = proc.space.as_mut().ok_or(Errno::EFAULT)?;
+        let end = addr.checked_add(total).ok_or(Errno::EINVAL)?;
         let mut page = addr;
         while page < end {
             space.unmap_user_page(page);
-            page += 4096;
+            page = page.checked_add(PAGE_SIZE).ok_or(Errno::EINVAL)?;
         }
-        0
+        Ok(0)
     })
-    .unwrap_or(EINVAL)
+    .ok_or(Errno::EINVAL)?
 }
 
-pub fn execve_current(path: &str) -> isize {
+pub fn execve_current(path: &str) -> SyscallResult {
     let cwd = with_current_process(|proc| proc.cwd.clone()).unwrap_or_else(|| "/".to_string());
     let canonical = normalize(&cwd, path);
-    let Some(bytes) = with_vfs(|vfs| vfs.read_file(&canonical)).flatten() else {
-        return ENOENT;
-    };
-    let Some(loaded) = load_elf(&bytes) else {
-        return EINVAL;
-    };
+    let bytes = with_vfs(|vfs| vfs.read_file(&canonical))
+        .flatten()
+        .ok_or(Errno::ENOENT)?;
+    let loaded = load_elf(&bytes).ok_or(Errno::EINVAL)?;
     let arg0 = canonical.rsplit('/').next().unwrap_or(&canonical);
-    let Some(sp) = setup_user_stack(&loaded.space, &[arg0]) else {
-        return ENOMEM;
-    };
+    let sp = setup_user_stack(&loaded.space, &[arg0]).ok_or(Errno::ENOMEM)?;
     let mut guard = TASK_MANAGER.lock();
-    let Some(state) = guard.as_mut() else {
-        return EINVAL;
-    };
+    let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
-    let Some(proc) = state.procs.get_mut(&current) else {
-        return EINVAL;
-    };
-    let Some(old_ctx) = proc.ctx else {
-        return EINVAL;
-    };
+    let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
+    let old_ctx = proc.ctx.ok_or(Errno::EINVAL)?;
     let mut ctx = old_ctx;
     ctx.reset_user(loaded.entry, sp);
     let old_space = core::mem::replace(&mut proc.space, Some(loaded.space));
-    proc.space.as_ref().unwrap().activate();
+    let Some(new_space) = proc.space.as_ref() else {
+        return Err(Errno::EFAULT);
+    };
+    new_space.activate();
     drop(old_space);
     proc.ctx = Some(ctx);
     proc.brk_start = loaded.brk_start;
     proc.brk = loaded.brk_start;
     proc.mmap_next = MMAP_BASE;
     proc.jump_to_user = true;
-    0
+    Ok(0)
 }

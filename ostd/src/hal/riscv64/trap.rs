@@ -106,6 +106,16 @@ __sparkle_trap_stack_top:
     options(raw)
 );
 
+const SCAUSE_ECALL_FROM_U: usize = 8;
+const REG_SP: usize = 2;
+const REG_A0: usize = 10;
+const REG_A1: usize = 11;
+const REG_A2: usize = 12;
+const REG_A3: usize = 13;
+const REG_A4: usize = 14;
+const REG_A5: usize = 15;
+const REG_SYSCALL_NUM: usize = 17;
+
 /// Register state saved by `__sparkle_user_trap_entry`.
 ///
 /// The layout and field offsets are the ABI between the assembly trap entry
@@ -123,26 +133,26 @@ pub struct TrapFrame {
 impl TrapFrame {
     /// True when this trap was caused by a user `ecall` (syscall).
     pub fn is_syscall(&self) -> bool {
-        self.scause == 8
+        self.scause == SCAUSE_ECALL_FROM_U
     }
 
     pub fn syscall_number(&self) -> usize {
-        self.regs[17]
+        self.regs[REG_SYSCALL_NUM]
     }
 
     pub fn syscall_args(&self) -> [usize; 6] {
         [
-            self.regs[10],
-            self.regs[11],
-            self.regs[12],
-            self.regs[13],
-            self.regs[14],
-            self.regs[15],
+            self.regs[REG_A0],
+            self.regs[REG_A1],
+            self.regs[REG_A2],
+            self.regs[REG_A3],
+            self.regs[REG_A4],
+            self.regs[REG_A5],
         ]
     }
 
     pub fn set_syscall_return(&mut self, value: isize) {
-        self.regs[10] = value as usize;
+        self.regs[REG_A0] = value as usize;
     }
 
     pub fn advance_sepc(&mut self, bytes: usize) {
@@ -155,9 +165,9 @@ impl TrapFrame {
     /// `new_sp` is provided, it becomes the child's initial stack pointer.
     pub fn fork_child(&self, new_sp: Option<UserAddr>) -> Self {
         let mut child = *self;
-        child.regs[10] = 0;
+        child.regs[REG_A0] = 0;
         if let Some(sp) = new_sp {
-            child.regs[2] = sp.as_usize();
+            child.regs[REG_SP] = sp.as_usize();
         }
         child
     }
@@ -165,7 +175,7 @@ impl TrapFrame {
     /// Replaces user register state for a fresh program image (`execve`).
     pub fn reset_user(&mut self, entry: UserAddr, stack_pointer: UserAddr) {
         self.regs = [0; 32];
-        self.regs[2] = stack_pointer.as_usize();
+        self.regs[REG_SP] = stack_pointer.as_usize();
         self.sepc = entry.as_usize();
         self.scause = 0;
         self.stval = 0;

@@ -1,25 +1,9 @@
 use crate::syscall::syscall_api;
 
-const EBADF: isize = -9;
-const EFAULT: isize = -14;
-const EINVAL: isize = -22;
-#[cfg(target_arch = "riscv64")]
-const ENOENT: isize = -2;
-#[cfg(target_arch = "riscv64")]
-const ENOTDIR: isize = -20;
-#[cfg(target_arch = "riscv64")]
-const EEXIST: isize = -17;
-#[cfg(target_arch = "riscv64")]
-const ERANGE: isize = -34;
-#[cfg(not(target_arch = "riscv64"))]
-const ENOSYS: isize = -38;
-#[cfg(target_arch = "riscv64")]
-const ENOMEM: isize = -12;
-
 #[syscall_api]
 mod handlers {
-    #[allow(unused_imports)]
-    use super::*;
+    #[cfg(not(target_arch = "riscv64"))]
+    use crate::syscall::Errno;
     use crate::syscall::{SyscallArgs, SyscallResult};
 
     #[syscall(GetCwd, 17)]
@@ -31,7 +15,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -44,7 +28,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -57,7 +41,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -70,7 +54,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -83,7 +67,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -96,7 +80,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -109,7 +93,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -122,7 +106,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -135,7 +119,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -148,7 +132,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -161,7 +145,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -174,7 +158,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -187,7 +171,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -203,28 +187,22 @@ mod handlers {
             let addr = ostd::mm::UserAddr::from_usize(args.args[1]);
             let len = args.args[2];
             if fd != 1 && fd != 2 {
-                return EBADF;
+                return Err(Errno::EBADF);
             }
             if len == 0 {
-                return 0;
+                return Ok(0);
             }
-            let Ok(result) = isize::try_from(len) else {
-                return EINVAL;
-            };
+            let result = isize::try_from(len).map_err(|_| Errno::EINVAL)?;
             let mut buf = [0u8; 256];
             let mut done = 0usize;
             while done < len {
                 let chunk = core::cmp::min(len - done, buf.len());
-                let Some(va) = ostd::mm::MemoryAddr::checked_add(addr, done) else {
-                    return EFAULT;
-                };
-                if !ostd::mm::copy_from_user(va, &mut buf[..chunk]) {
-                    return EFAULT;
-                }
+                let va = ostd::mm::MemoryAddr::checked_add(addr, done).ok_or(Errno::EFAULT)?;
+                crate::mm::copy_from_user(va, &mut buf[..chunk])?;
                 ostd::hal::console_write_bytes(&buf[..chunk]);
                 done += chunk;
             }
-            result
+            Ok(result)
         }
     }
 
@@ -237,7 +215,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 }
@@ -246,9 +224,8 @@ pub use handlers::*;
 
 #[cfg(target_arch = "riscv64")]
 mod sys_impl {
-    use super::*;
     use crate::fs::vfs::{normalize, with_vfs};
-    use crate::syscall::{SyscallArgs, SyscallResult, read_user_cstring};
+    use crate::syscall::{Errno, SyscallArgs, SyscallResult, read_user_cstring};
     use crate::task::process::{FdKind, with_current_process};
     use alloc::string::{String, ToString};
     use alloc::vec;
@@ -261,41 +238,37 @@ mod sys_impl {
     const O_CREATE: usize = 0x40;
     const O_DIRECTORY: usize = 0x10000;
 
-    fn resolve_at(dirfd: isize, path: &str) -> Option<String> {
+    fn resolve_at(dirfd: isize, path: &str) -> Result<String, Errno> {
         let base = if dirfd == AT_FDCWD || path.starts_with('/') {
-            with_current_process(|proc| proc.cwd.clone())?
+            with_current_process(|proc| proc.cwd.clone()).ok_or(Errno::EBADF)?
         } else {
-            let fd = usize::try_from(dirfd).ok()?;
+            let fd = usize::try_from(dirfd).map_err(|_| Errno::EBADF)?;
             with_current_process(|proc| match proc.get_fd(fd) {
                 Some(FdKind::Dir { path, .. }) => Some(path.clone()),
                 _ => None,
-            })??
+            })
+            .ok_or(Errno::EBADF)?
+            .ok_or(Errno::ENOTDIR)?
         };
-        Some(normalize(&base, path))
+        Ok(normalize(&base, path))
     }
 
-    fn copy_to_user(addr: UserAddr, data: &[u8]) -> bool {
-        ostd::mm::copy_to_user(addr, data)
+    fn copy_to_user(addr: UserAddr, data: &[u8]) -> Result<(), Errno> {
+        crate::mm::copy_to_user(addr, data)
     }
 
-    fn copy_from_user(addr: UserAddr, data: &mut [u8]) -> bool {
-        ostd::mm::copy_from_user(addr, data)
+    fn copy_from_user(addr: UserAddr, data: &mut [u8]) -> Result<(), Errno> {
+        crate::mm::copy_from_user(addr, data)
     }
 
     pub fn openat_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(path) =
-            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[1]))
-        else {
-            return EFAULT;
-        };
+        let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
         let flags = args.args[2] as usize;
-        let Some(canonical) = resolve_at(args.args[0] as isize, &path) else {
-            return ENOENT;
-        };
+        let canonical = resolve_at(args.args[0] as isize, &path)?;
         let access = flags & O_ACCMODE;
         let readable = access != O_WRONLY;
         let writable = access != 0;
-        let result = with_vfs(|vfs| {
+        let kind = with_vfs(|vfs| -> Result<FdKind, Errno> {
             if flags & O_DIRECTORY != 0 {
                 if vfs.is_dir(&canonical) {
                     return Ok(FdKind::Dir {
@@ -304,9 +277,9 @@ mod sys_impl {
                     });
                 }
                 if vfs.exists(&canonical) {
-                    return Err(ENOTDIR);
+                    return Err(Errno::ENOTDIR);
                 }
-                return Err(ENOENT);
+                return Err(Errno::ENOENT);
             }
             if vfs.is_dir(&canonical) {
                 return Ok(FdKind::Dir {
@@ -331,108 +304,93 @@ mod sys_impl {
                         writable,
                     });
                 }
-                return Err(ENOENT);
+                return Err(Errno::ENOENT);
             }
-            Err(ENOENT)
-        });
-        let Some(result) = result else {
-            return ENOENT;
-        };
-        match result {
-            Ok(kind) => {
-                let Some(fd) = with_current_process(|proc| proc.alloc_fd(kind)) else {
-                    return EBADF;
-                };
-                fd as isize
-            }
-            Err(err) => err,
-        }
+            Err(Errno::ENOENT)
+        })
+        .ok_or(Errno::ENOENT)??;
+        let fd = with_current_process(|proc| proc.alloc_fd(kind))
+            .ok_or(Errno::EBADF)??;
+        Ok(fd as isize)
     }
 
     pub fn close_impl(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
-        let Some(ok) = with_current_process(|proc| proc.close_fd(fd)) else {
-            return EBADF;
-        };
-        if ok { 0 } else { EBADF }
+        let closed = with_current_process(|proc| proc.close_fd(fd)).ok_or(Errno::EBADF)?;
+        if closed {
+            Ok(0)
+        } else {
+            Err(Errno::EBADF)
+        }
     }
 
     pub fn dup_impl(args: &SyscallArgs) -> SyscallResult {
         let old = args.args[0];
-        let kind = with_current_process(|proc| proc.get_fd(old).cloned());
-        let Some(Some(kind)) = kind else {
-            return EBADF;
-        };
-        with_current_process(|proc| proc.alloc_fd(kind) as isize).unwrap_or(EBADF)
+        let kind = with_current_process(|proc| proc.get_fd(old).cloned())
+            .flatten()
+            .ok_or(Errno::EBADF)?;
+        let fd = with_current_process(|proc| proc.alloc_fd(kind))
+            .ok_or(Errno::EBADF)??;
+        Ok(fd as isize)
     }
 
     pub fn dup3_impl(args: &SyscallArgs) -> SyscallResult {
         let old = args.args[0];
         let new = args.args[1];
-        let kind = with_current_process(|proc| proc.get_fd(old).cloned());
-        let Some(Some(kind)) = kind else {
-            return EBADF;
-        };
-        if let Some(ok) = with_current_process(|proc| {
-            proc.fds.get(new).is_some_and(|slot| slot.is_some())
-                && !proc.set_fd(new, kind.clone())
-        }) {
-            if ok {
-                return EBADF;
-            }
-        }
-        let Some(ok) = with_current_process(|proc| proc.set_fd(new, kind)) else {
-            return EBADF;
-        };
-        if ok { new as isize } else { EBADF }
+        let kind = with_current_process(|proc| proc.get_fd(old).cloned())
+            .flatten()
+            .ok_or(Errno::EBADF)?;
+        with_current_process(|proc| proc.set_fd(new, kind))
+            .ok_or(Errno::EBADF)??;
+        Ok(new as isize)
     }
 
     pub fn pipe2_impl(args: &SyscallArgs) -> SyscallResult {
         let addr = UserAddr::from_usize(args.args[0]);
-        let Some(id) = with_vfs(|vfs| vfs.create_pipe()) else {
-            return ENOMEM;
-        };
-        let pair = with_current_process(|proc| {
-            let read_fd = proc.alloc_fd(FdKind::PipeRead(id));
-            let write_fd = proc.alloc_fd(FdKind::PipeWrite(id));
-            (read_fd, write_fd)
-        });
-        let Some((read_fd, write_fd)) = pair else {
-            return ENOMEM;
-        };
+        let id = with_vfs(|vfs| vfs.create_pipe()).ok_or(Errno::ENOMEM)?;
+        let (read_fd, write_fd) = with_current_process(
+            |proc| -> Result<(usize, usize), Errno> {
+                let read_fd = proc.alloc_fd(FdKind::PipeRead(id))?;
+                let write_fd = match proc.alloc_fd(FdKind::PipeWrite(id)) {
+                    Ok(fd) => fd,
+                    Err(err) => {
+                        proc.close_fd(read_fd);
+                        return Err(err);
+                    }
+                };
+                Ok((read_fd, write_fd))
+            },
+        )
+        .ok_or(Errno::ENOMEM)??;
         let mut bytes = [0u8; 8];
         bytes[..4].copy_from_slice(&(read_fd as u32).to_le_bytes());
         bytes[4..].copy_from_slice(&(write_fd as u32).to_le_bytes());
-        if !copy_to_user(addr, &bytes) {
-            return EFAULT;
-        }
-        0
+        copy_to_user(addr, &bytes)?;
+        Ok(0)
     }
 
     pub fn read_impl(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
         let addr = UserAddr::from_usize(args.args[1]);
         let len = args.args[2];
-        let kind = with_current_process(|proc| proc.get_fd(fd).cloned());
-        let Some(Some(kind)) = kind else {
-            return EBADF;
-        };
+        let kind = with_current_process(|proc| proc.get_fd(fd).cloned())
+            .flatten()
+            .ok_or(Errno::EBADF)?;
         match kind {
-            FdKind::Stdin => 0,
-            FdKind::Stdout | FdKind::Stderr | FdKind::Dir { .. } | FdKind::PipeWrite(_) => EBADF,
+            FdKind::Stdin => Ok(0),
+            FdKind::Stdout | FdKind::Stderr | FdKind::Dir { .. } | FdKind::PipeWrite(_) => {
+                Err(Errno::EBADF)
+            }
             FdKind::PipeRead(id) => {
                 let mut buf = vec![0u8; core::cmp::min(len, 4096)];
-                let data = with_vfs(|vfs| vfs.pipe_read(id, &mut buf));
-                let Some(Some(count)) = data else {
-                    return EBADF;
-                };
+                let count = with_vfs(|vfs| vfs.pipe_read(id, &mut buf))
+                    .flatten()
+                    .ok_or(Errno::EBADF)?;
                 if count == 0 {
-                    return 0;
+                    return Ok(0);
                 }
-                if !copy_to_user(addr, &buf[..count]) {
-                    return EFAULT;
-                }
-                count as isize
+                copy_to_user(addr, &buf[..count])?;
+                Ok(count as isize)
             }
             FdKind::File {
                 path,
@@ -441,37 +399,36 @@ mod sys_impl {
                 ..
             } => {
                 if !readable {
-                    return EBADF;
+                    return Err(Errno::EBADF);
                 }
                 let mut total = 0usize;
                 let mut chunk = [0u8; 1024];
                 while total < len {
                     let want = core::cmp::min(len - total, chunk.len());
-                    let read = with_vfs(|vfs| vfs.read_at(&path, offset + total, &mut chunk[..want]));
-                    let Some(Some(count)) = read else {
-                        return ENOENT;
-                    };
+                    let file_offset = offset.checked_add(total).ok_or(Errno::ERANGE)?;
+                    let count = with_vfs(|vfs| vfs.read_at(&path, file_offset, &mut chunk[..want]))
+                        .flatten()
+                        .ok_or(Errno::ENOENT)?;
                     if count == 0 {
                         break;
                     }
-                    let Some(va) = addr.checked_add(total) else {
-                        return EFAULT;
-                    };
-                    if !copy_to_user(va, &chunk[..count]) {
-                        return EFAULT;
-                    }
+                    let va = addr.checked_add(total).ok_or(Errno::EFAULT)?;
+                    copy_to_user(va, &chunk[..count])?;
                     total += count;
                     if count < want {
                         break;
                     }
                 }
-                offset += total;
+                offset = offset.checked_add(total).ok_or(Errno::ERANGE)?;
                 with_current_process(|proc| {
-                    if let Some(FdKind::File { offset: current, .. }) = proc.get_fd_mut(fd) {
+                    if let Some(FdKind::File {
+                        offset: current, ..
+                    }) = proc.get_fd_mut(fd)
+                    {
                         *current = offset;
                     }
                 });
-                total as isize
+                Ok(total as isize)
             }
         }
     }
@@ -480,26 +437,21 @@ mod sys_impl {
         let fd = args.args[0];
         let addr = UserAddr::from_usize(args.args[1]);
         let len = args.args[2];
-        let kind = with_current_process(|proc| proc.get_fd(fd).cloned());
-        let Some(Some(kind)) = kind else {
-            return EBADF;
-        };
+        let kind = with_current_process(|proc| proc.get_fd(fd).cloned())
+            .flatten()
+            .ok_or(Errno::EBADF)?;
         match kind {
             FdKind::Stdout | FdKind::Stderr => {
                 let mut total = 0usize;
                 let mut chunk = [0u8; 256];
                 while total < len {
                     let want = core::cmp::min(len - total, chunk.len());
-                    let Some(va) = addr.checked_add(total) else {
-                        return EFAULT;
-                    };
-                    if !copy_from_user(va, &mut chunk[..want]) {
-                        return EFAULT;
-                    }
+                    let va = addr.checked_add(total).ok_or(Errno::EFAULT)?;
+                    copy_from_user(va, &mut chunk[..want])?;
                     ostd::hal::console_write_bytes(&chunk[..want]);
                     total += want;
                 }
-                total as isize
+                Ok(total as isize)
             }
             FdKind::File {
                 path,
@@ -508,51 +460,46 @@ mod sys_impl {
                 ..
             } => {
                 if !writable {
-                    return EBADF;
+                    return Err(Errno::EBADF);
                 }
                 let mut total = 0usize;
                 let mut chunk = [0u8; 512];
                 while total < len {
                     let want = core::cmp::min(len - total, chunk.len());
-                    let Some(va) = addr.checked_add(total) else {
-                        return EFAULT;
-                    };
-                    if !copy_from_user(va, &mut chunk[..want]) {
-                        return EFAULT;
-                    }
-                    let write = with_vfs(|vfs| vfs.write_at(&path, offset + total, &chunk[..want]));
-                    let Some(Some(count)) = write else {
-                        return ENOENT;
-                    };
+                    let va = addr.checked_add(total).ok_or(Errno::EFAULT)?;
+                    copy_from_user(va, &mut chunk[..want])?;
+                    let file_offset = offset.checked_add(total).ok_or(Errno::ERANGE)?;
+                    let count = with_vfs(|vfs| vfs.write_at(&path, file_offset, &chunk[..want]))
+                        .flatten()
+                        .ok_or(Errno::ENOENT)?;
                     total += count;
                 }
-                offset += total;
+                offset = offset.checked_add(total).ok_or(Errno::ERANGE)?;
                 with_current_process(|proc| {
-                    if let Some(FdKind::File { offset: current, .. }) = proc.get_fd_mut(fd) {
+                    if let Some(FdKind::File {
+                        offset: current, ..
+                    }) = proc.get_fd_mut(fd)
+                    {
                         *current = offset;
                     }
                 });
-                total as isize
+                Ok(total as isize)
             }
             FdKind::PipeWrite(id) => {
                 let mut total = 0usize;
                 let mut chunk = [0u8; 256];
                 while total < len {
                     let want = core::cmp::min(len - total, chunk.len());
-                    let Some(va) = addr.checked_add(total) else {
-                        return EFAULT;
-                    };
-                    if !copy_from_user(va, &mut chunk[..want]) {
-                        return EFAULT;
-                    }
-                    let Some(Some(count)) = with_vfs(|vfs| vfs.pipe_write(id, &chunk[..want])) else {
-                        return EBADF;
-                    };
+                    let va = addr.checked_add(total).ok_or(Errno::EFAULT)?;
+                    copy_from_user(va, &mut chunk[..want])?;
+                    let count = with_vfs(|vfs| vfs.pipe_write(id, &chunk[..want]))
+                        .flatten()
+                        .ok_or(Errno::EBADF)?;
                     total += count;
                 }
-                total as isize
+                Ok(total as isize)
             }
-            FdKind::Stdin | FdKind::Dir { .. } | FdKind::PipeRead(_) => EBADF,
+            FdKind::Stdin | FdKind::Dir { .. } | FdKind::PipeRead(_) => Err(Errno::EBADF),
         }
     }
 
@@ -571,18 +518,16 @@ mod sys_impl {
     pub fn fstat_impl(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
         let addr = UserAddr::from_usize(args.args[1]);
-        let kind = with_current_process(|proc| proc.get_fd(fd).cloned());
-        let Some(Some(kind)) = kind else {
-            return EBADF;
-        };
+        let kind = with_current_process(|proc| proc.get_fd(fd).cloned())
+            .flatten()
+            .ok_or(Errno::EBADF)?;
         let (mode, nlink, size, inode) = match kind {
             FdKind::Stdin | FdKind::Stdout | FdKind::Stderr => (0o020666u32, 1u32, 0u64, 0u64),
             FdKind::PipeRead(_) | FdKind::PipeWrite(_) => (0o010600u32, 1u32, 0u64, 0u64),
             FdKind::Dir { path, .. } | FdKind::File { path, .. } => {
-                let meta = with_vfs(|vfs| vfs.metadata(&path)).flatten();
-                let Some(meta) = meta else {
-                    return ENOENT;
-                };
+                let meta = with_vfs(|vfs| vfs.metadata(&path))
+                    .flatten()
+                    .ok_or(Errno::ENOENT)?;
                 (meta.mode, meta.nlink, meta.size, meta.inode)
             }
         };
@@ -593,89 +538,80 @@ mod sys_impl {
         write_u32(&mut buf, 20, nlink);
         write_u64(&mut buf, 48, size);
         write_u32(&mut buf, 56, 4096);
-        write_u64(&mut buf, 64, (size + 511) / 512);
-        if !copy_to_user(addr, &buf) {
-            return EFAULT;
-        }
-        0
+        write_u64(&mut buf, 64, size.div_ceil(512));
+        copy_to_user(addr, &buf)?;
+        Ok(0)
     }
 
     pub fn getcwd_impl(args: &SyscallArgs) -> SyscallResult {
         let buf = UserAddr::from_usize(args.args[0]);
         let size = args.args[1];
-        let Some(cwd) = with_current_process(|proc| proc.cwd.clone()) else {
-            return EINVAL;
-        };
+        let cwd = with_current_process(|proc| proc.cwd.clone()).ok_or(Errno::EINVAL)?;
         let bytes = cwd.as_bytes();
         if size <= bytes.len() {
-            return ERANGE;
+            return Err(Errno::ERANGE);
         }
-        if !copy_to_user(buf, bytes) || !copy_to_user(buf.add(bytes.len()), &[0]) {
-            return EFAULT;
-        }
-        buf.as_usize() as isize
+        copy_to_user(buf, bytes)?;
+        let nul = buf.checked_add(bytes.len()).ok_or(Errno::EFAULT)?;
+        copy_to_user(nul, &[0])?;
+        Ok(buf.as_usize() as isize)
     }
 
     pub fn chdir_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(path) =
-            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[0]))
-        else {
-            return EFAULT;
-        };
-        let Some(canonical) = resolve_at(AT_FDCWD, &path) else {
-            return ENOENT;
-        };
-        let is_dir = with_vfs(|vfs| vfs.is_dir(&canonical)).unwrap_or(false);
+        let path = read_user_cstring(UserAddr::from_usize(args.args[0])).ok_or(Errno::EFAULT)?;
+        let canonical = resolve_at(AT_FDCWD, &path)?;
+        let is_dir = with_vfs(|vfs| vfs.is_dir(&canonical)).ok_or(Errno::ENOENT)?;
         if !is_dir {
-            return ENOENT;
+            return Err(Errno::ENOENT);
         }
         with_current_process(|proc| proc.cwd = canonical);
-        0
+        Ok(0)
     }
 
     pub fn mkdirat_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(path) =
-            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[1]))
-        else {
-            return EFAULT;
-        };
-        let Some(canonical) = resolve_at(args.args[0] as isize, &path) else {
-            return ENOENT;
-        };
-        let result = with_vfs(|vfs| {
+        let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
+        let canonical = resolve_at(args.args[0] as isize, &path)?;
+        with_vfs(|vfs| -> SyscallResult {
             if vfs.exists(&canonical) {
-                return if vfs.is_dir(&canonical) { 0 } else { EEXIST };
+                return if vfs.is_dir(&canonical) {
+                    Ok(0)
+                } else {
+                    Err(Errno::EEXIST)
+                };
             }
-            if vfs.mkdir(&canonical) { 0 } else { ENOENT }
-        });
-        result.unwrap_or(EINVAL)
+            if vfs.mkdir(&canonical) {
+                Ok(0)
+            } else {
+                Err(Errno::ENOENT)
+            }
+        })
+        .ok_or(Errno::EINVAL)?
     }
 
     pub fn unlinkat_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(path) =
-            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[1]))
-        else {
-            return EFAULT;
-        };
-        let Some(canonical) = resolve_at(args.args[0] as isize, &path) else {
-            return ENOENT;
-        };
-        let result = with_vfs(|vfs| vfs.unlink(&canonical));
-        if result == Some(true) { 0 } else { ENOENT }
+        let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
+        let canonical = resolve_at(args.args[0] as isize, &path)?;
+        let removed = with_vfs(|vfs| vfs.unlink(&canonical)).ok_or(Errno::ENOENT)?;
+        if removed {
+            Ok(0)
+        } else {
+            Err(Errno::ENOENT)
+        }
     }
 
     pub fn getdents64_impl(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
         let addr = UserAddr::from_usize(args.args[1]);
         let len = args.args[2];
-        let kind = with_current_process(|proc| proc.get_fd(fd).cloned());
-        let Some(Some(FdKind::Dir { path, offset })) = kind else {
-            return EBADF;
+        let kind = with_current_process(|proc| proc.get_fd(fd).cloned())
+            .flatten()
+            .ok_or(Errno::EBADF)?;
+        let FdKind::Dir { path, offset } = kind else {
+            return Err(Errno::EBADF);
         };
-        let entries = with_vfs(|vfs| vfs.list_dir(&path));
-        let Some(Some(entries)) = entries else {
-            return ENOENT;
-        };
+        let entries = with_vfs(|vfs| vfs.list_dir(&path))
+            .flatten()
+            .ok_or(Errno::ENOENT)?;
         let mut output = Vec::new();
         let mut all = Vec::new();
         all.push((".".to_string(), true));
@@ -692,12 +628,12 @@ mod sys_impl {
             output.resize(start + record_len, 0);
             output[start..start + 8].copy_from_slice(&((index + 1) as u64).to_le_bytes());
             output[start + 8..start + 16].copy_from_slice(&0i64.to_le_bytes());
-            output[start + 16..start + 18]
-                .copy_from_slice(&(record_len as u16).to_le_bytes());
+            output[start + 16..start + 18].copy_from_slice(&(record_len as u16).to_le_bytes());
             output[start + 18] = if is_dir { 4 } else { 8 };
             output[start + 19..start + 19 + name_bytes.len()].copy_from_slice(name_bytes);
             consumed += 1;
         }
+        copy_to_user(addr, &output)?;
         if consumed > 0 {
             with_current_process(|proc| {
                 if let Some(FdKind::Dir { offset, .. }) = proc.get_fd_mut(fd) {
@@ -705,52 +641,29 @@ mod sys_impl {
                 }
             });
         }
-        if !copy_to_user(addr, &output) {
-            return EFAULT;
-        }
-        output.len() as isize
+        Ok(output.len() as isize)
     }
 
     pub fn mount_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(_special) =
-            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[0]))
-        else {
-            return EFAULT;
-        };
-        let Some(dir) =
-            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[1]))
-        else {
-            return EFAULT;
-        };
-        let Some(fstype) =
-            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[2]))
-        else {
-            return EFAULT;
-        };
-        let _ = fstype;
-        let Some(canonical) = resolve_at(AT_FDCWD, &dir) else {
-            return ENOENT;
-        };
-        if with_vfs(|vfs| vfs.is_dir(&canonical)).unwrap_or(false) {
-            0
+        let _special = read_user_cstring(UserAddr::from_usize(args.args[0])).ok_or(Errno::EFAULT)?;
+        let dir = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
+        let _fstype = read_user_cstring(UserAddr::from_usize(args.args[2])).ok_or(Errno::EFAULT)?;
+        let canonical = resolve_at(AT_FDCWD, &dir)?;
+        if with_vfs(|vfs| vfs.is_dir(&canonical)).ok_or(Errno::ENOENT)? {
+            Ok(0)
         } else {
-            ENOENT
+            Err(Errno::ENOENT)
         }
     }
 
     pub fn umount2_impl(args: &SyscallArgs) -> SyscallResult {
-        let Some(target) =
-            read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[0]))
-        else {
-            return EFAULT;
-        };
-        let Some(canonical) = resolve_at(AT_FDCWD, &target) else {
-            return ENOENT;
-        };
-        if with_vfs(|vfs| vfs.is_dir(&canonical)).unwrap_or(false) {
-            0
+        let target =
+            read_user_cstring(UserAddr::from_usize(args.args[0])).ok_or(Errno::EFAULT)?;
+        let canonical = resolve_at(AT_FDCWD, &target)?;
+        if with_vfs(|vfs| vfs.is_dir(&canonical)).ok_or(Errno::ENOENT)? {
+            Ok(0)
         } else {
-            ENOENT
+            Err(Errno::ENOENT)
         }
     }
 }

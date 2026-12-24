@@ -167,7 +167,7 @@ impl Vfs {
     }
 
     pub fn is_dir(&self, path: &str) -> bool {
-        self.nodes.get(path).map_or(false, |node| node.is_dir)
+        self.nodes.get(path).is_some_and(|node| node.is_dir)
     }
 
     pub fn metadata(&self, path: &str) -> Option<FileMeta> {
@@ -189,8 +189,8 @@ impl Vfs {
     }
 
     pub fn create_file(&mut self, path: &str) -> bool {
-        if self.nodes.contains_key(path) {
-            return self.nodes[path].is_dir == false;
+        if let Some(node) = self.nodes.get(path) {
+            return !node.is_dir;
         }
         if !self.parent_is_dir(path) {
             return false;

@@ -1,12 +1,9 @@
 use crate::syscall::syscall_api;
 
-#[cfg(not(target_arch = "riscv64"))]
-const ENOSYS: isize = -38;
-
 #[syscall_api]
 mod handlers {
-    #[allow(unused_imports)]
-    use super::*;
+    #[cfg(not(target_arch = "riscv64"))]
+    use crate::syscall::Errno;
     use crate::syscall::{SyscallArgs, SyscallResult};
 
     #[syscall(Brk, 214)]
@@ -18,7 +15,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -34,7 +31,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -54,7 +51,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 }

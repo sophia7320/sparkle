@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 use ostd::hal::{
-    ELF_MACHINE, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP,
+    ELF_MACHINE, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT,
 };
 use ostd::mm::{
     AddressSpace, MemoryAddr, PAGE_SIZE, USER_PERM_EXEC, USER_PERM_READ, USER_PERM_WRITE,
@@ -102,7 +102,7 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
         let seg_end = vaddr.checked_add(memsz)?;
         let page_start = vaddr & !(PAGE_SIZE - 1);
         let page_end = align_up(seg_end)?;
-        if page_start >= page_end || page_end > (1usize << 39) {
+        if page_start >= page_end || page_end > USER_VA_LIMIT {
             return None;
         }
         brk_start = core::cmp::max(brk_start, UserAddr::from_usize(page_end));
@@ -151,7 +151,7 @@ pub fn setup_user_stack(space: &AddressSpace, argv: &[&str]) -> Option<UserAddr>
     let base = UserAddr::from_usize(
         (USER_STACK_TOP.as_usize() - 0x100 - USER_STACK_INITIAL_OFFSET) & !0xf,
     );
-    let mut string_cursor = base.add(0x40);
+    let mut string_cursor = base.checked_add(0x40)?;
     let mut pointers = Vec::new();
     for arg in argv {
         let bytes = arg.as_bytes();
@@ -170,17 +170,17 @@ pub fn setup_user_stack(space: &AddressSpace, argv: &[&str]) -> Option<UserAddr>
     if !space.write_user(base, &(argv.len() as u64).to_le_bytes()) {
         return None;
     }
-    let mut cursor = base.add(8);
+    let mut cursor = base.checked_add(8)?;
     for pointer in pointers {
         if !space.write_user(cursor, &(pointer.as_usize() as u64).to_le_bytes()) {
             return None;
         }
-        cursor += 8;
+        cursor = cursor.checked_add(8)?;
     }
     if !space.write_user(cursor, &0u64.to_le_bytes()) {
         return None;
     }
-    cursor += 8;
+    cursor = cursor.checked_add(8)?;
     if !space.write_user(cursor, &0u64.to_le_bytes()) {
         return None;
     }

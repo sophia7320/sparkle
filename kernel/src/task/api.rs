@@ -1,13 +1,8 @@
 use crate::syscall::syscall_api;
 
-#[cfg(not(target_arch = "riscv64"))]
-const ENOSYS: isize = -38;
-
 #[syscall_api]
 mod handlers {
-    #[allow(unused_imports)]
-    use super::*;
-    use crate::syscall::{SyscallArgs, SyscallResult};
+    use crate::syscall::{Errno, SyscallArgs, SyscallResult};
 
     #[syscall(GetPid, 172)]
     pub fn sys_getpid(args: &SyscallArgs) -> SyscallResult {
@@ -19,7 +14,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            1
+            Ok(1)
         }
     }
 
@@ -33,7 +28,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -71,7 +66,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            0
+            Ok(0)
         }
     }
 
@@ -89,7 +84,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -100,14 +95,14 @@ mod handlers {
             let Some(path) =
                 crate::syscall::read_user_cstring(ostd::mm::UserAddr::from_usize(args.args[0]))
             else {
-                return -14;
+                return Err(Errno::EFAULT);
             };
             crate::task::process::execve_current(&path)
         }
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -124,7 +119,7 @@ mod handlers {
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -135,16 +130,14 @@ mod handlers {
             let addr = args.args[0];
             if addr != 0 {
                 let buf = [0u8; 32];
-                if !ostd::mm::copy_to_user(ostd::mm::UserAddr::from_usize(addr), &buf) {
-                    return -14;
-                }
+                crate::mm::copy_to_user(ostd::mm::UserAddr::from_usize(addr), &buf)?;
             }
-            ostd::hal::current_time_ms() as SyscallResult
+            Ok(ostd::hal::current_time_ms() as isize)
         }
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -158,22 +151,20 @@ mod handlers {
                 b"sparkle",
                 b"6.0.0",
                 b"sparkle",
-                b"riscv64",
+                ostd::hal::ARCH_NAME.as_bytes(),
                 b"(none)",
             ];
             for (index, field) in fields.iter().enumerate() {
                 let start = index * 65;
                 buf[start..start + field.len()].copy_from_slice(field);
             }
-            if !ostd::mm::copy_to_user(ostd::mm::UserAddr::from_usize(args.args[0]), &buf) {
-                return -14;
-            }
-            0
+            crate::mm::copy_to_user(ostd::mm::UserAddr::from_usize(args.args[0]), &buf)?;
+            Ok(0)
         }
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -185,15 +176,13 @@ mod handlers {
             let mut buf = [0u8; 16];
             buf[..8].copy_from_slice(&(now / 1_000_000).to_le_bytes());
             buf[8..].copy_from_slice(&(now % 1_000_000).to_le_bytes());
-            if !ostd::mm::copy_to_user(ostd::mm::UserAddr::from_usize(args.args[0]), &buf) {
-                return -14;
-            }
-            0
+            crate::mm::copy_to_user(ostd::mm::UserAddr::from_usize(args.args[0]), &buf)?;
+            Ok(0)
         }
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 
@@ -202,18 +191,30 @@ mod handlers {
         #[cfg(target_arch = "riscv64")]
         {
             let mut buf = [0u8; 16];
-            if !ostd::mm::copy_from_user(ostd::mm::UserAddr::from_usize(args.args[0]), &mut buf) {
-                return -14;
+            crate::mm::copy_from_user(ostd::mm::UserAddr::from_usize(args.args[0]), &mut buf)?;
+            let sec = u64::from_le_bytes(
+                buf[..8]
+                    .try_into()
+                    .expect("nanosleep timespec seconds are 8 bytes"),
+            );
+            let usec = u64::from_le_bytes(
+                buf[8..]
+                    .try_into()
+                    .expect("nanosleep timespec microseconds are 8 bytes"),
+            );
+            if usec >= 1_000_000 {
+                return Err(Errno::EINVAL);
             }
-            let sec = u64::from_le_bytes(buf[..8].try_into().unwrap_or([0; 8]));
-            let usec = u64::from_le_bytes(buf[8..].try_into().unwrap_or([0; 8]));
-            ostd::hal::busy_wait_ms(sec.saturating_mul(1000) + usec / 1000);
-            0
+            let ms = sec
+                .saturating_mul(1000)
+                .saturating_add(usec / 1000);
+            ostd::hal::busy_wait_ms(ms);
+            Ok(0)
         }
         #[cfg(not(target_arch = "riscv64"))]
         {
             let _ = args;
-            ENOSYS
+            Err(Errno::ENOSYS)
         }
     }
 }

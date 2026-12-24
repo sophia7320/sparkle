@@ -4,6 +4,10 @@ use crate::mm::{PhysAddr, UserAddr};
 
 /// ELF `e_machine` value for loongarch64.
 pub const ELF_MACHINE: u16 = 258;
+/// `uname` machine name.
+pub const ARCH_NAME: &str = "loongarch64";
+/// Upper bound of the user virtual address range.
+pub const USER_VA_LIMIT: usize = 1 << 48;
 /// Top of the initial user stack.
 pub const USER_STACK_TOP: UserAddr = UserAddr::from_usize(0x0000_0000_7fff_f000);
 /// Number of pages mapped for the initial user stack.

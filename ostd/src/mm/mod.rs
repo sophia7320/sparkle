@@ -20,10 +20,7 @@ mod address_space;
 mod frame;
 #[cfg(target_arch = "riscv64")]
 pub use address_space::TrapFrame;
-pub use address_space::{
-    AddressSpace, USER_PERM_EXEC, USER_PERM_READ, USER_PERM_WRITE, copy_from_user,
-    copy_to_user, enter_user,
-};
+pub use address_space::{AddressSpace, enter_user};
 #[cfg(target_arch = "riscv64")]
 pub use address_space::enter_user_root_phys;
 #[cfg(target_arch = "riscv64")]
@@ -31,6 +28,14 @@ pub use address_space::{PageTable, RootPageNumber};
 pub use frame::FrameTracker;
 
 pub use crate::hal::PAGE_SIZE;
+
+/// User page permission: readable.
+pub const USER_PERM_READ: u8 = 1;
+/// User page permission: writable.
+pub const USER_PERM_WRITE: u8 = 2;
+/// User page permission: executable.
+pub const USER_PERM_EXEC: u8 = 4;
+
 const FRAME_ORDER: usize = 33;
 
 /// Number of per-physical-page locks in the static lock table.
@@ -95,6 +100,7 @@ pub fn alloc_pages(count: usize) -> Option<PhysAddr> {
 pub fn free_pages(addr: PhysAddr, count: usize) {
     let raw = addr.as_usize();
     if count == 0 || raw % PAGE_SIZE != 0 {
+        debug_assert!(false, "free_pages called with zero-pages or unaligned address");
         return;
     }
     FRAMES.lock().dealloc(raw / PAGE_SIZE, count);

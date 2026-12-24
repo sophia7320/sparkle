@@ -4,10 +4,6 @@ use alloc_crate::vec::Vec;
 
 use crate::mm::UserAddr;
 
-pub const USER_PERM_READ: u8 = 1;
-pub const USER_PERM_WRITE: u8 = 2;
-pub const USER_PERM_EXEC: u8 = 4;
-
 pub struct AddressSpace;
 
 impl AddressSpace {
@@ -46,14 +42,6 @@ impl AddressSpace {
     pub fn write_user(&self, _addr: UserAddr, _data: &[u8]) -> bool {
         false
     }
-}
-
-pub fn copy_from_user(_addr: UserAddr, _dst: &mut [u8]) -> bool {
-    false
-}
-
-pub fn copy_to_user(_addr: UserAddr, _src: &[u8]) -> bool {
-    false
 }
 
 pub fn enter_user(_space: &AddressSpace, _entry: UserAddr, _stack_top: UserAddr) -> ! {

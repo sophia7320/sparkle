@@ -5,6 +5,8 @@
 use crate::mm::{PhysAddr, UserAddr};
 
 pub const ELF_MACHINE: u16 = 0;
+pub const ARCH_NAME: &str = "host";
+pub const USER_VA_LIMIT: usize = 1 << 39;
 pub const USER_STACK_TOP: UserAddr = UserAddr::from_usize(0);
 pub const USER_STACK_PAGES: usize = 0;
 pub const USER_STACK_INITIAL_OFFSET: usize = 0;
