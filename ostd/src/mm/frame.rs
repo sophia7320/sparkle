@@ -30,6 +30,7 @@ impl FrameTracker {
         for index in 0..frame.pages {
             let page = frame.base.add(index * PAGE_SIZE);
             let _guard = lock_page_write(page);
+            // SAFETY: the page is allocated to this frame and locked for writing.
             unsafe {
                 core::ptr::write_bytes(page.as_usize() as *mut u8, 0, PAGE_SIZE);
             }

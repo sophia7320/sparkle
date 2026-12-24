@@ -12,14 +12,8 @@ pub(crate) fn alloc_layout(offset: usize, size: usize, align: usize) -> Option<(
     }
     let rem = offset % align;
     let pad = if rem == 0 { 0 } else { align - rem };
-    if offset > usize::MAX - pad {
-        return None;
-    }
-    let aligned = offset + pad;
-    if aligned > usize::MAX - size {
-        return None;
-    }
-    let end = aligned + size;
+    let aligned = offset.checked_add(pad)?;
+    let end = aligned.checked_add(size)?;
     if end > POOL_SIZE {
         return None;
     }
@@ -43,16 +37,14 @@ pub struct DmaBuffer {
 
 impl DmaBuffer {
     pub fn alloc(size: usize, align: usize) -> Option<Self> {
-        if align == 0 || !align.is_power_of_two() {
-            return None;
-        }
-        let next = core::ptr::addr_of_mut!(NEXT);
-        let pool = unsafe { core::ptr::addr_of_mut!(POOL.0) as *mut u8 };
-        let pool_addr = pool as usize;
-        let offset = unsafe { *next };
+        // SAFETY: `POOL` is static storage and no reference is created.
+        let pool_addr = unsafe { core::ptr::addr_of_mut!(POOL.0) as usize };
+        // SAFETY: DMA allocation is single-threaded and this module owns `NEXT`.
+        let offset = unsafe { NEXT };
         let (aligned, end) = alloc_layout(offset, size, align)?;
+        // SAFETY: same single-threaded access guarantee as the read above.
         unsafe {
-            *next = end;
+            NEXT = end;
         }
         Some(Self {
             addr: PhysAddr::from_usize(pool_addr + aligned),

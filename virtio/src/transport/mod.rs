@@ -123,11 +123,7 @@ impl Transport for DeviceTransport {
 
 /// Probes MMIO slots first, then PCI.
 pub(crate) fn probe_transport() -> Option<DeviceTransport> {
-    if let Some(t) = mmio::MmioTransport::probe() {
-        return Some(DeviceTransport::Mmio(t));
-    }
-    if let Some(t) = pci::PciTransport::probe() {
-        return Some(DeviceTransport::Pci(t));
-    }
-    None
+    mmio::MmioTransport::probe()
+        .map(DeviceTransport::Mmio)
+        .or_else(|| pci::PciTransport::probe().map(DeviceTransport::Pci))
 }

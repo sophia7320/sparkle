@@ -29,21 +29,14 @@ pub(crate) enum UsedOutcome {
 
 /// Starts a request; only Idle can transition to InFlight.
 pub(crate) fn begin(state: BlkState) -> Option<BlkState> {
-    if state == BlkState::Idle {
-        Some(BlkState::InFlight)
-    } else {
-        None
-    }
+    (state == BlkState::Idle).then_some(BlkState::InFlight)
 }
 
 /// Applies a request outcome; protocol violations and timeouts poison the queue.
 pub(crate) fn finish(state: BlkState, outcome: Outcome) -> BlkState {
-    if state != BlkState::InFlight {
-        BlkState::Poisoned
-    } else if outcome == Outcome::Completed || outcome == Outcome::Io {
-        BlkState::Idle
-    } else {
-        BlkState::Poisoned
+    match (state, outcome) {
+        (BlkState::InFlight, Outcome::Completed | Outcome::Io) => BlkState::Idle,
+        _ => BlkState::Poisoned,
     }
 }
 

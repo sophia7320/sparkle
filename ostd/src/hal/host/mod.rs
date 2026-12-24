@@ -16,11 +16,13 @@ pub fn console_write(_s: &str) {}
 pub fn console_write_bytes(_bytes: &[u8]) {}
 
 pub fn exit(_code: i32) -> ! {
-    loop {}
+    halt()
 }
 
 pub fn halt() -> ! {
-    loop {}
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 pub fn fence() {

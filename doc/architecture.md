@@ -3,7 +3,7 @@
 ## 设计原则
 
 - 使用 Rust 编写，内核为 `no_std`、`no_main`。
-- 采用框内核（framekernel）架构：硬件与内存相关的 `unsafe` 操作集中在 `ostd` 内并封装为安全接口；`kernel` 及后续组件只使用安全 Rust，仅通过 FFI 声明调用链接入口 `main`。
+- 采用框内核（framekernel）架构：硬件与内存相关的 `unsafe` 操作集中在 `ostd` 内并封装为安全接口；`kernel` 及后续组件只使用安全 Rust，仅通过链接入口 `kernel_main` 与 `ostd` 启动代码衔接。
 - 第三方依赖以源码形式 vendored 在 `vendor/`，构建离线进行。
 - 面向 QEMU `virt` 平台，支持 riscv64 与 loongarch64。
 
@@ -14,18 +14,20 @@
 | `ostd/` | `no_std` 库 | 操作系统标准库：包含 `alloc`、`dma`、`hal`、`mm`、`mmio`、`sync` 模块；提供启动入口、硬件平台抽象、串口字节输出、关机、内存管理与全部 `unsafe` 封装 |
 | `console/` | `no_std` 库（`sparkle-console`） | 基于 `ostd::hal::console_write` 的格式化控制台与 `print!`/`println!` 宏，供 kernel 与 tests 使用 |
 | `virtio/` | `no_std` 库 | virtio 传输、队列与块设备驱动，包含队列布局、请求校验与块设备状态机 |
-| `kernel/` | `no_std` 二进制 | 内核主体：安全 Rust 实现，入口 `kernel_main` |
-| `tests/` | `no_std` 库（`sparkle-tests`） | 集成测试：页分配器自测、块设备正确性测试与 EXT4 smoke 测试，作为 `kernel` 的可选依赖，仅在 `selftest` feature 下链接 |
+| `kernel/` | `no_std` 库与二进制（`sparkle-kernel`） | 内核主体：安全 Rust 实现，库名 `sparkle_kernel`；二进制 `sparkle-kernel` 定义入口 `kernel_main`，不依赖测试库 |
+| `tests/` | `no_std` 库与二进制（`sparkle-tests`） | 集成测试库与测试内核二进制 `sparkle-test-kernel`：提供页分配器自测、块设备正确性测试与 EXT4 smoke 测试，链接 `sparkle_kernel` 与 `sparkle_tests` 作为独立测试入口 |
 | `syscall-macros/` | 过程宏库（`sparkle-syscall-macros`） | 系统调用声明与分派代码生成：`#[syscall_api]` 与 `#[syscall(Name, Num)]` |
 
 后续组件（内存管理、调度、进程、VFS、系统调用等）按 crate 拆分，保持边界清晰。
 
 ## 内核源码布局
 
-- `kernel/src/main.rs`：声明 `fs`、`hal`、`kmain`、`mm`、`panic`、`sync`、`syscall`、`task`、`trap` 模块，并定义 `kernel_main`：依次调用 `mm::init()`、链接进来的 `main`，最后调用 `hal::exit(0)`，返回类型为 `!`。
-- `kernel/src/kmain.rs`：定义链接入口 `main`；仅在 `selftest` feature 下调用 `sparkle_tests`（先调用 `run_page_allocator`，再在启用 `block-correctness` 时调用 `run_block_correctness`，否则调用 `run_ext4_smoke`）；未启用 `selftest` 时为空函数。
+- `kernel/src/lib.rs`：声明 `fs`、`hal`、`logging`、`mm`、`panic`、`sync`、`syscall`、`task`、`trap` 模块（`trap` 仅在 riscv64 编译），导出库 `sparkle_kernel`。
+- `kernel/src/main.rs`：定义二进制 `sparkle-kernel` 的入口 `kernel_main`：依次调用 `sparkle_kernel::logging::init()`、`sparkle_kernel::mm::init()`，在 riscv64 下调用 `sparkle_kernel::fs::init()` 与 `sparkle_kernel::task::run_init()`，最后调用 `sparkle_kernel::hal::exit(0)`，返回类型为 `!`。
+- `tests/src/lib.rs`：提供 `run_page_allocator`、`run_block_correctness`、`run_ext4_smoke` 与 `run_disk_tests`；`run_disk_tests` 探测 virtio 块设备并检测 EXT4 超级块魔数，自动选择 EXT4 smoke 或块设备正确性测试。
+- `tests/src/main.rs`：定义测试内核二进制 `sparkle-test-kernel` 的入口 `kernel_main`：依次调用 `sparkle_kernel::logging::init()`、`sparkle_kernel::mm::init()`、`sparkle_tests::run_page_allocator()` 与 `sparkle_tests::run_disk_tests(sparkle_kernel::fs::mount)`，最后调用 `sparkle_kernel::hal::exit(0)`。
 - `kernel/src/panic.rs`：定义 `#[panic_handler]`，打印 panic 信息后 `halt`；`kernel/src/trap.rs` 提供 `__sparkle_trap_rust`，实现 syscall 分派与未处理用户 trap 策略；`TrapFrame` 布局与偏移仍由 `ostd` 定义并导出。
-- `kernel/src/fs/`：`ext4.rs` 将 virtio 块设备适配为 `ext4_view::Ext4Read`，挂载只读 `ext4-view` 文件系统；仅在 `selftest` 且未启用 `block-correctness` 时编译。
+- `kernel/src/fs/`：`ext4.rs` 将 virtio 块设备适配为 `ext4_view::Ext4Read`，挂载只读 `ext4-view` 文件系统。
 - `kernel/src/mm/`：将 `ostd::alloc::KernelAllocator` 注册为 `#[global_allocator]`，`init()` 先初始化 `ostd` 堆，再用 `hal::ram_range()` 返回的区间初始化物理页分配器。
 - `kernel/src/hal/`、`sync/`、`task/`、`syscall/`：内核侧平台适配（导出 `ostd::hal::exit` 与 `ostd::hal::ram_range`）、同步原语、任务与系统调用模块。
 - 用户 ELF 加载器使用 `ostd::hal` 提供的 `ELF_MACHINE`、`USER_STACK_TOP`、`USER_STACK_PAGES`、`USER_STACK_INITIAL_OFFSET`，不在 kernel 中硬编码架构常量。
@@ -61,7 +63,7 @@
 3. 调用 `kernel_main`。
 4. 若 `kernel_main` 异常返回，则进入 `halt` 循环（riscv64 为 `wfi` 循环，loongarch64 为 `idle 0` 循环）；这是防御性兜底。
 
-`kernel_main` 返回类型为 `!`，正常流程不会返回：它先调用 `mm::init()` 初始化堆，再调用链接进来的 `main`，`main` 返回后调用 `hal::exit(0)` 主动关机。
+普通内核的 `kernel_main` 返回类型为 `!`，正常流程不会返回：它依次调用 `logging::init()`、`mm::init()`，在 riscv64 下调用 `fs::init()` 与 `task::run_init()`，最后调用 `hal::exit(0)` 主动关机。测试内核二进制 `sparkle-test-kernel` 使用同一 `_start` 启动路径，其 `kernel_main` 在相同初始化后运行测试。
 
 ## 目标平台
 

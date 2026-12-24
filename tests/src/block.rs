@@ -1,20 +1,23 @@
 use sparkle_console::println;
-use virtio::{BlockError, SECTOR_SIZE, probe_block};
+use virtio::{BlockError, SECTOR_SIZE, VirtioBlk, probe_block};
 
 pub fn run_block_correctness() {
-    if check_block_correctness() {
+    let Some(blk) = probe_block() else {
+        println!("block correctness: no virtio-blk device");
+        return;
+    };
+    run_block_correctness_with(blk);
+}
+
+pub(crate) fn run_block_correctness_with(mut blk: VirtioBlk) {
+    if check_block_correctness(&mut blk) {
         println!("block correctness: OK");
     } else {
         println!("block correctness: FAILED");
     }
 }
 
-fn check_block_correctness() -> bool {
-    let Some(mut blk) = probe_block() else {
-        println!("block correctness: no virtio-blk device");
-        return false;
-    };
-
+fn check_block_correctness(blk: &mut VirtioBlk) -> bool {
     let capacity = blk.capacity_sectors();
     if capacity == 0 {
         println!("block correctness: zero capacity");

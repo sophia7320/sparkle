@@ -107,6 +107,8 @@ __sparkle_trap_stack_top:
 );
 
 const SCAUSE_ECALL_FROM_U: usize = 8;
+/// `sstatus` bits cleared before entering U-mode: SIE, SPIE, SPP, and SUM.
+const SSTATUS_USER_CLEAR: usize = (1 << 1) | (1 << 5) | (1 << 8) | (1 << 18);
 const REG_SP: usize = 2;
 const REG_A0: usize = 10;
 const REG_A1: usize = 11;
@@ -202,6 +204,8 @@ unsafe extern "C" {
 /// Switches the active page table root without entering user mode.
 pub fn switch_root(root_phys_addr: PhysAddr) {
     let satp = (SATP_MODE_SV39 << 60) | (root_phys_addr.as_usize() >> 12);
+    // SAFETY: `satp` is a supervisor CSR; writing a valid Sv39 root and
+    // executing `sfence.vma` is permitted in supervisor mode.
     unsafe {
         core::arch::asm!(
             "csrw satp, {satp}",
@@ -222,10 +226,13 @@ pub fn enter_user_root(
     let trap_entry = __sparkle_user_trap_entry as *const () as usize;
     let trap_top = core::ptr::addr_of!(__sparkle_trap_stack_top) as usize;
     let mut sstatus: usize;
+    // SAFETY: reading the `sstatus` CSR is permitted in supervisor mode.
     unsafe {
         core::arch::asm!("csrr {sstatus}, sstatus", sstatus = out(reg) sstatus);
     }
-    let new_sstatus = sstatus & !((1 << 8) | (1 << 5) | (1 << 1) | (1 << 18));
+    let new_sstatus = sstatus & !SSTATUS_USER_CLEAR;
+    // SAFETY: the trap entry symbol and trap stack top are linked into this
+    // crate; `sret` transfers control to the prepared user entry point.
     unsafe {
         core::arch::asm!(
             "csrw stvec, {trap_entry}",

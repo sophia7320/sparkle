@@ -154,9 +154,8 @@ mod handlers {
                 ostd::hal::ARCH_NAME.as_bytes(),
                 b"(none)",
             ];
-            for (index, field) in fields.iter().enumerate() {
-                let start = index * 65;
-                buf[start..start + field.len()].copy_from_slice(field);
+            for (chunk, field) in buf.chunks_mut(65).zip(fields) {
+                chunk[..field.len()].copy_from_slice(field);
             }
             crate::mm::copy_to_user(ostd::mm::UserAddr::from_usize(args.args[0]), &buf)?;
             Ok(0)

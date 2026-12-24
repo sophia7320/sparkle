@@ -78,18 +78,18 @@ run-loongarch64: kernel-la
 check-block: check-block-rv check-block-la
 
 check-block-rv: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel --features block-correctness
+	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-tests --bin sparkle-test-kernel
 	truncate -s 1M $(BLOCK_TEST_IMG_rv)
 	@out=$$(timeout 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
-		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
+		-kernel target/$(TARGET_riscv64)/release/sparkle-test-kernel \
 		-drive file=$(BLOCK_TEST_IMG_rv),if=none,format=raw,id=x0 \
 		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "block correctness: OK"
 
 check-block-la: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-kernel --features block-correctness
+	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-tests --bin sparkle-test-kernel
 	truncate -s 1M $(BLOCK_TEST_IMG_la)
 	@out=$$(timeout 30 $(QEMU_loongarch64) -machine virt -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
-		-kernel target/$(TARGET_loongarch64)/release/sparkle-kernel \
+		-kernel target/$(TARGET_loongarch64)/release/sparkle-test-kernel \
 		-drive file=$(BLOCK_TEST_IMG_la),if=none,format=raw,id=x0 \
 		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "block correctness: OK"
 
@@ -99,29 +99,29 @@ EXT4_ROOT := target/ext4-root
 smoke-block: smoke-block-rv smoke-block-la
 
 smoke-block-rv: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel --features selftest
+	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-tests --bin sparkle-test-kernel
 	rm -rf $(EXT4_ROOT) && mkdir -p $(EXT4_ROOT)/basic
 	printf 'sparkle-ext4-ok\n' > $(EXT4_ROOT)/basic/hello.txt
 	truncate -s 16M $(BLOCK_SMOKE_IMG_rv)
 	mkfs.ext4 -q -F -d $(EXT4_ROOT) $(BLOCK_SMOKE_IMG_rv)
 	@out=$$(timeout 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
-		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
+		-kernel target/$(TARGET_riscv64)/release/sparkle-test-kernel \
 		-drive file=$(BLOCK_SMOKE_IMG_rv),if=none,format=raw,id=x0 \
 		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
 
 smoke-block-la: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-kernel --features selftest
+	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-tests --bin sparkle-test-kernel
 	rm -rf $(EXT4_ROOT) && mkdir -p $(EXT4_ROOT)/basic
 	printf 'sparkle-ext4-ok\n' > $(EXT4_ROOT)/basic/hello.txt
 	truncate -s 16M $(BLOCK_SMOKE_IMG_la)
 	mkfs.ext4 -q -F -d $(EXT4_ROOT) $(BLOCK_SMOKE_IMG_la)
 	@out=$$(timeout 30 $(QEMU_loongarch64) -machine virt -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
-		-kernel target/$(TARGET_loongarch64)/release/sparkle-kernel \
+		-kernel target/$(TARGET_loongarch64)/release/sparkle-test-kernel \
 		-drive file=$(BLOCK_SMOKE_IMG_la),if=none,format=raw,id=x0 \
 		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
 
 user-smoke: vendor-restore
-	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel --features user-smoke
+	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel
 	rm -rf $(USER_ROOT)
 	mkdir -p $(USER_ROOT)/basic
 	$(USER_CC) -march=rv64gc -mabi=lp64d -nostdlib -static -no-pie -Wl,-Ttext=0x1000 -Wl,-e,_start -o $(USER_ELF) tests/user/hello.S

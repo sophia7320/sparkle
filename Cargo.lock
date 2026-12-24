@@ -96,7 +96,6 @@ dependencies = [
  "ostd",
  "sparkle-console",
  "sparkle-syscall-macros",
- "sparkle-tests",
  "virtio",
 ]
 
@@ -116,6 +115,7 @@ dependencies = [
  "ext4-view",
  "ostd",
  "sparkle-console",
+ "sparkle-kernel",
  "virtio",
 ]
 

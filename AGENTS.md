@@ -51,7 +51,7 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 - 内核输出测试结果后必须主动关机（riscv64 通过 SBI SRST，loongarch64 通过 ACPI GED S5），使 QEMU 进程退出。
 - 评测 clone 仓库时会过滤所有隐藏文件与目录；构建不得依赖 `.cargo` 等隐藏目录，如确需使用需改名并在 Makefile 中处理。
 - 构建期间禁止在线下载依赖，禁止提交二进制第三方库；第三方库必须以源码形式随仓库提交。
-- 当前内核仅输出 `Hello, world!`，尚未实现磁盘扫描与测试脚本执行。
+- 当前内核已支持 riscv64 启动并运行 `basic` 测试集；loongarch64 用户态仍待实现。
 
 ## 目录结构
 
@@ -80,21 +80,21 @@ sparkle/
 │       └── mmio.rs         # volatile MMIO 访问
 ├── console/                # 共享控制台格式化 crate（sparkle-console，print!/println!）
 ├── virtio/                 # 安全 Rust 的 virtio-blk 驱动
-├── tests/                  # 独立自测 crate（sparkle-tests，通过 kernel 的 selftest feature 链接）
-│   ├── src/                # 页分配器、block 正确性与 ext4 冒烟测试
+├── tests/                  # 独立自测 crate（sparkle-tests，提供测试库与 sparkle-test-kernel 测试内核）
+│   ├── src/                # 页分配器、block 正确性与 ext4 冒烟测试；main.rs 为测试内核入口
 │   └── user/               # 用户态冒烟程序（riscv64 freestanding ELF）
 ├── syscall-macros/         # 过程宏 crate（syscall_api / syscall 注解注册与分派）
 ├── vendor/                 # 离线第三方依赖（含 ext4-view、buddy_system_allocator 等）
 └── kernel/                 # 内核主体（安全 Rust）
     ├── build.rs            # 按架构注入 HAL 链接脚本
     └── src/
-        ├── main.rs         # 内核入口 kernel_main：初始化后调用链接进来的 main，末尾 exit
-        ├── kmain.rs        # 链接进来的 main（selftest feature 下调用自测 crate）
+        ├── lib.rs          # 内核库：各子系统模块导出
+        ├── main.rs         # 正常内核入口 kernel_main：初始化文件系统与用户 init，末尾 exit
         ├── panic.rs        # panic handler（使用 sparkle-console）
         ├── trap.rs         # 用户 trap 策略与 syscall 分派入口（TrapFrame 布局在 ostd）
         ├── fs/             # 文件系统：ext4_view 适配与挂载；api 模块
         ├── mm/             # 内存管理：全局分配器与物理页初始化；api 模块
-        ├── task/           # 任务与进程管理；ELF64 用户加载（user-smoke）；api 模块
+        ├── task/           # 任务与进程管理；ELF64 用户加载；api 模块
         ├── hal/            # 硬件抽象 facade（转发 ostd::hal）；api 模块
         ├── sync/           # 同步原语；api 模块
         └── syscall/        # 系统调用参数类型、中央 dispatch 与宏导出；api 模块
@@ -120,6 +120,18 @@ make clean
 - 涉及启动路径的改动必须实际在 QEMU 上验证两个架构。
 - 修改构建流程后必须用评测工具链（`CARGO="cargo +nightly-2025-01-18" make all`）和评测 QEMU 参数验证。
 - 不扩大当前任务范围；文档采用声明式写法，只描述当前事实、设计与约束。
+
+## Rust 风格约定
+
+- 优先使用迭代器与组合子（`map`、`filter_map`、`flat_map`、`zip`、`for_each`、`any`、`all`、`find` 等）；能用迭代表达的遍历/转换不再手写索引游标。
+- 函数式缺少值时优先 `Option`/`Result` 与 `?`、`let ... else`、`if let`、`matches!`，避免多层 `match`/`if let` 嵌套和 `Some(Some(...))`。
+- 可失败路径返回 `Result`，在 ABI/边界处统一转换错误；避免用哨兵值或裸错误码表达失败，避免在可失败路径使用 `unwrap`/`expect`。
+- 用户输入或可能溢出的算术使用 `checked_*`/`saturating_*`；布尔判断使用 `is_some_and`/`is_none_or` 等表达意图。
+- 优先借用，避免不必要的 `clone`、`Vec` 复制和中间缓冲；直接写入用户内存时将页切片通过 `flat_map` 展平为 `&mut u8` 迭代器，与源迭代器 `zip` 后通过 `for_each` 逐字节赋值。
+- 保持 `no_std`、`alloc` 与目标架构兼容；不要引入不适合裸机环境的 `std` 习惯或新依赖。
+- `unsafe` 只存在于 `ostd`，且必须写明 SAFETY 契约和调用前提；安全接口不得暴露未定义行为或裸物理地址。
+- 风格改动必须保持行为、ABI、内存布局和公开接口不变；仅为真实可读性/惯用性改进，不做无意义 churn。
+- 修改后运行对应范围检查；完整构建和冒烟测试只在集成节点执行。
 
 ## 多 Agent 协作规范
 

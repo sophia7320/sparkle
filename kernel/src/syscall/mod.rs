@@ -62,25 +62,13 @@ pub fn read_user_cstring(
 /// Dispatches a syscall number to the subsystem API modules.
 #[allow(dead_code)]
 pub fn dispatch(num: u16, args: &SyscallArgs) -> SyscallResult {
-    if let Some(result) = crate::fs::api::dispatch(num, args) {
-        return result;
-    }
-    if let Some(result) = crate::mm::api::dispatch(num, args) {
-        return result;
-    }
-    if let Some(result) = crate::task::api::dispatch(num, args) {
-        return result;
-    }
-    if let Some(result) = crate::hal::api::dispatch(num, args) {
-        return result;
-    }
-    if let Some(result) = crate::sync::api::dispatch(num, args) {
-        return result;
-    }
-    if let Some(result) = crate::syscall::api::dispatch(num, args) {
-        return result;
-    }
-    Err(Errno::ENOSYS)
+    crate::fs::api::dispatch(num, args)
+        .or_else(|| crate::mm::api::dispatch(num, args))
+        .or_else(|| crate::task::api::dispatch(num, args))
+        .or_else(|| crate::hal::api::dispatch(num, args))
+        .or_else(|| crate::sync::api::dispatch(num, args))
+        .or_else(|| crate::syscall::api::dispatch(num, args))
+        .ok_or(Errno::ENOSYS)?
 }
 
 /// C-ABI entry called from the architecture trap handler.

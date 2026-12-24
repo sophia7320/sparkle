@@ -27,7 +27,9 @@ pub fn init() {
     if INIT.swap(true, Ordering::AcqRel) {
         return;
     }
-    let base = ptr::addr_of_mut!(HEAP) as *mut u8 as usize;
+    let base = ptr::addr_of_mut!(HEAP) as usize;
+    // SAFETY: `base` points to the aligned static `HEAP` storage of size
+    // `HEAP_SIZE`, and `INIT` ensures this initialization runs once.
     unsafe {
         HEAP_ALLOCATOR.lock().init(base, HEAP_SIZE);
     }
@@ -35,18 +37,22 @@ pub fn init() {
 
 unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller upholds the `GlobalAlloc::alloc` contract.
         unsafe { HEAP_ALLOCATOR.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller upholds the `GlobalAlloc::dealloc` contract.
         unsafe { HEAP_ALLOCATOR.dealloc(ptr, layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller upholds the `GlobalAlloc::alloc_zeroed` contract.
         unsafe { HEAP_ALLOCATOR.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: the caller upholds the `GlobalAlloc::realloc` contract.
         unsafe { HEAP_ALLOCATOR.realloc(ptr, layout, new_size) }
     }
 }

@@ -229,7 +229,6 @@ mod sys_impl {
     use crate::task::process::{FdKind, with_current_process};
     use alloc::string::{String, ToString};
     use alloc::vec;
-    use alloc::vec::Vec;
     use ostd::mm::{MemoryAddr, UserAddr};
 
     const AT_FDCWD: isize = -100;
@@ -251,6 +250,23 @@ mod sys_impl {
             .ok_or(Errno::ENOTDIR)?
         };
         Ok(normalize(&base, path))
+    }
+
+    fn get_fd_kind(fd: usize) -> Result<FdKind, Errno> {
+        with_current_process(|proc| proc.get_fd(fd).cloned())
+            .flatten()
+            .ok_or(Errno::EBADF)
+    }
+
+    fn set_file_offset(fd: usize, offset: usize) {
+        with_current_process(|proc| {
+            if let Some(FdKind::File {
+                offset: current, ..
+            }) = proc.get_fd_mut(fd)
+            {
+                *current = offset;
+            }
+        });
     }
 
     fn copy_to_user(addr: UserAddr, data: &[u8]) -> Result<(), Errno> {
@@ -326,9 +342,7 @@ mod sys_impl {
 
     pub fn dup_impl(args: &SyscallArgs) -> SyscallResult {
         let old = args.args[0];
-        let kind = with_current_process(|proc| proc.get_fd(old).cloned())
-            .flatten()
-            .ok_or(Errno::EBADF)?;
+        let kind = get_fd_kind(old)?;
         let fd = with_current_process(|proc| proc.alloc_fd(kind))
             .ok_or(Errno::EBADF)??;
         Ok(fd as isize)
@@ -337,9 +351,7 @@ mod sys_impl {
     pub fn dup3_impl(args: &SyscallArgs) -> SyscallResult {
         let old = args.args[0];
         let new = args.args[1];
-        let kind = with_current_process(|proc| proc.get_fd(old).cloned())
-            .flatten()
-            .ok_or(Errno::EBADF)?;
+        let kind = get_fd_kind(old)?;
         with_current_process(|proc| proc.set_fd(new, kind))
             .ok_or(Errno::EBADF)??;
         Ok(new as isize)
@@ -373,9 +385,7 @@ mod sys_impl {
         let fd = args.args[0];
         let addr = UserAddr::from_usize(args.args[1]);
         let len = args.args[2];
-        let kind = with_current_process(|proc| proc.get_fd(fd).cloned())
-            .flatten()
-            .ok_or(Errno::EBADF)?;
+        let kind = get_fd_kind(fd)?;
         match kind {
             FdKind::Stdin => Ok(0),
             FdKind::Stdout | FdKind::Stderr | FdKind::Dir { .. } | FdKind::PipeWrite(_) => {
@@ -420,14 +430,7 @@ mod sys_impl {
                     }
                 }
                 offset = offset.checked_add(total).ok_or(Errno::ERANGE)?;
-                with_current_process(|proc| {
-                    if let Some(FdKind::File {
-                        offset: current, ..
-                    }) = proc.get_fd_mut(fd)
-                    {
-                        *current = offset;
-                    }
-                });
+                set_file_offset(fd, offset);
                 Ok(total as isize)
             }
         }
@@ -437,9 +440,7 @@ mod sys_impl {
         let fd = args.args[0];
         let addr = UserAddr::from_usize(args.args[1]);
         let len = args.args[2];
-        let kind = with_current_process(|proc| proc.get_fd(fd).cloned())
-            .flatten()
-            .ok_or(Errno::EBADF)?;
+        let kind = get_fd_kind(fd)?;
         match kind {
             FdKind::Stdout | FdKind::Stderr => {
                 let mut total = 0usize;
@@ -475,14 +476,7 @@ mod sys_impl {
                     total += count;
                 }
                 offset = offset.checked_add(total).ok_or(Errno::ERANGE)?;
-                with_current_process(|proc| {
-                    if let Some(FdKind::File {
-                        offset: current, ..
-                    }) = proc.get_fd_mut(fd)
-                    {
-                        *current = offset;
-                    }
-                });
+                set_file_offset(fd, offset);
                 Ok(total as isize)
             }
             FdKind::PipeWrite(id) => {
@@ -518,9 +512,7 @@ mod sys_impl {
     pub fn fstat_impl(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
         let addr = UserAddr::from_usize(args.args[1]);
-        let kind = with_current_process(|proc| proc.get_fd(fd).cloned())
-            .flatten()
-            .ok_or(Errno::EBADF)?;
+        let kind = get_fd_kind(fd)?;
         let (mode, nlink, size, inode) = match kind {
             FdKind::Stdin | FdKind::Stdout | FdKind::Stderr => (0o020666u32, 1u32, 0u64, 0u64),
             FdKind::PipeRead(_) | FdKind::PipeWrite(_) => (0o010600u32, 1u32, 0u64, 0u64),
@@ -599,49 +591,105 @@ mod sys_impl {
         }
     }
 
+    fn write_user_bytes(buffers: &mut [&mut [u8]], pos: usize, data: &[u8]) -> bool {
+        let mut written = 0usize;
+        buffers
+            .iter_mut()
+            .flat_map(|buffer| buffer.iter_mut())
+            .skip(pos)
+            .zip(data.iter())
+            .for_each(|(dst, src)| {
+                *dst = *src;
+                written += 1;
+            });
+        written == data.len()
+    }
+
+    fn zero_user_bytes(buffers: &mut [&mut [u8]], pos: usize, len: usize) -> bool {
+        let mut zeroed = 0usize;
+        buffers
+            .iter_mut()
+            .flat_map(|buffer| buffer.iter_mut())
+            .skip(pos)
+            .take(len)
+            .for_each(|byte| {
+                *byte = 0;
+                zeroed += 1;
+            });
+        zeroed == len
+    }
+
+    fn dirent_record_len(name: &str) -> usize {
+        (19 + name.len() + 1 + 7) & !7
+    }
+
+    fn write_dirent(
+        buffers: &mut [&mut [u8]],
+        start: usize,
+        index: usize,
+        name: &str,
+        is_dir: bool,
+    ) -> bool {
+        let record_len = dirent_record_len(name);
+        if !zero_user_bytes(buffers, start, record_len) {
+            return false;
+        }
+        write_user_bytes(buffers, start, &((index + 1) as u64).to_le_bytes())
+            && write_user_bytes(buffers, start + 8, &0i64.to_le_bytes())
+            && write_user_bytes(buffers, start + 16, &(record_len as u16).to_le_bytes())
+            && write_user_bytes(buffers, start + 18, &[if is_dir { 4 } else { 8 }])
+            && write_user_bytes(buffers, start + 19, name.as_bytes())
+    }
+
     pub fn getdents64_impl(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
         let addr = UserAddr::from_usize(args.args[1]);
         let len = args.args[2];
-        let kind = with_current_process(|proc| proc.get_fd(fd).cloned())
-            .flatten()
-            .ok_or(Errno::EBADF)?;
+        let kind = get_fd_kind(fd)?;
         let FdKind::Dir { path, offset } = kind else {
             return Err(Errno::EBADF);
         };
         let entries = with_vfs(|vfs| vfs.list_dir(&path))
             .flatten()
             .ok_or(Errno::ENOENT)?;
-        let mut output = Vec::new();
-        let mut all = Vec::new();
-        all.push((".".to_string(), true));
-        all.push(("..".to_string(), true));
+        let mut all = vec![(".".to_string(), true), ("..".to_string(), true)];
         all.extend(entries);
+        let mut write_len = 0usize;
         let mut consumed = 0usize;
-        for (index, (name, is_dir)) in all.into_iter().enumerate().skip(offset) {
-            let name_bytes = name.as_bytes();
-            let record_len = (19 + name_bytes.len() + 1 + 7) & !7;
-            if output.len() + record_len > len {
+        for (name, _) in all.iter().skip(offset) {
+            let record_len = dirent_record_len(name);
+            if write_len + record_len > len {
                 break;
             }
-            let start = output.len();
-            output.resize(start + record_len, 0);
-            output[start..start + 8].copy_from_slice(&((index + 1) as u64).to_le_bytes());
-            output[start + 8..start + 16].copy_from_slice(&0i64.to_le_bytes());
-            output[start + 16..start + 18].copy_from_slice(&(record_len as u16).to_le_bytes());
-            output[start + 18] = if is_dir { 4 } else { 8 };
-            output[start + 19..start + 19 + name_bytes.len()].copy_from_slice(name_bytes);
+            write_len += record_len;
             consumed += 1;
         }
-        copy_to_user(addr, &output)?;
-        if consumed > 0 {
-            with_current_process(|proc| {
-                if let Some(FdKind::Dir { offset, .. }) = proc.get_fd_mut(fd) {
-                    *offset += consumed;
-                }
-            });
+        if consumed == 0 {
+            return Ok(0);
         }
-        Ok(output.len() as isize)
+        with_current_process(|proc| -> Result<isize, Errno> {
+            let used = {
+                let space = proc.space.as_ref().ok_or(Errno::EFAULT)?;
+                // SAFETY: the current process solely owns this address space and
+                // the syscall path does not concurrently mutate user mappings.
+                let mut buffers = unsafe { space.translated_byte_buffer(addr, write_len) }
+                    .ok_or(Errno::EFAULT)?;
+                let mut used = 0usize;
+                for (index, (name, is_dir)) in all.iter().enumerate().skip(offset).take(consumed) {
+                    let record_len = dirent_record_len(name);
+                    if !write_dirent(&mut buffers, used, index, name, *is_dir) {
+                        return Err(Errno::EFAULT);
+                    }
+                    used += record_len;
+                }
+                used
+            };
+            if let Some(FdKind::Dir { offset, .. }) = proc.get_fd_mut(fd) {
+                *offset += consumed;
+            }
+            Ok(used as isize)
+        })
+        .ok_or(Errno::EFAULT)?
     }
 
     pub fn mount_impl(args: &SyscallArgs) -> SyscallResult {

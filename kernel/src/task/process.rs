@@ -431,6 +431,10 @@ pub fn fork_current(new_sp: Option<UserAddr>) -> SyscallResult {
     Ok(child_pid as isize)
 }
 
+fn wait_status(code: i32) -> [u8; 4] {
+    (((code & 0xff) as u32) << 8).to_le_bytes()
+}
+
 pub fn exit_current(code: i32) -> SyscallResult {
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
@@ -445,7 +449,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
         parent_pid = proc.ppid;
     }
     if parent_pid != 0 {
-        let status = (((code & 0xff) as u32) << 8).to_le_bytes();
+        let status = wait_status(code);
         let mut woke_parent = false;
         if let Some(parent) = state.procs.get_mut(&parent_pid) {
             if parent.state == ProcState::WaitingChild
@@ -490,15 +494,13 @@ pub fn wait4_current(pid: i32, status_addr: UserAddr, _options: i32) -> SyscallR
     let mut zombie = None;
     let mut has_child = false;
     for (&index, proc) in state.procs.iter() {
-        if proc.ppid == current {
-            let matches = pid == -1 || pid == index as i32;
-            if matches {
-                has_child = true;
-                if proc.state == ProcState::Zombie {
-                    zombie = Some(index);
-                    break;
-                }
-            }
+        if proc.ppid != current || (pid != -1 && pid != index as i32) {
+            continue;
+        }
+        has_child = true;
+        if proc.state == ProcState::Zombie {
+            zombie = Some(index);
+            break;
         }
     }
     if let Some(child_pid) = zombie {
@@ -507,7 +509,7 @@ pub fn wait4_current(pid: i32, status_addr: UserAddr, _options: i32) -> SyscallR
             .get(&child_pid)
             .map(|proc| proc.exit_code)
             .unwrap_or(0);
-        let status = (((code & 0xff) as u32) << 8).to_le_bytes();
+        let status = wait_status(code);
         if status_addr.as_usize() != 0 {
             let space = state
                 .procs
@@ -544,19 +546,19 @@ pub fn brk_current(addr: UserAddr) -> SyscallResult {
             return Err(Errno::EFAULT);
         };
         if addr > proc.brk {
-            let mut page = match align_up_page(proc.brk) {
-                Some(page) => page,
-                None => return Err(Errno::ENOMEM),
+            let Some(page) = align_up_page(proc.brk) else {
+                return Err(Errno::ENOMEM);
             };
-            let end = match align_up_page(addr) {
-                Some(end) => end,
-                None => return Err(Errno::ENOMEM),
+            let Some(end) = align_up_page(addr) else {
+                return Err(Errno::ENOMEM);
             };
-            while page < end {
-                if !space.map_user_page(page, USER_PERM_READ | USER_PERM_WRITE) {
+            for page in (page.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
+                if !space.map_user_page(
+                    UserAddr::from_usize(page),
+                    USER_PERM_READ | USER_PERM_WRITE,
+                ) {
                     return Ok(proc.brk.as_usize() as isize);
                 }
-                page = page.checked_add(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
             }
         }
         proc.brk = addr;
@@ -596,13 +598,7 @@ pub fn mmap_current(
     let current = state.current;
     let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
     let target = if addr.as_usize() == 0 {
-        let base = UserAddr::from_usize(
-            proc.mmap_next
-                .as_usize()
-                .checked_add(PAGE_SIZE - 1)
-                .map(|value| value & !(PAGE_SIZE - 1))
-                .ok_or(Errno::ENOMEM)?,
-        );
+        let base = align_up_page(proc.mmap_next).ok_or(Errno::ENOMEM)?;
         if base.checked_add(total).is_none() {
             return Err(Errno::ENOMEM);
         }
@@ -624,12 +620,10 @@ pub fn mmap_current(
 
     let space = proc.space.as_mut().ok_or(Errno::EFAULT)?;
     let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
-    let mut page = target;
-    while page < end {
-        if !space.map_user_page(page, perm | USER_PERM_WRITE) {
+    for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
+        if !space.map_user_page(UserAddr::from_usize(page), perm | USER_PERM_WRITE) {
             return Err(Errno::ENOMEM);
         }
-        page = page.checked_add(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
     }
     if let Some(data) = file_data {
         if offset < data.len() {
@@ -640,12 +634,10 @@ pub fn mmap_current(
             }
         }
     }
-    let mut page = target;
-    while page < end {
-        if !space.set_user_page_perm(page, perm) {
+    for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
+        if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
             return Err(Errno::EFAULT);
         }
-        page = page.checked_add(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
     }
     proc.mmap_next = end;
     Ok(target.as_usize() as isize)
@@ -662,10 +654,8 @@ pub fn munmap_current(addr: UserAddr, len: usize) -> SyscallResult {
     with_current_process(|proc| {
         let space = proc.space.as_mut().ok_or(Errno::EFAULT)?;
         let end = addr.checked_add(total).ok_or(Errno::EINVAL)?;
-        let mut page = addr;
-        while page < end {
-            space.unmap_user_page(page);
-            page = page.checked_add(PAGE_SIZE).ok_or(Errno::EINVAL)?;
+        for page in (addr.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
+            space.unmap_user_page(UserAddr::from_usize(page));
         }
         Ok(0)
     })

@@ -37,10 +37,7 @@ pub(crate) fn validate_request(
         return Err(BlockError::InvalidArgument);
     }
     let count = (len / SECTOR_SIZE) as u64;
-    if sector > u64::MAX - count {
-        return Err(BlockError::OutOfRange);
-    }
-    if sector + count > capacity {
+    if sector.checked_add(count).is_none_or(|end| end > capacity) {
         return Err(BlockError::OutOfRange);
     }
     Ok(())
@@ -61,14 +58,7 @@ pub struct VirtioBlk {
 impl VirtioBlk {
     pub(crate) fn new(mut transport: DeviceTransport) -> Option<Self> {
         transport.reset();
-        let mut reset_done = false;
-        for _ in 0..RESET_TIMEOUT {
-            if transport.status() == 0 {
-                reset_done = true;
-                break;
-            }
-        }
-        if !reset_done {
+        if !(0..RESET_TIMEOUT).any(|_| transport.status() == 0) {
             return None;
         }
 
@@ -105,11 +95,7 @@ impl VirtioBlk {
             desc_phys.add(USED_OFFSET),
         );
 
-        if modern {
-            transport.set_status(0xF);
-        } else {
-            transport.set_status(0x7);
-        }
+        transport.set_status(if modern { 0xF } else { 0x7 });
 
         let lo = transport.read_device_config_u32(0) as u64;
         let hi = transport.read_device_config_u32(4) as u64;

@@ -49,8 +49,9 @@ pub fn console_write(s: &str) {
 }
 
 pub fn console_write_bytes(bytes: &[u8]) {
-    for &byte in bytes {
-        unsafe {
+    // SAFETY: `UART0` is the identity-mapped UART MMIO register base.
+    unsafe {
+        for &byte in bytes {
             while (UART0.add(5).read_volatile() & 0x20) == 0 {}
             UART0.write_volatile(byte);
         }
@@ -58,8 +59,9 @@ pub fn console_write_bytes(bytes: &[u8]) {
 }
 
 /// Power off the machine through the ACPI GED sleep-control register.
-pub fn exit(code: i32) -> ! {
-    let _ = code;
+pub fn exit(_code: i32) -> ! {
+    // SAFETY: `GED_SLEEP_CTL` is the identity-mapped ACPI GED sleep-control
+    // MMIO register.
     unsafe {
         GED_SLEEP_CTL.write_volatile(SLEEP_CTL_VALUE);
     }
@@ -74,6 +76,7 @@ pub fn halt() -> ! {
 
 /// Full memory fence with compiler barrier semantics.
 pub fn fence() {
+    // SAFETY: `dbar 0` orders memory accesses and has no register operands.
     unsafe {
         core::arch::asm!("dbar 0", options(nostack));
     }

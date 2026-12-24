@@ -17,20 +17,18 @@ const PF_W: u32 = 2;
 const PF_R: u32 = 4;
 
 fn read_u16(data: &[u8], off: usize) -> Option<u16> {
-    let bytes = data.get(off..off.checked_add(2)?)?;
-    Some(u16::from_le_bytes([bytes[0], bytes[1]]))
+    let bytes: [u8; 2] = data.get(off..off.checked_add(2)?)?.try_into().ok()?;
+    Some(u16::from_le_bytes(bytes))
 }
 
 fn read_u32(data: &[u8], off: usize) -> Option<u32> {
-    let bytes = data.get(off..off.checked_add(4)?)?;
-    Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    let bytes: [u8; 4] = data.get(off..off.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
 }
 
 fn read_u64(data: &[u8], off: usize) -> Option<u64> {
-    let bytes = data.get(off..off.checked_add(8)?)?;
-    Some(u64::from_le_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ]))
+    let bytes: [u8; 8] = data.get(off..off.checked_add(8)?)?.try_into().ok()?;
+    Some(u64::from_le_bytes(bytes))
 }
 
 fn align_up(value: usize) -> Option<usize> {
@@ -107,36 +105,31 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
         }
         brk_start = core::cmp::max(brk_start, UserAddr::from_usize(page_end));
         let perm = user_perm(flags);
-        let mut page = page_start;
-        while page < page_end {
+        for page in (page_start..page_end).step_by(PAGE_SIZE) {
             if !space.map_user_page(UserAddr::from_usize(page), perm | USER_PERM_WRITE) {
                 return None;
             }
-            page += PAGE_SIZE;
         }
         if !space.write_user(UserAddr::from_usize(vaddr), &elf[offset..file_end]) {
             return None;
         }
-        page = page_start;
-        while page < page_end {
+        for page in (page_start..page_end).step_by(PAGE_SIZE) {
             if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
                 return None;
             }
-            page += PAGE_SIZE;
         }
     }
 
-    let stack_start = UserAddr::from_usize(
-        USER_STACK_TOP
-            .as_usize()
-            .checked_sub(USER_STACK_PAGES * PAGE_SIZE)?,
-    );
-    let mut page = stack_start;
-    while page < USER_STACK_TOP {
-        if !space.map_user_page(page, USER_PERM_READ | USER_PERM_WRITE) {
+    let stack_start = USER_STACK_TOP
+        .as_usize()
+        .checked_sub(USER_STACK_PAGES * PAGE_SIZE)?;
+    for page in (stack_start..USER_STACK_TOP.as_usize()).step_by(PAGE_SIZE) {
+        if !space.map_user_page(
+            UserAddr::from_usize(page),
+            USER_PERM_READ | USER_PERM_WRITE,
+        ) {
             return None;
         }
-        page += PAGE_SIZE;
     }
 
     Some(LoadedElf {

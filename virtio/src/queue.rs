@@ -118,14 +118,14 @@ impl Queue {
 
     /// Waits for the single in-flight request to complete and validates its id.
     pub(crate) fn wait_used(&mut self) -> Result<(), BlockError> {
-        let mut done = false;
-        for _ in 0..(1u32 << 24) {
+        let done = (0..(1u32 << 24)).any(|_| {
             if self.buf.read_u16(USED_OFFSET + USED_IDX_OFFSET) != self.last_used_idx {
-                done = true;
-                break;
+                true
+            } else {
+                core::hint::spin_loop();
+                false
             }
-            core::hint::spin_loop();
-        }
+        });
         if !done {
             self.state = finish(self.state, Outcome::Timeout);
             return Err(BlockError::Timeout);

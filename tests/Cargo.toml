@@ -7,8 +7,15 @@ edition.workspace = true
 test = false
 bench = false
 
+[[bin]]
+name = "sparkle-test-kernel"
+path = "src/main.rs"
+test = false
+bench = false
+
 [dependencies]
 ext4-view = { version = "=1.0.0", default-features = false }
 ostd = { path = "../ostd" }
+sparkle-kernel = { path = "../kernel" }
 virtio = { path = "../virtio" }
 sparkle-console = { path = "../console" }

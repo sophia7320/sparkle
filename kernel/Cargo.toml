@@ -3,22 +3,22 @@ name = "sparkle-kernel"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+name = "sparkle_kernel"
+path = "src/lib.rs"
+test = false
+bench = false
+
 [[bin]]
 name = "sparkle-kernel"
 path = "src/main.rs"
 test = false
 bench = false
 
-[features]
-selftest = ["dep:sparkle-tests"]
-block-correctness = ["selftest"]
-user-smoke = ["selftest"]
-
 [dependencies]
 ext4-view = { version = "=1.0.0", default-features = false }
 ostd = { path = "../ostd" }
 sparkle-syscall-macros = { path = "../syscall-macros" }
-sparkle-tests = { path = "../tests", optional = true }
 virtio = { path = "../virtio" }
 sparkle-console = { path = "../console" }
 log = { version = "=0.4.32", default-features = false }

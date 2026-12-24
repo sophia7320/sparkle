@@ -65,8 +65,9 @@ pub fn console_write(s: &str) {
 }
 
 pub fn console_write_bytes(bytes: &[u8]) {
-    for &byte in bytes {
-        unsafe {
+    // SAFETY: `UART0` is the identity-mapped UART MMIO register base.
+    unsafe {
+        for &byte in bytes {
             while (UART0.add(5).read_volatile() & 0x20) == 0 {}
             UART0.write_volatile(byte);
         }
@@ -74,8 +75,9 @@ pub fn console_write_bytes(bytes: &[u8]) {
 }
 
 /// Power off the machine through the SBI SRST extension (OpenSBI).
-pub fn exit(code: i32) -> ! {
-    let _ = code;
+pub fn exit(_code: i32) -> ! {
+    // SAFETY: `ecall` issues the SBI SRST shutdown request with the documented
+    // register ABI, and the return registers are captured as outputs.
     unsafe {
         core::arch::asm!(
             "ecall",
@@ -94,6 +96,7 @@ const BOOT_TIME_OFFSET_US: u64 = 1_000_000;
 
 fn read_time() -> u64 {
     let ticks: u64;
+    // SAFETY: `rdtime` reads the time CSR into `ticks` without touching memory.
     unsafe {
         core::arch::asm!("rdtime {ticks}", ticks = out(reg) ticks, options(nomem, nostack));
     }
@@ -121,6 +124,7 @@ pub fn busy_wait_ms(ms: u64) {
 
 /// Flushes non-global TLB entries for the local hart.
 pub fn flush_tlb() {
+    // SAFETY: `sfence.vma` is valid in supervisor mode and has no memory operands.
     unsafe {
         core::arch::asm!("sfence.vma", options(nostack));
     }
@@ -128,6 +132,7 @@ pub fn flush_tlb() {
 
 pub fn halt() -> ! {
     loop {
+        // SAFETY: `wfi` waits for an interrupt and has no memory or stack effects.
         unsafe {
             core::arch::asm!("wfi", options(nomem, nostack));
         }
@@ -136,6 +141,7 @@ pub fn halt() -> ! {
 
 /// Full memory fence with compiler barrier semantics.
 pub fn fence() {
+    // SAFETY: `fence` orders memory accesses and has no register operands.
     unsafe {
         core::arch::asm!("fence", options(nostack));
     }

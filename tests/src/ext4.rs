@@ -6,11 +6,17 @@ const EXT4_SUPERBLOCK_MAGIC: u16 = 0xEF53;
 const EXT4_MAGIC_OFFSET: usize = 0x438;
 
 pub fn run_ext4_smoke(mount: fn(VirtioBlk) -> Result<Ext4, Ext4Error>) {
-    let Some(mut blk) = probe_block() else {
+    let Some(blk) = probe_block() else {
         println!("virtio-blk: not found");
         return;
     };
+    run_ext4_smoke_with(blk, mount);
+}
 
+pub(crate) fn run_ext4_smoke_with(
+    mut blk: VirtioBlk,
+    mount: fn(VirtioBlk) -> Result<Ext4, Ext4Error>,
+) {
     let capacity = blk.capacity_sectors();
     println!("virtio-blk: capacity {} sectors", capacity);
 

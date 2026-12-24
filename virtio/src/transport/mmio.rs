@@ -20,7 +20,7 @@ impl MmioTransport {
                 continue;
             }
             let version = region.read32(0x004);
-            if version != 1 && version != 2 {
+            if !matches!(version, 1 | 2) {
                 continue;
             }
             if region.read32(0x008) != DEVICE_ID_BLOCK {
@@ -78,12 +78,7 @@ impl Transport for MmioTransport {
 
     fn queue_max_size(&mut self, queue: u16) -> u16 {
         self.region.write32(0x030, queue as u32);
-        let max = self.region.read32(0x034);
-        if max > u16::MAX as u32 {
-            u16::MAX
-        } else {
-            max as u16
-        }
+        self.region.read32(0x034).min(u16::MAX as u32) as u16
     }
 
     fn setup_queue(

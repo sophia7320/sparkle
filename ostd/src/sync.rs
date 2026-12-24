@@ -18,7 +18,7 @@ pub struct RwLock<T: ?Sized> {
     data: UnsafeCell<T>,
 }
 
-// Safety: `UnsafeCell` is only exposed through guards that enforce the
+// SAFETY: `UnsafeCell` is only exposed through guards that enforce the
 // reader/writer protocol above.
 unsafe impl<T: ?Sized + Send> Send for RwLock<T> {}
 unsafe impl<T: ?Sized + Send + Sync> Sync for RwLock<T> {}
@@ -41,8 +41,9 @@ impl<T: ?Sized> RwLock<T> {
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
         loop {
             let state = self.state.load(Ordering::Acquire);
-            if state & WRITER == 0 && state & READER_MASK != READER_MASK {
-                if self
+            if state & WRITER == 0
+                && state & READER_MASK != READER_MASK
+                && self
                     .state
                     .compare_exchange_weak(
                         state,
@@ -51,12 +52,11 @@ impl<T: ?Sized> RwLock<T> {
                         Ordering::Relaxed,
                     )
                     .is_ok()
-                {
-                    return RwLockReadGuard {
-                        lock: self,
-                        _marker: PhantomData,
-                    };
-                }
+            {
+                return RwLockReadGuard {
+                    lock: self,
+                    _marker: PhantomData,
+                };
             }
             core::hint::spin_loop();
         }
@@ -111,7 +111,7 @@ pub struct Mutex<T: ?Sized> {
     data: UnsafeCell<T>,
 }
 
-// Safety: access to `data` is serialized by the boolean lock state.
+// SAFETY: access to `data` is serialized by the boolean lock state.
 unsafe impl<T: ?Sized + Send> Send for Mutex<T> {}
 unsafe impl<T: ?Sized + Send> Sync for Mutex<T> {}
 
@@ -159,12 +159,14 @@ impl<T: ?Sized> Deref for MutexGuard<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &T {
+        // SAFETY: the guard holds the mutex exclusively.
         unsafe { &*self.lock.data.get() }
     }
 }
 
 impl<T: ?Sized> DerefMut for MutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the guard holds the mutex exclusively.
         unsafe { &mut *self.lock.data.get() }
     }
 }
@@ -185,6 +187,7 @@ impl<T: ?Sized> Deref for RwLockReadGuard<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &T {
+        // SAFETY: the guard holds a shared read lock, excluding writers.
         unsafe { &*self.lock.data.get() }
     }
 }
@@ -204,12 +207,14 @@ impl<T: ?Sized> Deref for RwLockWriteGuard<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &T {
+        // SAFETY: the guard holds the exclusive write lock.
         unsafe { &*self.lock.data.get() }
     }
 }
 
 impl<T: ?Sized> DerefMut for RwLockWriteGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the guard holds the exclusive write lock.
         unsafe { &mut *self.lock.data.get() }
     }
 }

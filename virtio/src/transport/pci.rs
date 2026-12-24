@@ -20,21 +20,17 @@ pub(crate) struct PciTransport {
 
 impl PciTransport {
     fn find_device(ecam: &MmioRegion) -> Option<usize> {
-        for dev in 0..32usize {
-            for func in 0..8usize {
-                let offset = (dev << 15) | (func << 12);
+        (0..32usize)
+            .flat_map(|dev| (0..8usize).map(move |func| (dev << 15) | (func << 12)))
+            .find(|&offset| {
                 let id = ecam.read32(offset);
                 if id == 0xffff_ffff {
-                    continue;
+                    return false;
                 }
                 let vendor = (id & 0xffff) as u16;
                 let device = (id >> 16) as u16;
-                if vendor == 0x1af4 && (device == 0x1001 || device == 0x1042) {
-                    return Some(offset);
-                }
-            }
-        }
-        None
+                vendor == 0x1af4 && matches!(device, 0x1001 | 0x1042)
+            })
     }
 
     pub(crate) fn probe() -> Option<Self> {
@@ -63,13 +59,12 @@ impl PciTransport {
             return None;
         }
         let size = size_u64 as usize;
-        let base = win_base;
-        if base.checked_add(size)? > win_base.checked_add(win_size)? {
+        if win_base.checked_add(size)? > win_base.checked_add(win_size)? {
             return None;
         }
 
-        ecam.write32(dev_off + 0x20, base.as_usize() as u32);
-        ecam.write32(dev_off + 0x24, (base.as_usize() as u64 >> 32) as u32);
+        ecam.write32(dev_off + 0x20, win_base.as_usize() as u32);
+        ecam.write32(dev_off + 0x24, (win_base.as_usize() as u64 >> 32) as u32);
         ecam.write16(dev_off + 0x04, cmd | 0x6);
 
         // Parse capabilities.
@@ -79,9 +74,10 @@ impl PciTransport {
         let mut notify_multiplier: u32 = 0;
 
         let mut ptr = ecam.read8(dev_off + 0x34) as usize;
-        let mut iterations = 0;
-        while ptr != 0 && iterations < 48 {
-            iterations += 1;
+        for _ in 0..48 {
+            if ptr == 0 {
+                break;
+            }
             let hdr = ecam.read32(dev_off + ptr);
             let cap_id = (hdr & 0xff) as u8;
             let next = ((hdr >> 8) & 0xff) as usize;
@@ -93,14 +89,14 @@ impl PciTransport {
                 if bar == 4 {
                     match cfg_type {
                         COMMON_CFG => {
-                            common = Some(MmioRegion::new(base.add(offset), length))
+                            common = Some(MmioRegion::new(win_base.add(offset), length))
                         }
                         NOTIFY_CFG => {
                             notify_multiplier = ecam.read32(dev_off + ptr + 16);
-                            notify = Some(MmioRegion::new(base.add(offset), length));
+                            notify = Some(MmioRegion::new(win_base.add(offset), length));
                         }
                         DEVICE_CFG => {
-                            device = Some(MmioRegion::new(base.add(offset), length))
+                            device = Some(MmioRegion::new(win_base.add(offset), length))
                         }
                         _ => {}
                     }

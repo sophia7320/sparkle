@@ -46,23 +46,13 @@ pub struct PageTable {
 }
 
 /// Per-PTE metadata owned by a page-table page descriptor.
+#[derive(Default)]
 #[allow(dead_code)]
 struct PteMeta {
     frame: Option<FrameTracker>,
     writable: bool,
     cow: bool,
     dirty: bool,
-}
-
-impl PteMeta {
-    fn empty() -> Self {
-        Self {
-            frame: None,
-            writable: false,
-            cow: false,
-            dirty: false,
-        }
-    }
 }
 
 /// Descriptor for one page-table page: its frame, per-PTE metadata, and lock.
@@ -77,9 +67,7 @@ impl TablePage {
         let frame = FrameTracker::alloc_zeroed(1)?;
         let mut meta = Vec::new();
         meta.try_reserve(512).ok()?;
-        for _ in 0..512 {
-            meta.push(PteMeta::empty());
-        }
+        meta.resize_with(512, PteMeta::default);
         Some(Self {
             frame,
             meta,
@@ -349,7 +337,7 @@ impl PageTable {
         if pte & PTE_U == 0 {
             return false;
         }
-        self.write_entry_meta(table, entry, 0, PteMeta::empty());
+        self.write_entry_meta(table, entry, 0, PteMeta::default());
         flush_tlb();
         true
     }
@@ -387,7 +375,7 @@ impl PageTable {
                     }
                     let src = pte_phys(pte0)?;
                     let mut page = [0u8; PAGE_SIZE];
-                    let _guard = lock_page_read(src.align_down_4k());
+                    let guard = lock_page_read(src.align_down_4k());
                     // SAFETY: source page is mapped and protected by the page lock.
                     unsafe {
                         core::ptr::copy_nonoverlapping(
@@ -396,7 +384,7 @@ impl PageTable {
                             PAGE_SIZE,
                         );
                     }
-                    drop(_guard);
+                    drop(guard);
                     if !child.write_user(va, &page) {
                         return None;
                     }
@@ -447,7 +435,7 @@ impl PageTable {
                 return false;
             };
             let page_off = va & (PAGE_SIZE - 1);
-            let chunk = core::cmp::min(data.len() - done, PAGE_SIZE - page_off);
+            let chunk = (data.len() - done).min(PAGE_SIZE - page_off);
             let _guard = lock_page_read(pa.align_down_4k());
             // SAFETY: destination is valid and source page is locked and mapped.
             unsafe {
@@ -473,7 +461,7 @@ impl PageTable {
                 return false;
             };
             let page_off = va & (PAGE_SIZE - 1);
-            let chunk = core::cmp::min(data.len() - done, PAGE_SIZE - page_off);
+            let chunk = (data.len() - done).min(PAGE_SIZE - page_off);
             let _guard = lock_page_write(pa.align_down_4k());
             // SAFETY: source is valid and destination page is locked and mapped.
             unsafe {
@@ -540,16 +528,13 @@ unsafe fn translate_byte_buffer_mut<'a>(
         return None;
     }
     let first_page = addr & !(PAGE_SIZE - 1);
-    let last_page = (end - 1) & !(PAGE_SIZE - 1);
-    let pages = ((last_page - first_page) >> 12) + 1;
+    let pages = (end - first_page).div_ceil(PAGE_SIZE);
     let mut buffers = Vec::new();
-    if buffers.try_reserve(pages).is_err() {
-        return None;
-    }
+    buffers.try_reserve(pages).ok()?;
     let mut start = addr;
     while start < end {
         let page_off = start & (PAGE_SIZE - 1);
-        let chunk = core::cmp::min(end - start, PAGE_SIZE - page_off);
+        let chunk = (end - start).min(PAGE_SIZE - page_off);
         let pa = space.translate(VirtAddr::from_usize(start), true)?;
         // SAFETY: caller guarantees exclusive access for this user range.
         let slice =
@@ -574,16 +559,13 @@ unsafe fn translate_byte_buffer_ro<'a>(
         return None;
     }
     let first_page = addr & !(PAGE_SIZE - 1);
-    let last_page = (end - 1) & !(PAGE_SIZE - 1);
-    let pages = ((last_page - first_page) >> 12) + 1;
+    let pages = (end - first_page).div_ceil(PAGE_SIZE);
     let mut buffers = Vec::new();
-    if buffers.try_reserve(pages).is_err() {
-        return None;
-    }
+    buffers.try_reserve(pages).ok()?;
     let mut start = addr;
     while start < end {
         let page_off = start & (PAGE_SIZE - 1);
-        let chunk = core::cmp::min(end - start, PAGE_SIZE - page_off);
+        let chunk = (end - start).min(PAGE_SIZE - page_off);
         let pa = space.translate(VirtAddr::from_usize(start), false)?;
         // SAFETY: caller guarantees the range stays mapped and unchanged.
         let slice = unsafe { core::slice::from_raw_parts(pa.as_usize() as *const u8, chunk) };
