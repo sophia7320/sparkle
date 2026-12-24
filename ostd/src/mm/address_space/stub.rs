@@ -1,7 +1,5 @@
 //! Address-space support for loongarch64 (not implemented yet).
 
-use alloc_crate::vec::Vec;
-
 use crate::mm::UserAddr;
 
 pub struct AddressSpace;
@@ -19,19 +17,13 @@ impl AddressSpace {
         false
     }
 
-    pub unsafe fn translated_byte_buffer<'a>(
-        &'a self,
+    /// Runs `f` with page-wise mutable user buffers for `[addr, addr + len)`.
+    pub fn with_user_write<R>(
+        &mut self,
         _addr: UserAddr,
         _len: usize,
-    ) -> Option<Vec<&'a mut [u8]>> {
-        None
-    }
-
-    pub unsafe fn translated_byte_buffer_ro<'a>(
-        &'a self,
-        _addr: UserAddr,
-        _len: usize,
-    ) -> Option<Vec<&'a [u8]>> {
+        _f: impl FnOnce(&mut [&mut [u8]]) -> R,
+    ) -> Option<R> {
         None
     }
 

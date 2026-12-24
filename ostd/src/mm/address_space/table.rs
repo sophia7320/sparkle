@@ -1,7 +1,5 @@
 //! Architecture-neutral user address-space wrapper.
 
-use alloc_crate::vec::Vec;
-
 use crate::hal::enter_user_root;
 use crate::hal::switch_root;
 use crate::mm::{PhysAddr, UserAddr};
@@ -33,22 +31,17 @@ impl AddressSpace {
         self.page_table.set_user_page_perm(va, perm)
     }
 
-    pub unsafe fn translated_byte_buffer<'a>(
-        &'a self,
+    /// Runs `f` with page-wise mutable user buffers for `[addr, addr + len)`.
+    pub fn with_user_write<R>(
+        &mut self,
         addr: UserAddr,
         len: usize,
-    ) -> Option<Vec<&'a mut [u8]>> {
-        // SAFETY: caller upholds the page-table translated-buffer contract.
-        unsafe { self.page_table.translated_byte_buffer(addr, len) }
-    }
-
-    pub unsafe fn translated_byte_buffer_ro<'a>(
-        &'a self,
-        addr: UserAddr,
-        len: usize,
-    ) -> Option<Vec<&'a [u8]>> {
-        // SAFETY: caller upholds the page-table translated-buffer contract.
-        unsafe { self.page_table.translated_byte_buffer_ro(addr, len) }
+        f: impl FnOnce(&mut [&mut [u8]]) -> R,
+    ) -> Option<R> {
+        // SAFETY: `&mut self` prevents concurrent mutation of this address
+        // space or overlapping user-buffer access during the closure.
+        let mut buffers = unsafe { self.page_table.translated_byte_buffer(addr, len) }?;
+        Some(f(&mut buffers))
     }
 
     pub fn read_user(&self, addr: UserAddr, data: &mut [u8]) -> bool {

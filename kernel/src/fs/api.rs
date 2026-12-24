@@ -669,20 +669,22 @@ mod sys_impl {
         }
         with_current_process(|proc| -> Result<isize, Errno> {
             let used = {
-                let space = proc.space.as_ref().ok_or(Errno::EFAULT)?;
-                // SAFETY: the current process solely owns this address space and
-                // the syscall path does not concurrently mutate user mappings.
-                let mut buffers = unsafe { space.translated_byte_buffer(addr, write_len) }
-                    .ok_or(Errno::EFAULT)?;
-                let mut used = 0usize;
-                for (index, (name, is_dir)) in all.iter().enumerate().skip(offset).take(consumed) {
-                    let record_len = dirent_record_len(name);
-                    if !write_dirent(&mut buffers, used, index, name, *is_dir) {
-                        return Err(Errno::EFAULT);
-                    }
-                    used += record_len;
-                }
-                used
+                let space = proc.space.as_mut().ok_or(Errno::EFAULT)?;
+                space
+                    .with_user_write(addr, write_len, |buffers| -> Result<usize, Errno> {
+                        let mut used = 0usize;
+                        for (index, (name, is_dir)) in
+                            all.iter().enumerate().skip(offset).take(consumed)
+                        {
+                            let record_len = dirent_record_len(name);
+                            if !write_dirent(buffers, used, index, name, *is_dir) {
+                                return Err(Errno::EFAULT);
+                            }
+                            used += record_len;
+                        }
+                        Ok(used)
+                    })
+                    .ok_or(Errno::EFAULT)??
             };
             if let Some(FdKind::Dir { offset, .. }) = proc.get_fd_mut(fd) {
                 *offset += consumed;

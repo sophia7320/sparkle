@@ -82,8 +82,8 @@
 
 ## 内存与地址空间
 
-- 地址空间策略统一位于 `ostd::mm::address_space`：`AddressSpace` 持有 `PageTable` 并提供用户页权限、`translated_byte_buffer`、`enter_user` 与 `activate`；riscv64 的 Sv39 PTE 编码、页表遍历/映射/翻译与 `RootPageNumber`/`PageTable` 描述符位于 `ostd::hal::riscv64::paging`，`TrapFrame` 布局和 U-mode/trap 汇编原语由 `ostd::hal` 提供。loongarch64 仍为返回失败的桩实现。
-- 用户内存由 `AddressSpace` 翻译为按页拆分的字节切片：`translated_byte_buffer` 用于可写范围，`translated_byte_buffer_ro` 用于只读范围；校验用户位、读写权限、范围溢出与页边界，使用可失败分配，不向调用者暴露物理地址。切片跨页不保证物理连续，具体类型转换在 `ostd` 之外按切片分别处理，不能跨切片直接 cast。内核通过当前进程的 `AddressSpace::read_user`/`write_user` 访问用户内存，不保存全局地址空间裸指针。
+- 地址空间策略统一位于 `ostd::mm::address_space`：`AddressSpace` 持有 `PageTable` 并提供用户页权限、`with_user_write`、`enter_user` 与 `activate`；riscv64 的 Sv39 PTE 编码、页表遍历/映射/翻译与 `RootPageNumber`/`PageTable` 描述符位于 `ostd::hal::riscv64::paging`，`TrapFrame` 布局和 U-mode/trap 汇编原语由 `ostd::hal` 提供。loongarch64 仍为返回失败的桩实现。
+- 用户内存由 `AddressSpace` 翻译为按页拆分的字节切片：可写范围通过安全的 `with_user_write(addr, len, |&mut [&mut [u8]]| ...)` 翻译后运行闭包；校验用户位、读写权限、范围溢出与页边界，使用可失败分配，不向调用者暴露物理地址。切片跨页不保证物理连续，具体类型转换在 `ostd` 之外按切片分别处理，不能跨切片直接 cast。内核 `getdents` 使用 `with_user_write` 写入用户缓冲区，其余用户内存访问通过当前进程的 `AddressSpace::read_user`/`write_user` 完成，不保存全局地址空间裸指针。
 - `ostd::sync::RwLock` 提供自旋读写锁，用于物理页与页表并发访问保护。
 - 内核镜像布局由 `ostd/src/hal/linker/<arch>.ld` 定义：`.text`（入口段保留）、`.rodata`、`.data`、`.bss`、`.stack`（64 KiB）。
 - 堆分配器：`ostd::alloc` 封装 `buddy_system_allocator` 的 `LockedHeap<32>`，静态 2 MiB 堆位于 `.bss`，通过 `KernelAllocator` 实现 `GlobalAlloc`；内核 `mm` 注册并初始化该分配器。
@@ -98,7 +98,7 @@
 - 锁协议：遍历页表时对路径上的页表页持读锁；修改目标 PTE 时在目标页表页写锁下完成。锁按页表层级顺序获取，持锁期间禁止分配内存、阻塞或进入用户态拷贝。
 - `FrameTracker`：物理页 RAII 所有权句柄，非 `Copy`/`Clone`，记录向 buddy 向上取整后的页数，`Drop` 时精确归还；所有权转移使用 `leak`/`into_raw`。用户页的生命周期由对应 PTE metadata 持有。
 - 用户内存访问：不向调用者暴露物理地址；翻译结果必须是带页锁的 guard，或在 guard 内完成拷贝。类型转换属于 `ostd` 之外。返回多个切片时按页分段，不允许跨切片直接 cast。
-- 当前实现已具备 `FrameTracker` 与页锁基础；`AddressSpace` 迁移到页表页描述符、per-PTE metadata 以及移除临时映射记录仍待完成，`translated_byte_buffer` 的裸切片接口仅作为 `unsafe` 低层接口保留。
+- 当前实现已具备 `FrameTracker` 与页锁基础；`AddressSpace` 迁移到页表页描述符、per-PTE metadata 以及移除临时映射记录仍待完成，`PageTable::translated_byte_buffer*` 的裸切片接口仅作为 HAL 内部的 `unsafe` 低层接口保留。
 
 ## 当前状态
 
