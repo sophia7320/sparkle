@@ -71,6 +71,7 @@ sparkle/
 │       │   ├── host/       # 主机回退
 │       │   └── linker/     # 各架构链接脚本
 │       ├── dma.rs          # 静态 DMA 池与 volatile 访问
+│       ├── driver/         # 硬件驱动实现（virtio 传输驱动实现 virtio::Transport）
 │       ├── alloc.rs        # buddy_system_allocator 堆封装与全局分配器 facade
 │       ├── mm/             # 物理页分配、FrameTracker 与地址空间
 │       │   ├── mod.rs      # buddy_system_allocator FrameAllocator、每物理页 RwLock 表与 mm 导出
@@ -79,7 +80,7 @@ sparkle/
 │       ├── sync.rs         # 自旋 RwLock 与读写 guard
 │       └── mmio.rs         # volatile MMIO 访问
 ├── console/                # 共享控制台格式化 crate（sparkle-console，print!/println!）
-├── virtio/                 # 安全 Rust 的 virtio-blk 驱动
+├── virtio/                 # 独立 virtio 协议/队列/块设备库，定义 DmaBuffer、Transport trait，不依赖 ostd
 ├── tests/                  # 独立自测 crate（sparkle-tests，提供测试库与 sparkle-test-kernel 测试内核）
 │   ├── src/                # 页分配器、block 正确性与 ext4 冒烟测试；main.rs 为测试内核入口
 │   └── user/               # 用户态冒烟程序（riscv64 freestanding ELF）

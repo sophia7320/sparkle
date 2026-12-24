@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
 use ext4_view::{Ext4, Ext4Error, Ext4Read};
-use virtio::VirtioBlk;
+use ostd::driver::VirtioBlk;
 
 #[derive(Debug)]
 struct BlockIoError;

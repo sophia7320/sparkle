@@ -7,8 +7,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use ostd::mm::{
-    AddressSpace, MemoryAddr, PAGE_SIZE, TrapFrame, USER_PERM_EXEC, USER_PERM_READ,
-    USER_PERM_WRITE, UserAddr, enter_user_root_phys,
+    AddressSpace, MemoryAddr, PAGE_SIZE, TrapFrame, UserAddr, UserPerm, enter_user_root_phys,
 };
 use ostd::sync::Mutex;
 
@@ -185,7 +184,8 @@ pub struct TaskManager {
     pub next_seq: u64,
 }
 
-static TASK_MANAGER: Mutex<Option<TaskManager>> = Mutex::new(None);
+static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>> =
+    spin::Lazy::new(|| Mutex::new(None));
 
 fn load_init() -> Option<(LoadedElf, UserAddr)> {
     let bytes = with_vfs(|vfs| vfs.read_file("/init"))??;
@@ -555,7 +555,7 @@ pub fn brk_current(addr: UserAddr) -> SyscallResult {
             for page in (page.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
                 if !space.map_user_page(
                     UserAddr::from_usize(page),
-                    USER_PERM_READ | USER_PERM_WRITE,
+                    UserPerm::READ | UserPerm::WRITE,
                 ) {
                     return Ok(proc.brk.as_usize() as isize);
                 }
@@ -582,16 +582,7 @@ pub fn mmap_current(
     let total = page_count
         .checked_mul(PAGE_SIZE)
         .ok_or(Errno::ENOMEM)?;
-    let mut perm = 0u8;
-    if prot & 1 != 0 {
-        perm |= USER_PERM_READ;
-    }
-    if prot & 2 != 0 {
-        perm |= USER_PERM_WRITE;
-    }
-    if prot & 4 != 0 {
-        perm |= USER_PERM_EXEC;
-    }
+    let perm = UserPerm::from_bits_truncate(prot as u8);
 
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
@@ -621,7 +612,7 @@ pub fn mmap_current(
     let space = proc.space.as_mut().ok_or(Errno::EFAULT)?;
     let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
     for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
-        if !space.map_user_page(UserAddr::from_usize(page), perm | USER_PERM_WRITE) {
+        if !space.map_user_page(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
             return Err(Errno::ENOMEM);
         }
     }

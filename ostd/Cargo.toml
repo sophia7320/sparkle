@@ -9,4 +9,7 @@ bench = false
 
 [dependencies]
 ax-memory-addr = { version = "=0.7.1", default-features = false }
+bitflags = { version = "=2.13.2", default-features = false }
 buddy_system_allocator = { version = "=0.13.0", default-features = false, features = ["use_spin", "alloc"] }
+spin = { version = "=0.10.1", default-features = false, features = ["lazy", "once"] }
+virtio = { path = "../virtio" }

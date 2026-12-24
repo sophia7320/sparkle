@@ -1,5 +1,5 @@
+use ostd::driver::{BlockError, SECTOR_SIZE, VirtioBlk, probe_block};
 use sparkle_console::println;
-use virtio::{BlockError, SECTOR_SIZE, VirtioBlk, probe_block};
 
 pub fn run_block_correctness() {
     let Some(blk) = probe_block() else {

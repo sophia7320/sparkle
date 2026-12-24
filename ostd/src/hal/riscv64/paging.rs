@@ -3,8 +3,8 @@
 use alloc_crate::vec::Vec;
 
 use crate::mm::{
-    FrameTracker, MemoryAddr, PAGE_SIZE, PhysAddr, UserAddr, VirtAddr, USER_PERM_EXEC,
-    USER_PERM_READ, USER_PERM_WRITE, lock_page_read, lock_page_write,
+    FrameTracker, MemoryAddr, PAGE_SIZE, PhysAddr, UserAddr, UserPerm, VirtAddr, lock_page_read,
+    lock_page_write,
 };
 use crate::sync::RwLock;
 
@@ -273,7 +273,7 @@ impl PageTable {
 
     /// Maps a zeroed user page at `va`. If a user page already exists at
     /// `va`, its permissions are extended. Returns false on conflict or OOM.
-    pub fn map_user_page(&mut self, va: UserAddr, perm: u8) -> bool {
+    pub fn map_user_page(&mut self, va: UserAddr, perm: UserPerm) -> bool {
         let va = va.align_down_4k();
         let raw = va.as_usize();
         if raw >= USER_VA_LIMIT {
@@ -285,7 +285,7 @@ impl PageTable {
                 return false;
             }
             let updated = (pte & !(PTE_R | PTE_W | PTE_X)) | flags;
-            self.update_entry_perm(table, entry, updated, perm & USER_PERM_WRITE != 0);
+            self.update_entry_perm(table, entry, updated, perm.contains(UserPerm::WRITE));
             return true;
         }
         let vpn2 = (raw >> 30) & 0x1ff;
@@ -303,7 +303,7 @@ impl PageTable {
         let phys = frame.phys_addr();
         let meta = PteMeta {
             frame: Some(frame),
-            writable: perm & USER_PERM_WRITE != 0,
+            writable: perm.contains(UserPerm::WRITE),
             cow: false,
             dirty: false,
         };
@@ -312,7 +312,7 @@ impl PageTable {
         true
     }
 
-    pub fn set_user_page_perm(&mut self, va: UserAddr, perm: u8) -> bool {
+    pub fn set_user_page_perm(&mut self, va: UserAddr, perm: UserPerm) -> bool {
         let va = va.align_down_4k();
         let Some((table, entry, pte)) = self.find_leaf(VirtAddr::from_usize(va.as_usize())) else {
             return false;
@@ -321,7 +321,7 @@ impl PageTable {
             return false;
         }
         let updated = (pte & !(PTE_R | PTE_W | PTE_X)) | user_flags(perm);
-        self.update_entry_perm(table, entry, updated, perm & USER_PERM_WRITE != 0);
+        self.update_entry_perm(table, entry, updated, perm.contains(UserPerm::WRITE));
         true
     }
 
@@ -370,7 +370,7 @@ impl PageTable {
                         (vpn2 << 30) | (vpn1 << 21) | (vpn0 << 12),
                     );
                     let perm = pte_to_perm(pte0);
-                    if !child.map_user_page(va, perm | USER_PERM_WRITE) {
+                    if !child.map_user_page(va, perm | UserPerm::WRITE) {
                         return None;
                     }
                     let src = pte_phys(pte0)?;
@@ -477,16 +477,16 @@ impl PageTable {
     }
 }
 
-fn pte_to_perm(pte: u64) -> u8 {
-    let mut perm = 0;
+fn pte_to_perm(pte: u64) -> UserPerm {
+    let mut perm = UserPerm::empty();
     if pte & PTE_R != 0 {
-        perm |= USER_PERM_READ;
+        perm |= UserPerm::READ;
     }
     if pte & PTE_W != 0 {
-        perm |= USER_PERM_WRITE;
+        perm |= UserPerm::WRITE;
     }
     if pte & PTE_X != 0 {
-        perm |= USER_PERM_EXEC;
+        perm |= UserPerm::EXEC;
     }
     perm
 }
@@ -500,15 +500,15 @@ fn pte_phys(pte: u64) -> Option<PhysAddr> {
     }
 }
 
-fn user_flags(perm: u8) -> u64 {
+fn user_flags(perm: UserPerm) -> u64 {
     let mut flags = PTE_V | PTE_U | PTE_A | PTE_D;
-    if perm & USER_PERM_READ != 0 {
+    if perm.contains(UserPerm::READ) {
         flags |= PTE_R;
     }
-    if perm & USER_PERM_WRITE != 0 {
+    if perm.contains(UserPerm::WRITE) {
         flags |= PTE_R | PTE_W;
     }
-    if perm & USER_PERM_EXEC != 0 {
+    if perm.contains(UserPerm::EXEC) {
         flags |= PTE_X;
     }
     flags

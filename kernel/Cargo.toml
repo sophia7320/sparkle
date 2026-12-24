@@ -16,9 +16,10 @@ test = false
 bench = false
 
 [dependencies]
+bitflags = { version = "=2.13.2", default-features = false }
 ext4-view = { version = "=1.0.0", default-features = false }
 ostd = { path = "../ostd" }
 sparkle-syscall-macros = { path = "../syscall-macros" }
-virtio = { path = "../virtio" }
 sparkle-console = { path = "../console" }
+spin = { version = "=0.10.1", default-features = false, features = ["lazy", "once"] }
 log = { version = "=0.4.32", default-features = false }

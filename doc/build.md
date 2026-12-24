@@ -29,8 +29,9 @@
 ## 构建流程
 
 - 根 workspace 成员：`ostd`、`kernel`、`virtio`、`tests`、`syscall-macros`。
-- `kernel` 是库 `sparkle_kernel` 与二进制 `sparkle-kernel` 的组合，依赖 `ext4-view` 1.0.0、`ostd`、`sparkle-syscall-macros`、`virtio`、`sparkle-console`，不依赖测试库；`kernel/src/fs/ext4.rs` 通过只读 `ext4-view` 访问文件系统。
-- `tests` 是库 `sparkle_tests` 与测试二进制 `sparkle-test-kernel` 的组合，依赖 `sparkle-kernel`、`ostd`、`virtio`、`sparkle-console`、`ext4-view`；测试二进制链接内核库与测试库，使用自定义 `kernel_main` 运行测试。
+- `kernel` 是库 `sparkle_kernel` 与二进制 `sparkle-kernel` 的组合，依赖 `ext4-view` 1.0.0、`ostd`、`sparkle-syscall-macros`、`sparkle-console`、`log`，不依赖测试库；`kernel/src/fs/ext4.rs` 通过只读 `ext4-view` 访问文件系统。
+- `tests` 是库 `sparkle_tests` 与测试二进制 `sparkle-test-kernel` 的组合，依赖 `sparkle-kernel`、`ostd`、`sparkle-console`、`ext4-view`；测试二进制链接内核库与测试库，使用自定义 `kernel_main` 运行测试。
+- `ostd` 依赖 `virtio`，在 `ostd/src/driver/virtio` 实现 `virtio::Transport`（MMIO 与 PCI 传输）与 `virtio::DmaBuffer`（适配 `ostd::dma::DmaBuffer`），并通过 `ostd::driver` 暴露 `VirtioBlk`、`probe_block`、`BlockError`、`SECTOR_SIZE`；`virtio` 不依赖 `ostd`。
 - `ostd` 的堆分配器使用 `buddy_system_allocator` 的 `LockedHeap<32>`；物理页分配器使用同一 crate 的 `LockedFrameAllocator<33>`，启用 `alloc` feature。
 - `syscall-macros` 是过程宏 crate（`sparkle-syscall-macros`），提供 `#[syscall_api]` 与 `#[syscall(Name, Num)]`，为各子系统 API 模块生成 syscall 枚举与基于 `match` 的 `dispatch`。
 - 第三方 crate（含 `ext4-view`、`buddy_system_allocator` 等）以源码形式位于 `vendor/`，离线构建；评测 clone 过滤隐藏文件，`vendor-restore` 从 `vendor-hidden.tar` 恢复 `vendor/` 的隐藏元数据。

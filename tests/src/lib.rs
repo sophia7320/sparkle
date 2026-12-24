@@ -3,7 +3,7 @@
 #![no_std]
 
 use ext4_view::{Ext4, Ext4Error};
-use virtio::{VirtioBlk, probe_block};
+use ostd::driver::{VirtioBlk, probe_block};
 
 mod block;
 mod ext4;

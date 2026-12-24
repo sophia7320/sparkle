@@ -1,7 +1,7 @@
-use ostd::mm::MemoryAddr;
-use ostd::mmio::MmioRegion;
-
-use super::Transport;
+use crate::hal::{pci_ecam, pci_mmio_window};
+use crate::mm::MemoryAddr;
+use crate::mmio::MmioRegion;
+use virtio::Transport;
 
 const COMMON_CFG: u8 = 1;
 const NOTIFY_CFG: u8 = 2;
@@ -10,6 +10,14 @@ const DEVICE_CFG: u8 = 4;
 const QUEUE_DESC: usize = 0x20;
 const QUEUE_DRIVER: usize = 0x28;
 const QUEUE_DEVICE: usize = 0x30;
+
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct PciCommand: u16 {
+        const MEMORY_SPACE = 0x2;
+        const BUS_MASTER = 0x4;
+    }
+}
 
 pub(crate) struct PciTransport {
     common: MmioRegion,
@@ -34,18 +42,19 @@ impl PciTransport {
     }
 
     pub(crate) fn probe() -> Option<Self> {
-        let (ecam_base, ecam_size) = ostd::hal::pci_ecam()?;
-        let (win_base, win_size) = ostd::hal::pci_mmio_window()?;
+        let (ecam_base, ecam_size) = pci_ecam()?;
+        let (win_base, win_size) = pci_mmio_window()?;
         let ecam = MmioRegion::new(ecam_base, ecam_size);
 
         let dev_off = Self::find_device(&ecam)?;
 
-        let cmd = ecam.read16(dev_off + 0x04);
+        let mut command = PciCommand::from_bits_retain(ecam.read16(dev_off + 0x04));
         let bar_lo = ecam.read32(dev_off + 0x20);
         let bar_hi = ecam.read32(dev_off + 0x24);
 
         // Size the 64-bit BAR4.
-        ecam.write16(dev_off + 0x04, cmd & !0x2);
+        command.remove(PciCommand::MEMORY_SPACE);
+        ecam.write16(dev_off + 0x04, command.bits());
         ecam.write32(dev_off + 0x20, 0xffff_ffff);
         ecam.write32(dev_off + 0x24, 0xffff_ffff);
         let mask_lo = ecam.read32(dev_off + 0x20);
@@ -65,7 +74,8 @@ impl PciTransport {
 
         ecam.write32(dev_off + 0x20, win_base.as_usize() as u32);
         ecam.write32(dev_off + 0x24, (win_base.as_usize() as u64 >> 32) as u32);
-        ecam.write16(dev_off + 0x04, cmd | 0x6);
+        command.insert(PciCommand::MEMORY_SPACE | PciCommand::BUS_MASTER);
+        ecam.write16(dev_off + 0x04, command.bits());
 
         // Parse capabilities.
         let mut common: Option<MmioRegion> = None;
@@ -115,6 +125,12 @@ impl PciTransport {
 }
 
 impl Transport for PciTransport {
+    type Buffer = crate::dma::DmaBuffer;
+
+    fn alloc_buffer(&self, size: usize, align: usize) -> Option<Self::Buffer> {
+        crate::dma::DmaBuffer::alloc(size, align)
+    }
+
     fn is_modern(&self) -> bool {
         true
     }
@@ -155,15 +171,15 @@ impl Transport for PciTransport {
         &mut self,
         queue: u16,
         size: u16,
-        desc_phys: ostd::mm::PhysAddr,
-        avail_phys: ostd::mm::PhysAddr,
-        used_phys: ostd::mm::PhysAddr,
+        desc_phys: u64,
+        avail_phys: u64,
+        used_phys: u64,
     ) {
         self.common.write16(0x16, queue);
         self.common.write16(0x18, size);
-        self.common.write64(QUEUE_DESC, desc_phys.as_usize() as u64);
-        self.common.write64(QUEUE_DRIVER, avail_phys.as_usize() as u64);
-        self.common.write64(QUEUE_DEVICE, used_phys.as_usize() as u64);
+        self.common.write64(QUEUE_DESC, desc_phys);
+        self.common.write64(QUEUE_DRIVER, avail_phys);
+        self.common.write64(QUEUE_DEVICE, used_phys);
         self.common.write16(0x1c, 1);
     }
 

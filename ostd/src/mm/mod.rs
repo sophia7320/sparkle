@@ -29,12 +29,15 @@ pub use frame::FrameTracker;
 
 pub use crate::hal::PAGE_SIZE;
 
-/// User page permission: readable.
-pub const USER_PERM_READ: u8 = 1;
-/// User page permission: writable.
-pub const USER_PERM_WRITE: u8 = 2;
-/// User page permission: executable.
-pub const USER_PERM_EXEC: u8 = 4;
+bitflags::bitflags! {
+    /// User page access permissions.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct UserPerm: u8 {
+        const READ = 1;
+        const WRITE = 2;
+        const EXEC = 4;
+    }
+}
 
 const FRAME_ORDER: usize = 33;
 

@@ -2,10 +2,7 @@ use alloc::vec::Vec;
 use ostd::hal::{
     ELF_MACHINE, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT,
 };
-use ostd::mm::{
-    AddressSpace, MemoryAddr, PAGE_SIZE, USER_PERM_EXEC, USER_PERM_READ, USER_PERM_WRITE,
-    UserAddr,
-};
+use ostd::mm::{AddressSpace, MemoryAddr, PAGE_SIZE, UserAddr, UserPerm};
 
 const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 const ELFCLASS64: u8 = 2;
@@ -35,16 +32,16 @@ fn align_up(value: usize) -> Option<usize> {
     value.checked_add(PAGE_SIZE - 1).map(|v| v & !(PAGE_SIZE - 1))
 }
 
-fn user_perm(flags: u32) -> u8 {
-    let mut perm = 0;
+fn user_perm(flags: u32) -> UserPerm {
+    let mut perm = UserPerm::empty();
     if flags & PF_R != 0 {
-        perm |= USER_PERM_READ;
+        perm |= UserPerm::READ;
     }
     if flags & PF_W != 0 {
-        perm |= USER_PERM_WRITE;
+        perm |= UserPerm::WRITE;
     }
     if flags & PF_X != 0 {
-        perm |= USER_PERM_EXEC;
+        perm |= UserPerm::EXEC;
     }
     perm
 }
@@ -106,7 +103,7 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
         brk_start = core::cmp::max(brk_start, UserAddr::from_usize(page_end));
         let perm = user_perm(flags);
         for page in (page_start..page_end).step_by(PAGE_SIZE) {
-            if !space.map_user_page(UserAddr::from_usize(page), perm | USER_PERM_WRITE) {
+            if !space.map_user_page(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
                 return None;
             }
         }
@@ -124,10 +121,7 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
         .as_usize()
         .checked_sub(USER_STACK_PAGES * PAGE_SIZE)?;
     for page in (stack_start..USER_STACK_TOP.as_usize()).step_by(PAGE_SIZE) {
-        if !space.map_user_page(
-            UserAddr::from_usize(page),
-            USER_PERM_READ | USER_PERM_WRITE,
-        ) {
+        if !space.map_user_page(UserAddr::from_usize(page), UserPerm::READ | UserPerm::WRITE) {
             return None;
         }
     }

@@ -1,9 +1,6 @@
-use ostd::dma::DmaBuffer;
-use ostd::hal::fence;
-use ostd::mm::PhysAddr;
-
 use crate::blk::BlockError;
 use crate::state::{begin, classify_used, finish, is_idle, BlkState, Outcome, UsedOutcome};
+use crate::transport::DmaBuffer;
 
 /// Fixed queue size used by the driver.
 pub(crate) const QUEUE_SIZE: usize = 16;
@@ -23,8 +20,13 @@ pub(crate) const USED_RING_OFFSET: usize = 4;
 pub(crate) const USED_IDX_OFFSET: usize = 2;
 pub(crate) const USED_FLAGS_OFFSET: usize = 0;
 
-pub(crate) const VRING_DESC_F_NEXT: u16 = 1;
-pub(crate) const VRING_DESC_F_WRITE: u16 = 2;
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct DescFlags: u16 {
+        const NEXT = 1;
+        const WRITE = 2;
+    }
+}
 
 pub(crate) const QUEUE_BUFFER_SIZE: usize = 8192;
 pub(crate) const QUEUE_ALIGN: usize = 4096;
@@ -50,16 +52,15 @@ pub(crate) fn used_entry_offset(slot: usize) -> usize {
 }
 
 /// Split virtqueue memory and its software bookkeeping indices.
-pub(crate) struct Queue {
-    buf: DmaBuffer,
+pub(crate) struct Queue<B: DmaBuffer> {
+    buf: B,
     avail_idx: u16,
     last_used_idx: u16,
     state: BlkState,
 }
 
-impl Queue {
-    pub(crate) fn new() -> Option<Self> {
-        let mut buf = DmaBuffer::alloc(QUEUE_BUFFER_SIZE, QUEUE_ALIGN)?;
+impl<B: DmaBuffer> Queue<B> {
+    pub(crate) fn new(mut buf: B) -> Option<Self> {
         buf.write_u16(AVAIL_OFFSET + AVAIL_FLAGS_OFFSET, 0);
         buf.write_u16(AVAIL_OFFSET + AVAIL_IDX_OFFSET, 0);
         buf.write_u16(USED_OFFSET + USED_FLAGS_OFFSET, 0);
@@ -80,22 +81,22 @@ impl Queue {
         }
     }
 
-    pub(crate) fn phys_addr(&self) -> PhysAddr {
+    pub(crate) fn phys_addr(&self) -> u64 {
         self.buf.phys_addr()
     }
 
     pub(crate) fn write_desc(
         &mut self,
         index: usize,
-        addr: PhysAddr,
+        addr: u64,
         len: u32,
-        flags: u16,
+        flags: DescFlags,
         next: u16,
     ) {
         let off = desc_offset(index);
-        self.buf.write_u64(off, addr.as_usize() as u64);
+        self.buf.write_u64(off, addr);
         self.buf.write_u32(off + 8, len);
-        self.buf.write_u16(off + 12, flags);
+        self.buf.write_u16(off + 12, flags.bits());
         self.buf.write_u16(off + 14, next);
     }
 
@@ -108,10 +109,10 @@ impl Queue {
         let slot = ring_slot(self.avail_idx);
         let off = avail_ring_offset(slot);
         self.buf.write_u16(off, head);
-        fence();
+        self.buf.fence();
         let next = self.avail_idx.wrapping_add(1);
         self.buf.write_u16(AVAIL_OFFSET + AVAIL_IDX_OFFSET, next);
-        fence();
+        self.buf.fence();
         self.avail_idx = next;
         Ok(())
     }
@@ -130,7 +131,7 @@ impl Queue {
             self.state = finish(self.state, Outcome::Timeout);
             return Err(BlockError::Timeout);
         }
-        fence();
+        self.buf.fence();
         let used_idx = self.buf.read_u16(USED_OFFSET + USED_IDX_OFFSET);
         let expected = self.last_used_idx.wrapping_add(1);
         let entry_id = if used_idx == expected {

@@ -2,7 +2,7 @@
 
 use crate::hal::enter_user_root;
 use crate::hal::switch_root;
-use crate::mm::{PhysAddr, UserAddr};
+use crate::mm::{PhysAddr, UserAddr, UserPerm};
 
 pub use crate::hal::paging::{PageTable, RootPageNumber};
 
@@ -23,11 +23,11 @@ impl AddressSpace {
         })
     }
 
-    pub fn map_user_page(&mut self, va: UserAddr, perm: u8) -> bool {
+    pub fn map_user_page(&mut self, va: UserAddr, perm: UserPerm) -> bool {
         self.page_table.map_user_page(va, perm)
     }
 
-    pub fn set_user_page_perm(&mut self, va: UserAddr, perm: u8) -> bool {
+    pub fn set_user_page_perm(&mut self, va: UserAddr, perm: UserPerm) -> bool {
         self.page_table.set_user_page_perm(va, perm)
     }
 

@@ -19,7 +19,7 @@ const EMBEDDED_INIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sparkle-i
 /// Mounts the root filesystem and installs the embedded `/init` when absent.
 #[cfg(target_arch = "riscv64")]
 pub fn init() {
-    let Some(blk) = virtio::probe_block() else {
+    let Some(blk) = ostd::driver::probe_block() else {
         log::warn!("fs: no block device");
         return;
     };

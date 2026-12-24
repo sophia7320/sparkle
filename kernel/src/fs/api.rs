@@ -232,10 +232,17 @@ mod sys_impl {
     use ostd::mm::{MemoryAddr, UserAddr};
 
     const AT_FDCWD: isize = -100;
-    const O_ACCMODE: usize = 3;
-    const O_WRONLY: usize = 1;
-    const O_CREATE: usize = 0x40;
-    const O_DIRECTORY: usize = 0x10000;
+
+    bitflags::bitflags! {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        struct OpenFlags: usize {
+            const WRONLY = 0x1;
+            const ACCMODE = 0x3;
+            const CREATE = 0x40;
+            const DIRECTORY = 0x10000;
+            const _ = !0;
+        }
+    }
 
     fn resolve_at(dirfd: isize, path: &str) -> Result<String, Errno> {
         let base = if dirfd == AT_FDCWD || path.starts_with('/') {
@@ -279,13 +286,13 @@ mod sys_impl {
 
     pub fn openat_impl(args: &SyscallArgs) -> SyscallResult {
         let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
-        let flags = args.args[2] as usize;
+        let flags = OpenFlags::from_bits_retain(args.args[2]);
         let canonical = resolve_at(args.args[0] as isize, &path)?;
-        let access = flags & O_ACCMODE;
-        let readable = access != O_WRONLY;
-        let writable = access != 0;
+        let access = flags & OpenFlags::ACCMODE;
+        let readable = access != OpenFlags::WRONLY;
+        let writable = !access.is_empty();
         let kind = with_vfs(|vfs| -> Result<FdKind, Errno> {
-            if flags & O_DIRECTORY != 0 {
+            if flags.contains(OpenFlags::DIRECTORY) {
                 if vfs.is_dir(&canonical) {
                     return Ok(FdKind::Dir {
                         path: canonical.clone(),
@@ -311,7 +318,7 @@ mod sys_impl {
                     writable,
                 });
             }
-            if flags & O_CREATE != 0 {
+            if flags.contains(OpenFlags::CREATE) {
                 if vfs.create_file(&canonical) {
                     return Ok(FdKind::File {
                         path: canonical.clone(),

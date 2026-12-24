@@ -1,6 +1,6 @@
 //! Address-space support for loongarch64 (not implemented yet).
 
-use crate::mm::UserAddr;
+use crate::mm::{UserAddr, UserPerm};
 
 pub struct AddressSpace;
 
@@ -9,11 +9,11 @@ impl AddressSpace {
         None
     }
 
-    pub fn map_user_page(&mut self, _va: UserAddr, _perm: u8) -> bool {
+    pub fn map_user_page(&mut self, _va: UserAddr, _perm: UserPerm) -> bool {
         false
     }
 
-    pub fn set_user_page_perm(&mut self, _va: UserAddr, _perm: u8) -> bool {
+    pub fn set_user_page_perm(&mut self, _va: UserAddr, _perm: UserPerm) -> bool {
         false
     }
 

@@ -59,7 +59,10 @@ name = "ostd"
 version = "0.1.0"
 dependencies = [
  "ax-memory-addr",
+ "bitflags",
  "buddy_system_allocator",
+ "spin",
+ "virtio",
 ]
 
 [[package]]
@@ -91,12 +94,13 @@ dependencies = [
 name = "sparkle-kernel"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
  "ext4-view",
  "log",
  "ostd",
  "sparkle-console",
  "sparkle-syscall-macros",
- "virtio",
+ "spin",
 ]
 
 [[package]]
@@ -116,7 +120,6 @@ dependencies = [
  "ostd",
  "sparkle-console",
  "sparkle-kernel",
- "virtio",
 ]
 
 [[package]]
@@ -146,5 +149,5 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "virtio"
 version = "0.1.0"
 dependencies = [
- "ostd",
+ "bitflags",
 ]

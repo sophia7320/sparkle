@@ -8,4 +8,4 @@ test = false
 bench = false
 
 [dependencies]
-ostd = { path = "../ostd" }
+bitflags = { version = "=2.13.2", default-features = false }
