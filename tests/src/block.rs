@@ -1,4 +1,4 @@
-use ostd::driver::{BlockError, SECTOR_SIZE, VirtioBlk, probe_block};
+use sparkle_kernel::driver::{BlockError, SECTOR_SIZE, VirtioBlk, probe_block};
 use sparkle_console::println;
 
 pub fn run_block_correctness() {

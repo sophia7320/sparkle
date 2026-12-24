@@ -1,7 +1,9 @@
-use crate::hal::{pci_ecam, pci_mmio_window};
-use crate::mm::MemoryAddr;
-use crate::mmio::MmioRegion;
+use ostd::hal::{pci_ecam, pci_mmio_window};
+use ostd::mm::MemoryAddr;
+use ostd::mmio::MmioRegion;
 use virtio::Transport;
+
+use super::DmaBuffer;
 
 const COMMON_CFG: u8 = 1;
 const NOTIFY_CFG: u8 = 2;
@@ -125,10 +127,10 @@ impl PciTransport {
 }
 
 impl Transport for PciTransport {
-    type Buffer = crate::dma::DmaBuffer;
+    type Buffer = DmaBuffer;
 
     fn alloc_buffer(&self, size: usize, align: usize) -> Option<Self::Buffer> {
-        crate::dma::DmaBuffer::alloc(size, align)
+        DmaBuffer::alloc(size, align)
     }
 
     fn is_modern(&self) -> bool {

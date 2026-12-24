@@ -66,17 +66,17 @@ sparkle/
 ├── ostd/                   # 操作系统标准库（全部 unsafe 所在处）
 │   └── src/
 │       ├── hal/            # 硬件抽象层：启动、串口、关机、屏障、平台内存图与硬件原语
-│       │   ├── riscv64/    # riscv64 启动、平台、Sv39 PTE 编码、trap ABI 与 U-mode 入口
+│       │   ├── riscv64/    # riscv64 启动、平台、Sv39 PTE 编码、TrapFrame 与 trap 入口汇编
 │       │   ├── loongarch64/ # loongarch64 启动与平台
 │       │   ├── host/       # 主机回退
 │       │   └── linker/     # 各架构链接脚本
 │       ├── dma.rs          # 静态 DMA 池与 volatile 访问
-│       ├── driver/         # 硬件驱动实现（virtio 传输驱动实现 virtio::Transport）
 │       ├── alloc.rs        # buddy_system_allocator 堆封装与全局分配器 facade
 │       ├── mm/             # 物理页分配、FrameTracker 与地址空间
 │       │   ├── mod.rs      # buddy_system_allocator FrameAllocator、每物理页 RwLock 表与 mm 导出
 │       │   ├── frame.rs    # FrameTracker 物理页 RAII 所有权
 │       │   └── address_space/ # AddressSpace 策略、页表管理、用户内存访问与 Host/其他架构桩
+│       ├── task/           # 用户态进入封装：enter_user / enter_user_root_phys（底层 trap 原语来自 HAL）
 │       ├── sync.rs         # 自旋 RwLock 与读写 guard
 │       └── mmio.rs         # volatile MMIO 访问
 ├── console/                # 共享控制台格式化 crate（sparkle-console，print!/println!）
@@ -92,7 +92,8 @@ sparkle/
         ├── lib.rs          # 内核库：各子系统模块导出
         ├── main.rs         # 正常内核入口 kernel_main：初始化文件系统与用户 init，末尾 exit
         ├── panic.rs        # panic handler（使用 sparkle-console）
-        ├── trap.rs         # 用户 trap 策略与 syscall 分派入口（TrapFrame 布局在 ostd）
+        ├── trap.rs         # 用户 trap 策略与 syscall 分派入口（TrapFrame 布局在 ostd::task）
+        ├── driver/         # 硬件驱动实现：virtio 传输（实现 virtio::Transport）与 DMA 适配
         ├── fs/             # 文件系统：ext4_view 适配与挂载；api 模块
         ├── mm/             # 内存管理：全局分配器与物理页初始化；api 模块
         ├── task/           # 任务与进程管理；ELF64 用户加载；api 模块
@@ -116,6 +117,7 @@ make clean
 ## 开发约定
 
 - `ostd` 之外禁止引入 `unsafe`；新增底层能力先在 `ostd` 内封装并评审。
+- 架构/硬件差异只在 `ostd::hal` 内按目标架构细分；`hal` 之外的模块（包括 `ostd::task`、`mm`）保持架构无关，平台能力由 `hal` 提供统一接口。
 - 依赖必须适配 `no_std` 与目标架构，不引入无法验证或不必要的依赖。
 - 用户态 ABI 与系统调用以 Linux 兼容为目标，保持 POSIX 语义。
 - 涉及启动路径的改动必须实际在 QEMU 上验证两个架构。

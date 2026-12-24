@@ -18,12 +18,7 @@ use crate::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 mod address_space;
 mod frame;
-#[cfg(target_arch = "riscv64")]
-pub use address_space::TrapFrame;
-pub use address_space::{AddressSpace, enter_user};
-#[cfg(target_arch = "riscv64")]
-pub use address_space::enter_user_root_phys;
-#[cfg(target_arch = "riscv64")]
+pub use address_space::AddressSpace;
 pub use address_space::{PageTable, RootPageNumber};
 pub use frame::FrameTracker;
 

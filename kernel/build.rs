@@ -20,10 +20,10 @@ fn main() {
     println!("cargo:rustc-link-arg=-T{}", script.display());
     println!("cargo:rustc-link-arg=--gc-sections");
 
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("sparkle-init");
     if arch == "riscv64" {
         let src = root.join("tests/user/init.c");
         let start = root.join("tests/user/init_start.S");
-        let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("sparkle-init");
         println!("cargo:rerun-if-env-changed=SPARKLE_INIT_CC");
         let cc = env::var("SPARKLE_INIT_CC").unwrap_or_else(|_| "riscv64-linux-gnu-gcc".into());
         println!("cargo:rerun-if-changed={}", src.display());
@@ -51,5 +51,7 @@ fn main() {
         if !status.success() {
             panic!("failed to compile embedded user init");
         }
+    } else {
+        std::fs::write(&out, b"").expect("failed to create placeholder init");
     }
 }

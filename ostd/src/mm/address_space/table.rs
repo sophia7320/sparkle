@@ -1,6 +1,5 @@
 //! Architecture-neutral user address-space wrapper.
 
-use crate::hal::enter_user_root;
 use crate::hal::switch_root;
 use crate::mm::{PhysAddr, UserAddr, UserPerm};
 
@@ -9,11 +8,6 @@ pub use crate::hal::paging::{PageTable, RootPageNumber};
 /// User address space backed by a page table.
 pub struct AddressSpace {
     page_table: PageTable,
-}
-
-/// Switches to U-mode at `entry` with a user stack at `stack_top`.
-pub fn enter_user(space: &AddressSpace, entry: UserAddr, stack_top: UserAddr) -> ! {
-    enter_user_root(space.page_table.root_phys_addr(), entry, stack_top)
 }
 
 impl AddressSpace {
@@ -73,13 +67,4 @@ impl AddressSpace {
     pub fn root_phys_addr(&self) -> PhysAddr {
         self.page_table.root_phys_addr()
     }
-}
-
-/// Switches to U-mode with an already-prepared active address space.
-pub fn enter_user_root_phys(
-    root_phys_addr: PhysAddr,
-    entry: UserAddr,
-    stack_top: UserAddr,
-) -> ! {
-    enter_user_root(root_phys_addr, entry, stack_top)
 }

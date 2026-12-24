@@ -1,6 +1,8 @@
-use crate::hal::virtio_mmio_slots;
-use crate::mmio::MmioRegion;
+use ostd::hal::virtio_mmio_slots;
+use ostd::mmio::MmioRegion;
 use virtio::Transport;
+
+use super::DmaBuffer;
 
 const MAGIC: u32 = 0x7472_6976;
 const DEVICE_ID_BLOCK: u32 = 2;
@@ -35,10 +37,10 @@ impl MmioTransport {
 }
 
 impl Transport for MmioTransport {
-    type Buffer = crate::dma::DmaBuffer;
+    type Buffer = DmaBuffer;
 
     fn alloc_buffer(&self, size: usize, align: usize) -> Option<Self::Buffer> {
-        crate::dma::DmaBuffer::alloc(size, align)
+        DmaBuffer::alloc(size, align)
     }
 
     fn is_modern(&self) -> bool {

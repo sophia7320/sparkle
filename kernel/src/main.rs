@@ -7,8 +7,7 @@
 pub extern "C" fn kernel_main() -> ! {
     sparkle_kernel::logging::init();
     sparkle_kernel::mm::init();
-    #[cfg(target_arch = "riscv64")]
-    {
+    if sparkle_kernel::hal::USER_MODE_SUPPORTED {
         sparkle_kernel::fs::init();
         sparkle_kernel::task::run_init();
     }

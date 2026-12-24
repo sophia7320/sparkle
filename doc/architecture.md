@@ -11,7 +11,7 @@
 
 | 组件 | 类型 | 职责 |
 | --- | --- | --- |
-| `ostd/` | `no_std` 库 | 操作系统标准库：包含 `alloc`、`dma`、`driver`、`hal`、`mm`、`mmio`、`sync` 模块；提供启动入口、硬件平台抽象、串口字节输出、关机、内存管理与全部 `unsafe` 封装 |
+| `ostd/` | `no_std` 库 | 操作系统标准库：包含 `alloc`、`dma`、`hal`、`mm`、`mmio`、`sync` 模块；提供启动入口、硬件平台抽象、串口字节输出、关机、内存管理与全部 `unsafe` 封装 |
 | `console/` | `no_std` 库（`sparkle-console`） | 基于 `ostd::hal::console_write` 的格式化控制台与 `print!`/`println!` 宏，供 kernel 与 tests 使用 |
 | `virtio/` | `no_std` 库 | 硬件无关 virtio 块设备与队列：暴露 `DmaBuffer`、`Transport` trait 与 `VirtioBlk<T: Transport>`，不依赖 `ostd` |
 | `kernel/` | `no_std` 库与二进制（`sparkle-kernel`） | 内核主体：安全 Rust 实现，库名 `sparkle_kernel`；二进制 `sparkle-kernel` 定义入口 `kernel_main`，不依赖测试库 |
@@ -23,11 +23,11 @@
 ## 内核源码布局
 
 - `kernel/src/lib.rs`：声明 `fs`、`hal`、`logging`、`mm`、`panic`、`sync`、`syscall`、`task`、`trap` 模块（`trap` 仅在 riscv64 编译），导出库 `sparkle_kernel`。
-- `kernel/src/main.rs`：定义二进制 `sparkle-kernel` 的入口 `kernel_main`：依次调用 `sparkle_kernel::logging::init()`、`sparkle_kernel::mm::init()`，在 riscv64 下调用 `sparkle_kernel::fs::init()` 与 `sparkle_kernel::task::run_init()`，最后调用 `sparkle_kernel::hal::exit(0)`，返回类型为 `!`。
-- `tests/src/lib.rs`：提供 `run_page_allocator`、`run_block_correctness`、`run_ext4_smoke` 与 `run_disk_tests`；`run_disk_tests` 通过 `ostd::driver::probe_block` 探测 virtio 块设备并检测 EXT4 超级块魔数，自动选择 EXT4 smoke 或块设备正确性测试。
+- `kernel/src/main.rs`：定义二进制 `sparkle-kernel` 的入口 `kernel_main`：依次调用 `sparkle_kernel::logging::init()`、`sparkle_kernel::mm::init()`；当 `hal::USER_MODE_SUPPORTED` 为真时调用 `fs::init()` 与 `task::run_init()`，最后调用 `sparkle_kernel::hal::exit(0)`，返回类型为 `!`。
+- `tests/src/lib.rs`：提供 `run_page_allocator`、`run_block_correctness`、`run_ext4_smoke` 与 `run_disk_tests`；`run_disk_tests` 通过 `sparkle_kernel::driver::probe_block` 探测 virtio 块设备并检测 EXT4 超级块魔数，自动选择 EXT4 smoke 或块设备正确性测试。
 - `tests/src/main.rs`：定义测试内核二进制 `sparkle-test-kernel` 的入口 `kernel_main`：依次调用 `sparkle_kernel::logging::init()`、`sparkle_kernel::mm::init()`、`sparkle_tests::run_page_allocator()` 与 `sparkle_tests::run_disk_tests(sparkle_kernel::fs::mount)`，最后调用 `sparkle_kernel::hal::exit(0)`。
-- `kernel/src/panic.rs`：定义 `#[panic_handler]`，打印 panic 信息后 `halt`；`kernel/src/trap.rs` 提供 `__sparkle_trap_rust`，实现 syscall 分派与未处理用户 trap 策略；`TrapFrame` 布局与偏移仍由 `ostd` 定义并导出。
-- `kernel/src/fs/`：`ext4.rs` 将 `ostd::driver::VirtioBlk` 适配为 `ext4_view::Ext4Read`，挂载只读 `ext4-view` 文件系统。
+- `kernel/src/panic.rs`：定义 `#[panic_handler]`，打印 panic 信息后 `halt`；`kernel/src/trap.rs` 提供 `__sparkle_trap_rust`，实现 syscall 分派与未处理用户 trap 策略；`TrapFrame` 布局与偏移由 `ostd::hal` 定义并导出。
+- `kernel/src/fs/`：`ext4.rs` 将 `crate::driver::VirtioBlk` 适配为 `ext4_view::Ext4Read`，挂载只读 `ext4-view` 文件系统。
 - `kernel/src/mm/`：将 `ostd::alloc::KernelAllocator` 注册为 `#[global_allocator]`，`init()` 先初始化 `ostd` 堆，再用 `hal::ram_range()` 返回的区间初始化物理页分配器。
 - `kernel/src/hal/`、`sync/`、`task/`、`syscall/`：内核侧平台适配（导出 `ostd::hal::exit` 与 `ostd::hal::ram_range`）、同步原语、任务与系统调用模块。
 - 用户 ELF 加载器使用 `ostd::hal` 提供的 `ELF_MACHINE`、`USER_STACK_TOP`、`USER_STACK_PAGES`、`USER_STACK_INITIAL_OFFSET`，不在 kernel 中硬编码架构常量。
@@ -46,10 +46,10 @@
 `ostd/src/hal/` 集中所有硬件平台代码：
 
 - `mod.rs`：按目标架构导出统一接口与 `PAGE_SIZE`。
-- `riscv64/`、`loongarch64/`：各架构硬件实现，包含启动入口 `_start`、UART 串口输出、关机、内存屏障（`fence`）、平台内存映射（`virtio_mmio_slots`、`pci_ecam`、`pci_mmio_window`）、物理内存区间 `ram_range()`、identity map 区间 `kernel_identity_range()` / `mmio_identity_range()`；riscv64 另外提供 Sv39 PTE 编码、`TrapFrame` 布局、trap 入口汇编与 U-mode 切换原语。
+- `riscv64/`、`loongarch64/`：各架构硬件实现，包含启动入口 `_start`、UART 串口输出、关机、内存屏障（`fence`）、平台内存映射（`virtio_mmio_slots`、`pci_ecam`、`pci_mmio_window`）、物理内存区间 `ram_range()`、identity map 区间 `kernel_identity_range()` / `mmio_identity_range()`；riscv64 另外提供 Sv39 PTE 编码与页表原语、`TrapFrame` 布局、trap 入口汇编以及 `enter_user_root`/`switch_root` 原语。
 - `host/`：非裸机目标的主机回退实现，`ram_range()` 返回空区间 `(0, 0)`。
 - `linker/<arch>.ld`：各架构链接脚本。
-- `ostd/src/driver/virtio/`：实现 `virtio::Transport`（MMIO 与 PCI 传输）与 `virtio::DmaBuffer`（适配 `ostd::dma::DmaBuffer`），并通过 `ostd::driver` 暴露 `VirtioBlk`、`probe_block`、`BlockError`、`SECTOR_SIZE`；`virtio` crate 不依赖 `ostd`。
+- `kernel/src/driver/virtio/`：在 `ostd` 底层原语之上实现 `virtio::Transport`（MMIO 与 PCI 传输）与 `virtio::DmaBuffer` 适配器，并通过 `kernel::driver` 暴露 `VirtioBlk`、`probe_block`、`BlockError`、`SECTOR_SIZE`；`virtio` crate 不依赖 `ostd`，`ostd` 也不依赖 `virtio`。
 
 各架构的 `ram_range()` 提供保守的可用物理内存区间：riscv64 为 `0x81000000..0x82000000`，loongarch64 为 `0x01000000..0x02000000`。
 
@@ -83,13 +83,14 @@
 
 ## 内存与地址空间
 
-- 地址空间策略统一位于 `ostd::mm::address_space`：`AddressSpace` 持有 `PageTable` 并提供用户页权限、`with_user_write`、`enter_user` 与 `activate`；riscv64 的 Sv39 PTE 编码、页表遍历/映射/翻译与 `RootPageNumber`/`PageTable` 描述符位于 `ostd::hal::riscv64::paging`，`TrapFrame` 布局和 U-mode/trap 汇编原语由 `ostd::hal` 提供。loongarch64 仍为返回失败的桩实现。
+- 地址空间策略统一位于 `ostd::mm::address_space`：`AddressSpace` 持有 `PageTable` 并提供用户页权限、`with_user_write`、`activate` 与 `root_phys_addr`；riscv64 的 Sv39 PTE 编码、页表遍历/映射/翻译与 `RootPageNumber`/`PageTable` 描述符位于 `ostd::hal::riscv64::paging`；非 riscv64 目标由 `ostd::hal` 内的 `paging_stub` 提供同一接口，地址空间与 `ostd::task` 本身不包含目标架构细分。
+- 用户态进入封装位于 `ostd::task`：提供 `enter_user` 与 `enter_user_root_phys`，底层调用 `ostd::hal` 的 trap 入口原语；`TrapFrame` 布局与偏移、trap 入口汇编及 `enter_user_root`/`switch_root` 原语保留在 `ostd::hal`，内核只提供 `__sparkle_trap_rust` 策略与 syscall 分派。
 - 用户内存由 `AddressSpace` 翻译为按页拆分的字节切片：可写范围通过安全的 `with_user_write(addr, len, |&mut [&mut [u8]]| ...)` 翻译后运行闭包；校验用户位、读写权限、范围溢出与页边界，使用可失败分配，不向调用者暴露物理地址。切片跨页不保证物理连续，具体类型转换在 `ostd` 之外按切片分别处理，不能跨切片直接 cast。内核 `getdents` 使用 `with_user_write` 写入用户缓冲区，其余用户内存访问通过当前进程的 `AddressSpace::read_user`/`write_user` 完成，不保存全局地址空间裸指针。
 - `ostd::sync::RwLock` 提供自旋读写锁，用于物理页与页表并发访问保护。
 - 内核镜像布局由 `ostd/src/hal/linker/<arch>.ld` 定义：`.text`（入口段保留）、`.rodata`、`.data`、`.bss`、`.stack`（64 KiB）。
 - 堆分配器：`ostd::alloc` 封装 `buddy_system_allocator` 的 `LockedHeap<32>`，静态 2 MiB 堆位于 `.bss`，通过 `KernelAllocator` 实现 `GlobalAlloc`；内核 `mm` 注册并初始化该分配器。
 - 物理页分配器：`ostd::mm` 封装 `buddy_system_allocator` 的 `LockedFrameAllocator<33>`（启用 `alloc` feature），`PAGE_SIZE = 4096`；`init(start, end)` 以页帧为单位加入区间，`alloc_pages(count)` 分配连续页，`free_pages(addr, count)` 归还页。`init` 忽略空区间或重复初始化。
-- 文件系统：只读挂载 `ext4-view` 1.0.0，经 `kernel/src/fs/ext4.rs` 适配 `ostd::driver::VirtioBlk` 块设备。
+- 文件系统：只读挂载 `ext4-view` 1.0.0，经 `kernel/src/fs/ext4.rs` 适配 `crate::driver::VirtioBlk` 块设备。
 - 用户态：`kernel/src/task/init.rs` 挂载 EXT4 并启动 `/init`；`kernel/src/task/elf.rs` 加载静态 ELF64、映射 `PT_LOAD` 段与用户栈；用户态 init 扫描磁盘测试组并通过 `clone`/`execve`/`wait4` 串行执行测试。loongarch64 用户态尚未实现。
 
 ### 内存管理规则（CortenMM 方向）

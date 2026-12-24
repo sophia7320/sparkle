@@ -2,6 +2,9 @@ use core::arch::global_asm;
 
 use crate::mm::{PhysAddr, UserAddr};
 
+/// Whether this target implements user-mode execution.
+pub const USER_MODE_SUPPORTED: bool = false;
+
 /// ELF `e_machine` value for loongarch64.
 pub const ELF_MACHINE: u16 = 258;
 /// `uname` machine name.

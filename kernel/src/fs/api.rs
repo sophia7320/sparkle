@@ -2,227 +2,116 @@ use crate::syscall::syscall_api;
 
 #[syscall_api]
 mod handlers {
-    #[cfg(not(target_arch = "riscv64"))]
-    use crate::syscall::Errno;
     use crate::syscall::{SyscallArgs, SyscallResult};
 
     #[syscall(GetCwd, 17)]
     pub fn sys_getcwd(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::getcwd_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(Dup, 23)]
     pub fn sys_dup(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::dup_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(Dup3, 24)]
     pub fn sys_dup3(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::dup3_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(MkdirAt, 34)]
     pub fn sys_mkdirat(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::mkdirat_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(UnlinkAt, 35)]
     pub fn sys_unlinkat(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::unlinkat_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(Umount2, 39)]
     pub fn sys_umount2(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::umount2_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(Mount, 40)]
     pub fn sys_mount(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::mount_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(Chdir, 49)]
     pub fn sys_chdir(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::chdir_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(OpenAt, 56)]
     pub fn sys_openat(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::openat_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(Close, 57)]
     pub fn sys_close(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::close_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(Pipe2, 59)]
     pub fn sys_pipe2(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::pipe2_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(GetDents64, 61)]
     pub fn sys_getdents64(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::getdents64_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(Read, 63)]
     pub fn sys_read(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::read_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 
     #[syscall(Write, 64)]
     pub fn sys_write(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::write_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let fd = args.args[0];
-            let addr = ostd::mm::UserAddr::from_usize(args.args[1]);
-            let len = args.args[2];
-            if fd != 1 && fd != 2 {
-                return Err(Errno::EBADF);
-            }
-            if len == 0 {
-                return Ok(0);
-            }
-            let result = isize::try_from(len).map_err(|_| Errno::EINVAL)?;
-            let mut buf = [0u8; 256];
-            let mut done = 0usize;
-            while done < len {
-                let chunk = core::cmp::min(len - done, buf.len());
-                let va = ostd::mm::MemoryAddr::checked_add(addr, done).ok_or(Errno::EFAULT)?;
-                crate::mm::copy_from_user(va, &mut buf[..chunk])?;
-                ostd::hal::console_write_bytes(&buf[..chunk]);
-                done += chunk;
-            }
-            Ok(result)
         }
     }
 
     #[syscall(Fstat, 80)]
     pub fn sys_fstat(args: &SyscallArgs) -> SyscallResult {
-        #[cfg(target_arch = "riscv64")]
         {
             super::fstat_impl(args)
-        }
-        #[cfg(not(target_arch = "riscv64"))]
-        {
-            let _ = args;
-            Err(Errno::ENOSYS)
         }
     }
 }
 
 pub use handlers::*;
 
-#[cfg(target_arch = "riscv64")]
 mod sys_impl {
     use crate::fs::vfs::{normalize, with_vfs};
     use crate::syscall::{Errno, SyscallArgs, SyscallResult, read_user_cstring};
@@ -725,5 +614,4 @@ mod sys_impl {
     }
 }
 
-#[cfg(target_arch = "riscv64")]
 use sys_impl::*;

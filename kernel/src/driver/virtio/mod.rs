@@ -1,66 +1,73 @@
 //! Platform virtio-blk driver implemented over `ostd` DMA/MMIO primitives.
 
-use crate::dma::DmaBuffer;
-
 mod mmio;
 mod pci;
 
 pub use virtio::{BlockError, SECTOR_SIZE};
+
+/// DMA buffer adapter implementing [`virtio::DmaBuffer`] over `ostd::dma::DmaBuffer`.
+pub struct DmaBuffer(ostd::dma::DmaBuffer);
+
+impl DmaBuffer {
+    fn alloc(size: usize, align: usize) -> Option<Self> {
+        ostd::dma::DmaBuffer::alloc(size, align).map(Self)
+    }
+}
 
 /// Concrete block device type using the platform Virtio transport.
 pub type VirtioBlk = virtio::VirtioBlk<DeviceTransport>;
 
 impl virtio::DmaBuffer for DmaBuffer {
     fn phys_addr(&self) -> u64 {
-        DmaBuffer::phys_addr(self).as_usize() as u64
+        self.0.phys_addr().as_usize() as u64
     }
 
     fn len(&self) -> usize {
-        DmaBuffer::len(self)
+        self.0.len()
     }
 
     fn read_u8(&self, offset: usize) -> u8 {
-        DmaBuffer::read_u8(self, offset)
+        self.0.read_u8(offset)
     }
 
     fn read_u16(&self, offset: usize) -> u16 {
-        DmaBuffer::read_u16(self, offset)
+        self.0.read_u16(offset)
     }
 
     fn read_u32(&self, offset: usize) -> u32 {
-        DmaBuffer::read_u32(self, offset)
+        self.0.read_u32(offset)
     }
 
     fn read_u64(&self, offset: usize) -> u64 {
-        DmaBuffer::read_u64(self, offset)
+        self.0.read_u64(offset)
     }
 
     fn write_u8(&mut self, offset: usize, value: u8) {
-        DmaBuffer::write_u8(self, offset, value);
+        self.0.write_u8(offset, value);
     }
 
     fn write_u16(&mut self, offset: usize, value: u16) {
-        DmaBuffer::write_u16(self, offset, value);
+        self.0.write_u16(offset, value);
     }
 
     fn write_u32(&mut self, offset: usize, value: u32) {
-        DmaBuffer::write_u32(self, offset, value);
+        self.0.write_u32(offset, value);
     }
 
     fn write_u64(&mut self, offset: usize, value: u64) {
-        DmaBuffer::write_u64(self, offset, value);
+        self.0.write_u64(offset, value);
     }
 
     fn copy_to_slice(&self, offset: usize, dst: &mut [u8]) {
-        DmaBuffer::copy_to_slice(self, offset, dst);
+        self.0.copy_to_slice(offset, dst);
     }
 
     fn copy_from_slice(&mut self, offset: usize, src: &[u8]) {
-        DmaBuffer::copy_from_slice(self, offset, src);
+        self.0.copy_from_slice(offset, src);
     }
 
     fn fence(&self) {
-        crate::hal::fence();
+        ostd::hal::fence();
     }
 }
 

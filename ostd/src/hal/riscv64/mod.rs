@@ -8,6 +8,9 @@ pub(crate) mod trap;
 pub use trap::TrapFrame;
 pub(crate) use trap::{enter_user_root, switch_root};
 
+/// Whether this target implements user-mode execution.
+pub const USER_MODE_SUPPORTED: bool = true;
+
 /// ELF `e_machine` value for riscv64.
 pub const ELF_MACHINE: u16 = 243;
 /// `uname` machine name.

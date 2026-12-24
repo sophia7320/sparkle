@@ -62,7 +62,6 @@ dependencies = [
  "bitflags",
  "buddy_system_allocator",
  "spin",
- "virtio",
 ]
 
 [[package]]
@@ -101,6 +100,7 @@ dependencies = [
  "sparkle-console",
  "sparkle-syscall-macros",
  "spin",
+ "virtio",
 ]
 
 [[package]]

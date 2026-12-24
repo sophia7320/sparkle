@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+pub mod driver;
 pub mod fs;
 pub mod hal;
 pub mod logging;
@@ -12,5 +13,4 @@ mod panic;
 mod sync;
 mod syscall;
 pub mod task;
-#[cfg(target_arch = "riscv64")]
 mod trap;

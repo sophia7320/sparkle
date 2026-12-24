@@ -8,18 +8,14 @@ pub use ext4::mount;
 
 pub mod api;
 
-#[cfg(target_arch = "riscv64")]
 pub mod mem;
-#[cfg(target_arch = "riscv64")]
 pub mod vfs;
 
-#[cfg(target_arch = "riscv64")]
 const EMBEDDED_INIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sparkle-init"));
 
 /// Mounts the root filesystem and installs the embedded `/init` when absent.
-#[cfg(target_arch = "riscv64")]
 pub fn init() {
-    let Some(blk) = ostd::driver::probe_block() else {
+    let Some(blk) = crate::driver::probe_block() else {
         log::warn!("fs: no block device");
         return;
     };

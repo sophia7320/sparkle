@@ -40,7 +40,6 @@ impl Errno {
 
 pub type SyscallResult = Result<isize, Errno>;
 
-#[cfg(target_arch = "riscv64")]
 pub fn read_user_cstring(
     addr: ostd::mm::UserAddr,
 ) -> Option<alloc::string::String> {

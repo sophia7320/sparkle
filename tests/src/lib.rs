@@ -3,7 +3,7 @@
 #![no_std]
 
 use ext4_view::{Ext4, Ext4Error};
-use ostd::driver::{VirtioBlk, probe_block};
+use sparkle_kernel::driver::{VirtioBlk, probe_block};
 
 mod block;
 mod ext4;

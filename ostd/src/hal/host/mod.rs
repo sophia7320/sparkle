@@ -4,6 +4,7 @@
 
 use crate::mm::{PhysAddr, UserAddr};
 
+pub const USER_MODE_SUPPORTED: bool = false;
 pub const ELF_MACHINE: u16 = 0;
 pub const ARCH_NAME: &str = "host";
 pub const USER_VA_LIMIT: usize = 1 << 39;

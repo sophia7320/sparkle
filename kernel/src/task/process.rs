@@ -6,9 +6,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use ostd::mm::{
-    AddressSpace, MemoryAddr, PAGE_SIZE, TrapFrame, UserAddr, UserPerm, enter_user_root_phys,
-};
+use ostd::mm::{AddressSpace, MemoryAddr, PAGE_SIZE, UserAddr, UserPerm};
+use ostd::hal::TrapFrame;
+use ostd::task::enter_user_root_phys;
 use ostd::sync::Mutex;
 
 use crate::fs::vfs::{normalize, with_vfs};

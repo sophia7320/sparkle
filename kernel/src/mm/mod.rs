@@ -13,7 +13,6 @@ pub fn init() {
     ostd::mm::init(start, end);
 }
 
-#[cfg(target_arch = "riscv64")]
 pub fn copy_from_user(addr: UserAddr, data: &mut [u8]) -> Result<(), Errno> {
     let copied = crate::task::process::with_current_process(|proc| {
         proc.space
@@ -28,7 +27,6 @@ pub fn copy_from_user(addr: UserAddr, data: &mut [u8]) -> Result<(), Errno> {
     }
 }
 
-#[cfg(target_arch = "riscv64")]
 pub fn copy_to_user(addr: UserAddr, data: &[u8]) -> Result<(), Errno> {
     let copied = crate::task::process::with_current_process(|proc| {
         proc.space
@@ -41,11 +39,6 @@ pub fn copy_to_user(addr: UserAddr, data: &[u8]) -> Result<(), Errno> {
     } else {
         Err(Errno::EFAULT)
     }
-}
-
-#[cfg(not(target_arch = "riscv64"))]
-pub fn copy_from_user(_addr: UserAddr, _data: &mut [u8]) -> Result<(), Errno> {
-    Err(Errno::EFAULT)
 }
 
 pub mod api;
