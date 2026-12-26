@@ -70,6 +70,15 @@ impl PageTable {
         None
     }
 
+    pub fn with_user_read<R>(
+        &self,
+        _addr: UserAddr,
+        _len: usize,
+        _f: impl FnOnce(&[&[u8]]) -> R,
+    ) -> Option<R> {
+        None
+    }
+
     pub fn with_user_write<R>(
         &self,
         _addr: UserAddr,

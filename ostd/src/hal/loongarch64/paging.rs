@@ -440,56 +440,80 @@ impl PageTable {
         Some(f(&mut buffers))
     }
 
-    pub fn read_user(&self, addr: UserAddr, data: &mut [u8]) -> bool {
-        let mut done = 0usize;
-        let addr = addr.as_usize();
-        while done < data.len() {
-            let Some(va) = addr.checked_add(done) else {
-                return false;
-            };
-            let Some((table, pa)) = self.translate(VirtAddr::from_usize(va), false) else {
-                return false;
-            };
-            let page_off = va & (PAGE_SIZE - 1);
-            let chunk = (data.len() - done).min(PAGE_SIZE - page_off);
-            let _guard = self.tables[table].lock.read();
-            // SAFETY: destination is valid and source page is locked and mapped.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    pa.as_usize() as *const u8,
-                    data.as_mut_ptr().add(done),
-                    chunk,
-                );
-            }
-            done += chunk;
+    pub fn with_user_read<R>(
+        &self,
+        addr: UserAddr,
+        len: usize,
+        f: impl FnOnce(&[&[u8]]) -> R,
+    ) -> Option<R> {
+        let addr_usize = addr.as_usize();
+        if len == 0 {
+            let empty: [&[u8]; 0] = [];
+            return Some(f(&empty));
         }
-        true
+        let end = addr_usize.checked_add(len)?;
+        if end > USER_VA_LIMIT {
+            return None;
+        }
+        let mut entries = Vec::new();
+        let pages = (end - (addr_usize & !(PAGE_SIZE - 1))).div_ceil(PAGE_SIZE);
+        entries.try_reserve(pages).ok()?;
+        let mut start = addr_usize;
+        while start < end {
+            let page_off = start & (PAGE_SIZE - 1);
+            let chunk = (end - start).min(PAGE_SIZE - page_off);
+            let (table, pa) = self.translate(VirtAddr::from_usize(start), false)?;
+            entries.push((table, pa, chunk));
+            start += chunk;
+        }
+        let mut tables: Vec<usize> = entries.iter().map(|entry| entry.0).collect();
+        tables.sort_unstable();
+        tables.dedup();
+        let _guards: Vec<_> = tables
+            .iter()
+            .map(|&table| self.tables[table].lock.read())
+            .collect();
+        let mut buffers = Vec::new();
+        buffers.try_reserve(entries.len()).ok()?;
+        for (_, pa, chunk) in entries {
+            // SAFETY: the corresponding table page lock is held for the duration
+            // of the closure.
+            let slice = unsafe { core::slice::from_raw_parts(pa.as_usize() as *const u8, chunk) };
+            buffers.push(slice);
+        }
+        Some(f(&buffers))
+    }
+
+    pub fn read_user(&self, addr: UserAddr, data: &mut [u8]) -> bool {
+        let len = data.len();
+        self.with_user_read(addr, len, |buffers| {
+            let mut dst = data.iter_mut();
+            for buffer in buffers {
+                for &byte in *buffer {
+                    if let Some(slot) = dst.next() {
+                        *slot = byte;
+                    }
+                }
+            }
+            dst.next().is_none()
+        })
+        .unwrap_or(false)
     }
 
     pub fn write_user(&self, addr: UserAddr, data: &[u8]) -> bool {
-        let mut done = 0usize;
-        let addr = addr.as_usize();
-        while done < data.len() {
-            let Some(va) = addr.checked_add(done) else {
-                return false;
-            };
-            let Some((table, pa)) = self.translate(VirtAddr::from_usize(va), true) else {
-                return false;
-            };
-            let page_off = va & (PAGE_SIZE - 1);
-            let chunk = (data.len() - done).min(PAGE_SIZE - page_off);
-            let _guard = self.tables[table].lock.write();
-            // SAFETY: source is valid and destination page is locked and mapped.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    data.as_ptr().add(done),
-                    pa.as_usize() as *mut u8,
-                    chunk,
-                );
+        let len = data.len();
+        self.with_user_write(addr, len, |buffers| {
+            let mut src = data.iter();
+            for buffer in buffers {
+                for slot in buffer.iter_mut() {
+                    if let Some(&byte) = src.next() {
+                        *slot = byte;
+                    }
+                }
             }
-            done += chunk;
-        }
-        true
+            src.next().is_none()
+        })
+        .unwrap_or(false)
     }
 }
 

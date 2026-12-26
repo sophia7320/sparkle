@@ -64,6 +64,15 @@ impl SharedSpace {
         self.0.lock().write_user(addr, data)
     }
 
+    pub fn with_user_read<R>(
+        &self,
+        addr: UserAddr,
+        len: usize,
+        f: impl FnOnce(&[&[u8]]) -> R,
+    ) -> Option<R> {
+        self.0.lock().with_user_read(addr, len, f)
+    }
+
     pub fn with_user_write<R>(
         &self,
         addr: UserAddr,

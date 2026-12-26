@@ -14,22 +14,44 @@ pub fn init() {
 }
 
 pub fn copy_from_user(addr: UserAddr, data: &mut [u8]) -> Result<(), Errno> {
+    let len = data.len();
     let copied = crate::task::process::with_current_process(|proc| {
-        proc.space
-            .as_ref()
-            .is_some_and(|space| space.read_user(addr, data))
+        let space = proc.space.as_ref()?;
+        space.with_user_read(addr, len, |buffers| {
+            let mut dst = data.iter_mut();
+            for buffer in buffers {
+                for &byte in *buffer {
+                    if let Some(slot) = dst.next() {
+                        *slot = byte;
+                    }
+                }
+            }
+            dst.next().is_none()
+        })
     })
-    .ok_or(Errno::EFAULT)?;
+    .flatten()
+    .unwrap_or(false);
     if copied { Ok(()) } else { Err(Errno::EFAULT) }
 }
 
 pub fn copy_to_user(addr: UserAddr, data: &[u8]) -> Result<(), Errno> {
+    let len = data.len();
     let copied = crate::task::process::with_current_process(|proc| {
-        proc.space
-            .as_ref()
-            .is_some_and(|space| space.write_user(addr, data))
+        let space = proc.space.as_ref()?;
+        space.with_user_write(addr, len, |buffers| {
+            let mut src = data.iter();
+            for buffer in buffers {
+                for slot in buffer.iter_mut() {
+                    if let Some(&byte) = src.next() {
+                        *slot = byte;
+                    }
+                }
+            }
+            src.next().is_none()
+        })
     })
-    .ok_or(Errno::EFAULT)?;
+    .flatten()
+    .unwrap_or(false);
     if copied { Ok(()) } else { Err(Errno::EFAULT) }
 }
 
