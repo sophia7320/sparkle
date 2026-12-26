@@ -257,7 +257,7 @@ impl PageTable {
         Some((table0, vpn0, pte0))
     }
 
-    fn translate(&self, va: VirtAddr, write: bool) -> Option<(usize, PhysAddr)> {
+    fn frame_for_va(&self, va: VirtAddr, write: bool) -> Option<(Arc<FrameTracker>, usize)> {
         let raw = va.as_usize();
         if raw >= USER_VA_LIMIT {
             return None;
@@ -272,22 +272,19 @@ impl PageTable {
         }
         let table1 = self.table_index(pte_phys(pte2)?)?;
         let pte1 = self.read_entry(table1, vpn1);
-        if pte1 & PTE_V == 0 {
+        if pte1 & PTE_V == 0 || pte1 & (PTE_R | PTE_W | PTE_X) != 0 {
             return None;
-        }
-        if pte1 & (PTE_R | PTE_W | PTE_X) != 0 {
-            if pte1 & PTE_U == 0 || pte1 & need == 0 {
-                return None;
-            }
-            let base = pte_phys(pte1)?;
-            return Some((table1, base.add(raw & (2 * 1024 * 1024 - 1))));
         }
         let table0 = self.table_index(pte_phys(pte1)?)?;
         let pte0 = self.read_entry(table0, vpn0);
         if pte0 & PTE_V == 0 || pte0 & PTE_U == 0 || pte0 & need == 0 {
             return None;
         }
-        Some((table0, pte_phys(pte0)?.add(raw & (PAGE_SIZE - 1))))
+        let page_table = &self.tables[table0];
+        let _guard = page_table.lock.read();
+        let meta = page_table.meta.as_ref()?.get(vpn0)?;
+        let frame = meta.frame.as_ref()?.clone();
+        Some((frame, raw & (PAGE_SIZE - 1)))
     }
 
     /// Maps a zeroed user page at `va`. If a user page already exists at
@@ -549,23 +546,30 @@ impl PageTable {
             if !self.resolve_cow(UserAddr::from_usize(start)) {
                 return None;
             }
-            let (table, pa) = self.translate(VirtAddr::from_usize(start), true)?;
-            entries.push((table, pa, chunk));
+            let (frame, offset) = self.frame_for_va(VirtAddr::from_usize(start), true)?;
+            entries.push((frame, offset, chunk));
             start += chunk;
         }
-        let mut tables: Vec<usize> = entries.iter().map(|entry| entry.0).collect();
-        tables.sort_unstable();
-        tables.dedup();
-        let _guards: Vec<_> = tables
+        let mut pfns: Vec<usize> = entries.iter().map(|entry| entry.0.pfn()).collect();
+        pfns.sort_unstable();
+        pfns.dedup();
+        if pfns.len() != entries.len() {
+            return None;
+        }
+        let _guards: Vec<_> = pfns
             .iter()
-            .map(|&table| self.tables[table].lock.write())
-            .collect();
+            .map(|&pfn| {
+                crate::mm::frame_lock::lock_for(PhysAddr::from_usize(pfn * PAGE_SIZE))
+                    .map(|lock| lock.write())
+            })
+            .collect::<Option<Vec<_>>>()?;
         let mut buffers = Vec::new();
         buffers.try_reserve(entries.len()).ok()?;
-        for (_, pa, chunk) in entries {
-            // SAFETY: the corresponding table page lock is held for the duration
-            // of the closure.
-            let slice = unsafe { core::slice::from_raw_parts_mut(pa.as_usize() as *mut u8, chunk) };
+        for (frame, offset, chunk) in &entries {
+            let addr = frame.phys_addr().add(*offset).as_usize();
+            // SAFETY: distinct content-frame write locks and frame Arcs are held
+            // for the duration of the closure.
+            let slice = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, *chunk) };
             buffers.push(slice);
         }
         Some(f(&mut buffers))
@@ -593,23 +597,27 @@ impl PageTable {
         while start < end {
             let page_off = start & (PAGE_SIZE - 1);
             let chunk = (end - start).min(PAGE_SIZE - page_off);
-            let (table, pa) = self.translate(VirtAddr::from_usize(start), false)?;
-            entries.push((table, pa, chunk));
+            let (frame, offset) = self.frame_for_va(VirtAddr::from_usize(start), false)?;
+            entries.push((frame, offset, chunk));
             start += chunk;
         }
-        let mut tables: Vec<usize> = entries.iter().map(|entry| entry.0).collect();
-        tables.sort_unstable();
-        tables.dedup();
-        let _guards: Vec<_> = tables
+        let mut pfns: Vec<usize> = entries.iter().map(|entry| entry.0.pfn()).collect();
+        pfns.sort_unstable();
+        pfns.dedup();
+        let _guards: Vec<_> = pfns
             .iter()
-            .map(|&table| self.tables[table].lock.read())
-            .collect();
+            .map(|&pfn| {
+                crate::mm::frame_lock::lock_for(PhysAddr::from_usize(pfn * PAGE_SIZE))
+                    .map(|lock| lock.read())
+            })
+            .collect::<Option<Vec<_>>>()?;
         let mut buffers = Vec::new();
         buffers.try_reserve(entries.len()).ok()?;
-        for (_, pa, chunk) in entries {
-            // SAFETY: the corresponding table page lock is held for the duration
-            // of the closure.
-            let slice = unsafe { core::slice::from_raw_parts(pa.as_usize() as *const u8, chunk) };
+        for (frame, offset, chunk) in &entries {
+            let addr = frame.phys_addr().add(*offset).as_usize();
+            // SAFETY: content-frame read locks and frame Arcs are held for the
+            // duration of the closure.
+            let slice = unsafe { core::slice::from_raw_parts(addr as *const u8, *chunk) };
             buffers.push(slice);
         }
         Some(f(&buffers))

@@ -16,6 +16,7 @@ ax_memory_addr::def_usize_addr_formatter! {
 
 mod address_space;
 mod frame;
+pub(crate) mod frame_lock;
 pub use address_space::AddressSpace;
 pub use address_space::{PageTable, RootPageNumber};
 pub use frame::FrameTracker;
@@ -48,6 +49,7 @@ pub fn init(start: PhysAddr, end: PhysAddr) {
         start % PAGE_SIZE == 0 && end % PAGE_SIZE == 0,
         "physical memory range must be page aligned"
     );
+    frame_lock::init(PhysAddr::from_usize(start), PhysAddr::from_usize(end));
     FRAMES.lock().add_frame(start / PAGE_SIZE, end / PAGE_SIZE);
 }
 

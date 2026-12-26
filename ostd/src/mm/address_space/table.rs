@@ -25,7 +25,7 @@ impl AddressSpace {
         self.page_table.set_user_page_perm(va, perm)
     }
 
-    /// Runs `f` with page-wise read-only user byte slices. Page-table-page
+    /// Runs `f` with page-wise read-only user byte slices. Content-frame
     /// read guards are held for the duration of the closure.
     ///
     /// The closure must not perform blocking I/O or heavy computation.
@@ -38,8 +38,8 @@ impl AddressSpace {
         self.page_table.with_user_read(addr, len, f)
     }
 
-    /// Runs `f` with page-wise mutable user byte slices. Page-table-page
-    /// write guards are held for the duration of the closure.
+    /// Runs `f` with page-wise mutable user byte slices. Content-frame write
+    /// guards are held for the duration of the closure.
     ///
     /// The closure must not perform blocking I/O or heavy computation.
     pub fn with_user_write<R>(
