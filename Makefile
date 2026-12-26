@@ -243,6 +243,11 @@ official-image:
 		for x in $$f; do debugfs -R "dump /$(OFFICIAL_SUITE)/$$x $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$x" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; done; \
 		if [ -n "$$d" ]; then debugfs -R "rdump /$(OFFICIAL_SUITE)/$$d $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; fi; \
 	done
+	if echo " $(OFFICIAL_BASIC_GROUPS) " | grep -q " basic "; then \
+		debugfs -R "rdump /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
+		ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/lib; \
+		ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/lib64; \
+	fi
 	chmod +x $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/busybox
 	ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/busybox
 	for a in busybox sh sleep ls; do ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/bin/$$a; done

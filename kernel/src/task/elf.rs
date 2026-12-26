@@ -1,3 +1,4 @@
+use alloc::string::String;
 use alloc::vec::Vec;
 use ostd::hal::{
     ARCH_NAME, ELF_MACHINE, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP,
@@ -9,11 +10,16 @@ const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;
 const ET_EXEC: u16 = 2;
+const ET_DYN: u16 = 3;
 const PT_LOAD: u32 = 1;
+const PT_INTERP: u32 = 3;
 const PT_PHDR: u32 = 6;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 const PF_R: u32 = 4;
+
+const PIE_BASE: usize = 0x0010_0000;
+const INTERP_BASE: usize = 0x2000_0000;
 
 fn read_u16(data: &[u8], off: usize) -> Option<u16> {
     let bytes: [u8; 2] = data.get(off..off.checked_add(2)?)?.try_into().ok()?;
@@ -53,42 +59,68 @@ fn user_perm(flags: u32) -> UserPerm {
 pub struct LoadedElf {
     pub space: AddressSpace,
     pub entry: UserAddr,
+    pub main_entry: UserAddr,
+    pub base: UserAddr,
     pub brk_start: UserAddr,
     pub phdr: UserAddr,
     pub phentsize: u16,
     pub phnum: u16,
 }
 
-pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
-    if elf.get(0..4)? != ELF_MAGIC
-        || *elf.get(4)? != ELFCLASS64
-        || *elf.get(5)? != ELFDATA2LSB
-        || read_u16(elf, 16)? != ET_EXEC
-    {
+struct ImageInfo {
+    entry: UserAddr,
+    brk_end: UserAddr,
+    phdr: UserAddr,
+    phentsize: u16,
+    phnum: u16,
+    interp: Option<String>,
+}
+
+fn load_image(space: &mut AddressSpace, elf: &[u8], bias: usize) -> Option<ImageInfo> {
+    if elf.get(0..4)? != ELF_MAGIC || *elf.get(4)? != ELFCLASS64 || *elf.get(5)? != ELFDATA2LSB {
         return None;
     }
-    let machine = read_u16(elf, 18)?;
-    if machine != ELF_MACHINE {
+    let elf_type = read_u16(elf, 16)?;
+    if elf_type != ET_EXEC && elf_type != ET_DYN {
         return None;
     }
-    let entry = UserAddr::from_usize(read_u64(elf, 24)? as usize);
+    if read_u16(elf, 18)? != ELF_MACHINE {
+        return None;
+    }
+    let entry = UserAddr::from_usize(bias.checked_add(read_u64(elf, 24)? as usize)?);
     let phoff = read_u64(elf, 32)? as usize;
     let phentsize = read_u16(elf, 54)? as usize;
     let phnum = read_u16(elf, 56)? as usize;
-    if phentsize < 56 {
+    if phentsize < 56 || phnum == 0 {
         return None;
     }
 
-    let mut space = AddressSpace::new()?;
-    let mut brk_start = UserAddr::default();
+    let mut brk_end = 0usize;
     let mut page_perms: Vec<(usize, UserPerm)> = Vec::new();
     let mut phdr_addr = None;
     let mut first_load = None;
+    let mut interp = None;
     for index in 0..phnum {
         let ph = phoff.checked_add(index.checked_mul(phentsize)?)?;
         let p_type = read_u32(elf, ph)?;
+        if p_type == PT_INTERP {
+            let offset = read_u64(elf, ph + 8)? as usize;
+            let filesz = read_u64(elf, ph + 32)? as usize;
+            let bytes = elf.get(offset..offset.checked_add(filesz)?)?;
+            let end = bytes
+                .iter()
+                .position(|&byte| byte == 0)
+                .unwrap_or(bytes.len());
+            let text = core::str::from_utf8(&bytes[..end]).ok()?;
+            if text.is_empty() || !text.starts_with('/') {
+                return None;
+            }
+            interp = Some(String::from(text));
+            continue;
+        }
         if p_type == PT_PHDR {
-            phdr_addr = Some(read_u64(elf, ph + 16)? as usize);
+            let vaddr = read_u64(elf, ph + 16)? as usize;
+            phdr_addr = Some(bias.checked_add(vaddr)?);
             continue;
         }
         if p_type != PT_LOAD {
@@ -96,9 +128,9 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
         }
         let flags = read_u32(elf, ph + 4)?;
         let offset = read_u64(elf, ph + 8)? as usize;
-        let vaddr = read_u64(elf, ph + 16)? as usize;
+        let p_vaddr = read_u64(elf, ph + 16)? as usize;
         if first_load.is_none() {
-            first_load = Some((offset, vaddr));
+            first_load = Some((offset, p_vaddr));
         }
         let filesz = read_u64(elf, ph + 32)? as usize;
         let memsz = read_u64(elf, ph + 40)? as usize;
@@ -112,13 +144,14 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
         if memsz == 0 {
             continue;
         }
+        let vaddr = bias.checked_add(p_vaddr)?;
         let seg_end = vaddr.checked_add(memsz)?;
         let page_start = vaddr & !(PAGE_SIZE - 1);
         let page_end = align_up(seg_end)?;
         if page_start >= page_end || page_end > USER_VA_LIMIT {
             return None;
         }
-        brk_start = core::cmp::max(brk_start, UserAddr::from_usize(page_end));
+        brk_end = core::cmp::max(brk_end, page_end);
         let perm = user_perm(flags);
         for page in (page_start..page_end).step_by(PAGE_SIZE) {
             if !space.map_user_page(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
@@ -135,18 +168,50 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
             return None;
         }
     }
-    let phdr_addr = match phdr_addr {
+    let phdr = match phdr_addr {
         Some(addr) => addr,
         None => {
-            let (offset, vaddr) = first_load?;
+            let (offset, p_vaddr) = first_load?;
             let delta = phoff.saturating_sub(offset);
-            vaddr.checked_add(delta)?
+            bias.checked_add(p_vaddr.checked_add(delta)?)?
         }
     };
     for (page, perm) in page_perms {
         if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
             return None;
         }
+    }
+    Some(ImageInfo {
+        entry,
+        brk_end: UserAddr::from_usize(brk_end),
+        phdr: UserAddr::from_usize(phdr),
+        phentsize: phentsize as u16,
+        phnum: phnum as u16,
+        interp,
+    })
+}
+
+pub fn load_elf(
+    elf: &[u8],
+    read_file: &mut impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<LoadedElf> {
+    let elf_type = read_u16(elf, 16)?;
+    let main_bias = if elf_type == ET_EXEC { 0 } else { PIE_BASE };
+    let mut space = AddressSpace::new()?;
+    let main = load_image(&mut space, elf, main_bias)?;
+    let mut entry = main.entry;
+    let mut base = UserAddr::default();
+    if let Some(interp_path) = main.interp {
+        let interp_bytes = read_file(&interp_path)?;
+        let interp_type = read_u16(&interp_bytes, 16)?;
+        let interp_bias = if interp_type == ET_DYN {
+            INTERP_BASE
+        } else {
+            0
+        };
+        let interp = load_image(&mut space, &interp_bytes, interp_bias)?;
+        entry = interp.entry;
+        base = UserAddr::from_usize(interp_bias);
     }
 
     let stack_start = USER_STACK_TOP
@@ -161,14 +226,16 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
     Some(LoadedElf {
         space,
         entry,
-        brk_start,
-        phdr: UserAddr::from_usize(phdr_addr),
-        phentsize: phentsize as u16,
-        phnum: phnum as u16,
+        main_entry: main.entry,
+        base,
+        brk_start: main.brk_end,
+        phdr: main.phdr,
+        phentsize: main.phentsize,
+        phnum: main.phnum,
     })
 }
 
-/// Writes an initial `argc/argv/envp` frame onto the user stack.
+/// Writes an initial `argc/argv/envp/auxv` frame onto the user stack.
 pub fn setup_user_stack(loaded: &LoadedElf, argv: &[&str]) -> Option<UserAddr> {
     let space = &loaded.space;
     let base_usize = (USER_STACK_TOP
@@ -227,14 +294,14 @@ pub fn setup_user_stack(loaded: &LoadedElf, argv: &[&str]) -> Option<UserAddr> {
     write(cursor, &0u64.to_le_bytes())?;
     cursor = cursor.checked_add(8)?;
 
-    let auxv: [(u64, u64); 18] = [
-        (3, loaded.phdr.as_usize() as u64),
+    let auxv = [
+        (3u64, loaded.phdr.as_usize() as u64),
         (4, u64::from(loaded.phentsize)),
         (5, u64::from(loaded.phnum)),
         (6, PAGE_SIZE as u64),
-        (7, 0),
+        (7, loaded.base.as_usize() as u64),
         (8, 0),
-        (9, loaded.entry.as_usize() as u64),
+        (9, loaded.main_entry.as_usize() as u64),
         (11, 0),
         (12, 0),
         (13, 0),

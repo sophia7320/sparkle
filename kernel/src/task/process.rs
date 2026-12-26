@@ -214,7 +214,8 @@ static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>> = spin::Lazy::new(||
 
 fn load_init() -> Option<(LoadedElf, UserAddr)> {
     let bytes = with_vfs(|vfs| vfs.read_file("/init"))??;
-    let loaded = load_elf(&bytes)?;
+    let mut read_file = |path: &str| with_vfs(|vfs| vfs.read_file(path)).flatten();
+    let loaded = load_elf(&bytes, &mut read_file)?;
     let sp = setup_user_stack(&loaded, &["/init"])?;
     Some((loaded, sp))
 }
@@ -987,7 +988,8 @@ pub fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
             .flatten()
             .ok_or(Errno::ENOENT)?;
     }
-    let loaded = load_elf(&bytes).ok_or(Errno::EINVAL)?;
+    let mut read_file = |path: &str| with_vfs(|vfs| vfs.read_file(path)).flatten();
+    let loaded = load_elf(&bytes, &mut read_file).ok_or(Errno::EINVAL)?;
     let fallback = load_path.rsplit('/').next().unwrap_or(&load_path);
     let sp = if args.is_empty() {
         setup_user_stack(&loaded, &[fallback]).ok_or(Errno::ENOMEM)?
