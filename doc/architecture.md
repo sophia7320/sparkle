@@ -97,7 +97,10 @@
 
 - 页表单层抽象：地址空间以页表作为唯一映射结构，不引入 VMA 树；映射属性、所有权、COW、dirty 等状态存放在 per-PTE metadata 中。
 - 页表页描述符：每个页表页对应一个描述符，保存页表页的 `FrameTracker`、per-PTE metadata 数组及一把 `RwLock`。
-- 锁协议：遍历页表时对路径上的页表页持读锁；修改目标 PTE 时在目标页表页写锁下完成。锁按页表层级顺序获取，持锁期间禁止分配内存、阻塞或进入用户态拷贝。
+- 锁协议（页表页）：遍历页表时对路径上的页表页持读锁；修改目标 PTE 时在目标页表页写锁下完成。锁按页表层级顺序获取，持锁期间禁止分配内存、阻塞或进入用户态拷贝。
+- 内容页帧锁：`ostd::mm::frame_lock` 维护按物理页框号直接索引的全局 `RwLock` 表，表项数量由物理页池大小决定，在 `ostd::mm::init` 中按 `ram_range()` 初始化；索引计算公式为 `(phys - pool_base) / PAGE_SIZE`，运行时无分配、无查表。
+- 用户内存访问锁顺序：先在页表页读锁下解析 PTE 并 `clone` `FrameTracker`，释放页表页锁；再按 PFN 排序去重获取内容页帧读/写 guard，最后在闭包中运行；写访问期间不允许同一缓冲区出现重复 PFN，以避免两个可变切片别名同一物理页。
+- 内容页帧锁只保护页框内容；页表页内容、PTE 与 `PteMeta` 仍由页表页锁保护。帧生命周期由 `FrameTracker` 的 `Arc` 维持，锁表不负责分配或回收。
 - `FrameTracker`：物理页 RAII 所有权句柄，非 `Copy`/`Clone`，记录向 buddy 向上取整后的页数，`Drop` 时精确归还；所有权转移使用 `leak`/`into_raw`。用户页的生命周期由对应 PTE metadata 持有。
 - 用户内存访问：不向调用者暴露物理地址；翻译结果必须是带页锁的 guard，或在 guard 内完成拷贝。类型转换属于 `ostd` 之外。返回多个切片时按页分段，不允许跨切片直接 cast。
 - 当前实现已具备 `FrameTracker` 与页锁基础；`AddressSpace` 迁移到页表页描述符、per-PTE metadata 以及移除临时映射记录仍待完成，`PageTable::translated_byte_buffer*` 的裸切片接口仅作为 HAL 内部的 `unsafe` 低层接口保留。
