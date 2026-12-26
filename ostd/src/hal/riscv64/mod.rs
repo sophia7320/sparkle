@@ -7,6 +7,11 @@ pub(crate) mod trap;
 
 pub use trap::TrapFrame;
 pub(crate) use trap::{enter_user_root, switch_root};
+pub(crate) mod signal;
+pub use signal::{
+    RT_SIGFRAME_SIZE, RT_SIGFRAME_UC_OFFSET, SIGRETURN_TRAMPOLINE_BYTES, SIGRETURN_TRAMPOLINE_VA,
+    decode_rt_sigframe, encode_rt_sigframe,
+};
 
 /// Whether this target implements user-mode execution.
 pub const USER_MODE_SUPPORTED: bool = true;
@@ -100,6 +105,9 @@ pub fn exit(_code: i32) -> ! {
 
 const TIMEBASE_HZ: u64 = 10_000_000;
 const BOOT_TIME_OFFSET_US: u64 = 1_000_000;
+const SIE_STIE: usize = 1 << 5;
+const SBI_EXT_TIME: usize = 0x5449_4D45;
+const SBI_TIME_SET_TIMER: usize = 0;
 
 fn read_time() -> u64 {
     let ticks: u64;
@@ -127,6 +135,42 @@ pub fn busy_wait_ms(ms: u64) {
     while read_time() < deadline {
         core::hint::spin_loop();
     }
+}
+
+fn sbi_set_timer(ticks: u64) {
+    // SAFETY: `ecall` issues the SBI TIME extension call with the documented
+    // register ABI; `a0`/`a1` are return registers and `ticks` occupies `a0`.
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            in("a7") SBI_EXT_TIME,
+            in("a6") SBI_TIME_SET_TIMER,
+            inlateout("a0") ticks as usize => _,
+            lateout("a1") _,
+            options(nostack)
+        );
+    }
+}
+
+/// Enables supervisor timer interrupts on the local hart.
+pub fn enable_timer_interrupt() {
+    // SAFETY: setting `sie.STIE` enables the supervisor timer interrupt source.
+    unsafe {
+        core::arch::asm!("csrs sie, {bits}", bits = in(reg) SIE_STIE, options(nostack));
+    }
+}
+
+/// Acknowledges a supervisor timer interrupt by disarming the timer.
+///
+/// The caller must call [`set_next_timer_after_us`] to arm the next deadline.
+pub fn acknowledge_timer_interrupt() {
+    sbi_set_timer(u64::MAX);
+}
+
+/// Programs the supervisor timer to fire after `delta_us` microseconds.
+pub fn set_next_timer_after_us(delta_us: u64) {
+    let ticks = delta_us.saturating_mul(TIMEBASE_HZ) / 1_000_000;
+    sbi_set_timer(read_time().saturating_add(ticks.max(1)));
 }
 
 /// Flushes non-global TLB entries for the local hart.

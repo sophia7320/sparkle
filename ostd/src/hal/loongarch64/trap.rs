@@ -7,6 +7,9 @@ use crate::mm::{PhysAddr, UserAddr};
 use super::flush_tlb;
 
 const CSR_ESTAT_ECODE_SYSCALL: usize = 0x0b;
+const ESTAT_TIMER_INTERRUPT: usize = 1 << 11;
+const PRMD_PIE: usize = 1 << 2;
+const REG_RA: usize = 1;
 const REG_TP: usize = 2;
 const REG_SP: usize = 3;
 const REG_A0: usize = 4;
@@ -43,6 +46,11 @@ impl TrapFrame {
         ecode == 0x2 || ecode == 0x4
     }
 
+    /// True when this trap was caused by a timer interrupt.
+    pub fn is_timer_interrupt(&self) -> bool {
+        self.estat & ESTAT_TIMER_INTERRUPT != 0
+    }
+
     pub fn syscall_number(&self) -> usize {
         self.regs[REG_A7]
     }
@@ -60,6 +68,72 @@ impl TrapFrame {
 
     pub fn set_syscall_return(&mut self, value: isize) {
         self.regs[REG_A0] = value as usize;
+    }
+
+    /// Returns syscall argument `index` (`a0`..`a5`), or `None` out of range.
+    pub fn syscall_arg(&self, index: usize) -> Option<usize> {
+        self.syscall_args().get(index).copied()
+    }
+
+    /// Sets syscall argument `index` (`a0`..`a5`); returns false out of range.
+    pub fn set_syscall_arg(&mut self, index: usize, value: usize) -> bool {
+        if index >= 6 {
+            return false;
+        }
+        self.regs[REG_A0 + index] = value;
+        true
+    }
+
+    /// Returns saved general-purpose register `index` (`r0`..`r31`).
+    pub fn reg(&self, index: usize) -> Option<usize> {
+        self.regs.get(index).copied()
+    }
+
+    /// Sets saved general-purpose register `index` (`r1`..`r31`); returns false
+    /// out of range or for `r0`.
+    pub fn set_reg(&mut self, index: usize, value: usize) -> bool {
+        if index == 0 {
+            return false;
+        }
+        let Some(slot) = self.regs.get_mut(index) else {
+            return false;
+        };
+        *slot = value;
+        true
+    }
+
+    /// Returns the saved user stack pointer (`sp`).
+    pub fn sp(&self) -> UserAddr {
+        UserAddr::from_usize(self.regs[REG_SP])
+    }
+
+    /// Sets the saved user stack pointer (`sp`).
+    pub fn set_sp(&mut self, sp: UserAddr) {
+        self.regs[REG_SP] = sp.as_usize();
+    }
+
+    /// Returns the saved user return address (`ra`).
+    pub fn ra(&self) -> UserAddr {
+        UserAddr::from_usize(self.regs[REG_RA])
+    }
+
+    /// Sets the saved user return address (`ra`).
+    pub fn set_ra(&mut self, ra: UserAddr) {
+        self.regs[REG_RA] = ra.as_usize();
+    }
+
+    /// Replaces the user program counter (`era`).
+    pub fn set_sepc(&mut self, pc: UserAddr) {
+        self.era = pc.as_usize();
+    }
+
+    /// Enables or disables interrupts after `ertn` returns to user mode.
+    pub fn set_user_interrupts_enabled(&mut self, enabled: bool) {
+        if enabled {
+            self.prmd |= PRMD_PIE;
+        } else {
+            self.prmd &= !PRMD_PIE;
+        }
     }
 
     pub fn advance_sepc(&mut self, bytes: usize) {
@@ -92,8 +166,8 @@ impl TrapFrame {
         self.regs = [0; 32];
         self.regs[REG_SP] = stack_pointer.as_usize();
         self.era = entry.as_usize();
-        // PRMD.PPLV = 3 (user mode), PIE = 0.
-        self.prmd = 0b11;
+        // PRMD.PPLV = 3 (user mode), PIE = 1 (interrupts enabled).
+        self.prmd = 0b111;
         self.estat = 0;
         self.badv = 0;
     }
@@ -246,7 +320,7 @@ __sparkle_enter_user_root:
     dbar 0
     ibar 0
     csrwr $a1, 0x6
-    li.d $t0, 3
+    li.d $t0, 7
     csrwr $t0, 0x1
     move $sp, $a2
     move $ra, $zero

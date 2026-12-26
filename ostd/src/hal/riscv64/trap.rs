@@ -107,8 +107,15 @@ __sparkle_trap_stack_top:
 );
 
 const SCAUSE_ECALL_FROM_U: usize = 8;
-/// `sstatus` bits cleared before entering U-mode: SIE, SPIE, SPP, and SUM.
-const SSTATUS_USER_CLEAR: usize = (1 << 1) | (1 << 5) | (1 << 8) | (1 << 18);
+const SCAUSE_INTERRUPT: usize = 1 << 63;
+const SCAUSE_SUPERVISOR_TIMER: usize = 5;
+const SSTATUS_SIE: usize = 1 << 1;
+const SSTATUS_SPIE: usize = 1 << 5;
+const SSTATUS_SPP: usize = 1 << 8;
+const SSTATUS_SUM: usize = 1 << 18;
+/// `sstatus` bits cleared before entering U-mode: SIE, SPP, and SUM.
+const SSTATUS_USER_CLEAR: usize = SSTATUS_SIE | SSTATUS_SPP | SSTATUS_SUM;
+const REG_RA: usize = 1;
 const REG_SP: usize = 2;
 const REG_TP: usize = 4;
 const REG_A0: usize = 10;
@@ -143,6 +150,12 @@ impl TrapFrame {
         self.scause == 15
     }
 
+    /// True when this trap was caused by a supervisor timer interrupt.
+    pub fn is_timer_interrupt(&self) -> bool {
+        self.scause & SCAUSE_INTERRUPT != 0
+            && self.scause & !SCAUSE_INTERRUPT == SCAUSE_SUPERVISOR_TIMER
+    }
+
     pub fn syscall_number(&self) -> usize {
         self.regs[REG_SYSCALL_NUM]
     }
@@ -160,6 +173,72 @@ impl TrapFrame {
 
     pub fn set_syscall_return(&mut self, value: isize) {
         self.regs[REG_A0] = value as usize;
+    }
+
+    /// Returns syscall argument `index` (`a0`..`a5`), or `None` out of range.
+    pub fn syscall_arg(&self, index: usize) -> Option<usize> {
+        self.syscall_args().get(index).copied()
+    }
+
+    /// Sets syscall argument `index` (`a0`..`a5`); returns false out of range.
+    pub fn set_syscall_arg(&mut self, index: usize, value: usize) -> bool {
+        if index >= 6 {
+            return false;
+        }
+        self.regs[REG_A0 + index] = value;
+        true
+    }
+
+    /// Returns saved general-purpose register `index` (`x0`..`x31`).
+    pub fn reg(&self, index: usize) -> Option<usize> {
+        self.regs.get(index).copied()
+    }
+
+    /// Sets saved general-purpose register `index` (`x1`..`x31`); returns false
+    /// out of range or for `x0`.
+    pub fn set_reg(&mut self, index: usize, value: usize) -> bool {
+        if index == 0 {
+            return false;
+        }
+        let Some(slot) = self.regs.get_mut(index) else {
+            return false;
+        };
+        *slot = value;
+        true
+    }
+
+    /// Returns the saved user stack pointer (`sp`).
+    pub fn sp(&self) -> UserAddr {
+        UserAddr::from_usize(self.regs[REG_SP])
+    }
+
+    /// Sets the saved user stack pointer (`sp`).
+    pub fn set_sp(&mut self, sp: UserAddr) {
+        self.regs[REG_SP] = sp.as_usize();
+    }
+
+    /// Returns the saved user return address (`ra`).
+    pub fn ra(&self) -> UserAddr {
+        UserAddr::from_usize(self.regs[REG_RA])
+    }
+
+    /// Sets the saved user return address (`ra`).
+    pub fn set_ra(&mut self, ra: UserAddr) {
+        self.regs[REG_RA] = ra.as_usize();
+    }
+
+    /// Replaces the user program counter (`sepc`).
+    pub fn set_sepc(&mut self, pc: UserAddr) {
+        self.sepc = pc.as_usize();
+    }
+
+    /// Enables or disables interrupts after `sret` returns to user mode.
+    pub fn set_user_interrupts_enabled(&mut self, enabled: bool) {
+        if enabled {
+            self.sstatus |= SSTATUS_SPIE;
+        } else {
+            self.sstatus &= !SSTATUS_SPIE;
+        }
     }
 
     pub fn advance_sepc(&mut self, bytes: usize) {
@@ -194,6 +273,8 @@ impl TrapFrame {
         self.sepc = entry.as_usize();
         self.scause = 0;
         self.stval = 0;
+        let user_bits = SSTATUS_SIE | SSTATUS_SPIE | SSTATUS_SPP | SSTATUS_SUM;
+        self.sstatus = (self.sstatus & !user_bits) | SSTATUS_SPIE;
     }
 
     pub fn cause(&self) -> usize {
@@ -239,7 +320,7 @@ pub fn enter_user_root(root_phys_addr: PhysAddr, entry: UserAddr, stack_top: Use
     unsafe {
         core::arch::asm!("csrr {sstatus}, sstatus", sstatus = out(reg) sstatus);
     }
-    let new_sstatus = sstatus & !SSTATUS_USER_CLEAR;
+    let new_sstatus = (sstatus & !SSTATUS_USER_CLEAR) | SSTATUS_SPIE;
     // SAFETY: the trap entry symbol and trap stack top are linked into this
     // crate; `sret` transfers control to the prepared user entry point.
     unsafe {

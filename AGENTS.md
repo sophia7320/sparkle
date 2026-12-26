@@ -51,7 +51,7 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 - 内核输出测试结果后必须主动关机（riscv64 通过 SBI SRST，loongarch64 通过 ACPI GED S5），使 QEMU 进程退出。
 - 评测 clone 仓库时会过滤所有隐藏文件与目录；构建不得依赖 `.cargo` 等隐藏目录，如确需使用需改名并在 Makefile 中处理。
 - 构建期间禁止在线下载依赖，禁止提交二进制第三方库；第三方库必须以源码形式随仓库提交。
-- 当前内核支持 riscv64 与 loongarch64 启动、用户态执行、多级页表与 trap、内存/进程/VFS 系统调用及内嵌 `/init` 测试驱动；`basic`、`busybox`、`lua` 测试组由 `official-test` 流程覆盖。
+- 当前内核支持 riscv64 与 loongarch64 启动、用户态执行、多级页表与 trap、需求分页匿名 `mmap`、线程共享地址空间与生命周期、loopback IPv4/IPv6 TCP/UDP（`iperf` 6/6）、内存/进程/VFS 系统调用及内嵌 `/init` 测试驱动；`basic`、`busybox`、`lua` 测试组由 `official-test` 流程覆盖，`libcbench` 测例通过；`virtio-net` 仅实现设备探测、特性协商与队列基础，尚未接入网络栈。
 
 ## 目录结构
 
@@ -82,9 +82,9 @@ sparkle/
 │       ├── sync.rs         # 自旋 RwLock、Mutex 与 SingleHart
 │       └── mmio.rs         # volatile MMIO 访问
 ├── console/                # 共享控制台格式化 crate（sparkle-console，print!/println!）
-├── virtio/                 # 独立 virtio 协议/队列/块设备库，定义 DmaBuffer、Transport trait，不依赖 ostd
+├── virtio/                 # 独立 virtio 协议/队列/块设备与网络设备基础库，定义 DmaBuffer、Transport trait，不依赖 ostd
 ├── tests/                  # 独立自测 crate（sparkle-tests，提供测试库与 sparkle-test-kernel 测试内核）
-│   ├── src/                # 页分配器、block 正确性与 ext4 冒烟测试；main.rs 为测试内核入口
+│   ├── src/                # 页分配器、frame-lock/COW 回归、block 正确性与 ext4 冒烟测试；main.rs 为测试内核入口
 │   └── user/               # 内嵌用户态 /init（init.c/init_start.S）与 hello.S 冒烟程序
 ├── syscall-macros/         # 过程宏 crate（syscall_api / syscall 注解注册与分派）
 ├── vendor/                 # 离线第三方依赖（含 ext4-view、buddy_system_allocator 等）
@@ -96,10 +96,11 @@ sparkle/
         ├── logging.rs      # 基于 log 的控制台日志
         ├── panic.rs        # panic handler（打印后主动关机）
         ├── trap.rs         # 用户 trap 策略与 syscall 分派入口（TrapFrame 布局在 ostd::hal）
-        ├── driver/         # 硬件驱动实现：virtio 传输（实现 virtio::Transport）与 DMA 适配
-        ├── fs/             # 文件系统：ext4_view 适配、VFS、fs_impls（overlay/mem/procfs/devfs/root）；api 模块
+        ├── driver/         # 硬件驱动实现：virtio-blk/net 传输（实现 virtio::Transport）与 DMA 适配
+        ├── fs/             # 文件系统：ext4_view 适配、VFS（含 truncate）、fs_impls（overlay/mem/procfs/devfs/root）；api 模块
         ├── mm/             # 内存管理：全局分配器与物理页初始化；api 模块
-        ├── task/           # TaskManager、进程调度、ELF64 与用户栈加载；api 模块
+        ├── net/            # loopback IPv4/IPv6 TCP/UDP 网络栈与 socket/poll 系统调用；api.rs
+        ├── task/           # TaskManager、SharedSpace/MmState、进程调度、ELF64 与用户栈加载；api 模块
         ├── hal/            # 硬件抽象 facade（转发 ostd::hal）；api 模块
         ├── sync/           # 同步原语；api 模块
         └── syscall/        # 系统调用参数类型、中央 dispatch 与宏导出；api 模块

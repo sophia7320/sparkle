@@ -55,3 +55,9 @@ pub fn pci_ecam() -> Option<(PhysAddr, usize)> {
 pub fn pci_mmio_window() -> Option<(PhysAddr, usize)> {
     None
 }
+
+pub fn enable_timer_interrupt() {}
+
+pub fn acknowledge_timer_interrupt() {}
+
+pub fn set_next_timer_after_us(_delta_us: u64) {}

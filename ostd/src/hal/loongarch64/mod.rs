@@ -7,6 +7,11 @@ pub(crate) mod trap;
 
 pub use trap::TrapFrame;
 pub(crate) use trap::{enter_user_root, switch_root};
+pub(crate) mod signal;
+pub use signal::{
+    RT_SIGFRAME_SIZE, RT_SIGFRAME_UC_OFFSET, SIGRETURN_TRAMPOLINE_BYTES, SIGRETURN_TRAMPOLINE_VA,
+    decode_rt_sigframe, encode_rt_sigframe,
+};
 
 /// Whether this target implements user-mode execution.
 pub const USER_MODE_SUPPORTED: bool = true;
@@ -195,6 +200,17 @@ pub fn busy_wait_ms(ms: u64) {
         core::hint::spin_loop();
     }
 }
+
+// shortcut: LoongArch timer interrupt control is a stub, upgrade when LoongArch
+// timer delivery is required.
+/// Enables timer interrupts on the local hart.
+pub fn enable_timer_interrupt() {}
+
+/// Acknowledges a pending timer interrupt.
+pub fn acknowledge_timer_interrupt() {}
+
+/// Programs the timer to fire after `delta_us` microseconds.
+pub fn set_next_timer_after_us(_delta_us: u64) {}
 
 /// Flushes all local TLB entries.
 pub fn flush_tlb() {

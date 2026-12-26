@@ -3,7 +3,9 @@
 mod mmio;
 mod pci;
 
-pub use virtio::{BlockError, SECTOR_SIZE};
+pub use virtio::{
+    BlockError, MAX_PACKET_SIZE, NetError, PacketIo, RX_BUFFER_COUNT, SECTOR_SIZE, TX_BUFFER_COUNT,
+};
 
 /// DMA buffer adapter implementing [`virtio::DmaBuffer`] over `ostd::dma::DmaBuffer`.
 pub struct DmaBuffer(ostd::dma::DmaBuffer);
