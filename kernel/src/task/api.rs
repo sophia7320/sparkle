@@ -22,16 +22,12 @@ mod handlers {
 
     #[syscall(Exit, 93)]
     pub fn sys_exit(args: &SyscallArgs) -> SyscallResult {
-        {
-            crate::task::process::exit_current(args.args[0] as i32)
-        }
+        { crate::task::process::exit_current(args.args[0] as i32) }
     }
 
     #[syscall(ExitGroup, 94)]
     pub fn sys_exit_group(args: &SyscallArgs) -> SyscallResult {
-        {
-            crate::task::process::exit_current(args.args[0] as i32)
-        }
+        { crate::task::process::exit_current(args.args[0] as i32) }
     }
 
     #[syscall(SchedYield, 124)]
@@ -62,7 +58,9 @@ mod handlers {
             else {
                 return Err(Errno::EFAULT);
             };
-            crate::task::process::execve_current(&path)
+            let argv = crate::syscall::read_user_argv(ostd::mm::UserAddr::from_usize(args.args[1]))
+                .ok_or(Errno::EFAULT)?;
+            crate::task::process::execve_current(&path, &argv)
         }
     }
 
@@ -121,6 +119,132 @@ mod handlers {
         }
     }
 
+    #[syscall(GetUid, 174)]
+    pub fn sys_getuid(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(GetEuid, 175)]
+    pub fn sys_geteuid(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(GetGid, 176)]
+    pub fn sys_getgid(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(GetEgid, 177)]
+    pub fn sys_getegid(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(SetUid, 146)]
+    pub fn sys_setuid(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(SetGid, 144)]
+    pub fn sys_setgid(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(SetReUid, 145)]
+    pub fn sys_setreuid(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(SetReGid, 143)]
+    pub fn sys_setregid(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(SetResUid, 147)]
+    pub fn sys_setresuid(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(SetResGid, 149)]
+    pub fn sys_setresgid(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(SetTidAddress, 96)]
+    pub fn sys_set_tid_address(_args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::current_pid()
+    }
+
+    #[syscall(SetRobustList, 99)]
+    pub fn sys_set_robust_list(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(RtSigaction, 134)]
+    pub fn sys_rt_sigaction(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(RtSigprocmask, 135)]
+    pub fn sys_rt_sigprocmask(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(RtSigreturn, 139)]
+    pub fn sys_rt_sigreturn(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(ClockGettime, 113)]
+    pub fn sys_clock_gettime(args: &SyscallArgs) -> SyscallResult {
+        let now = ostd::hal::current_time_us();
+        let mut buf = [0u8; 16];
+        buf[..8].copy_from_slice(&(now / 1_000_000).to_le_bytes());
+        buf[8..].copy_from_slice(&((now % 1_000_000) * 1_000).to_le_bytes());
+        crate::mm::copy_to_user(ostd::mm::UserAddr::from_usize(args.args[1]), &buf)?;
+        Ok(0)
+    }
+
+    #[syscall(ClockGetres, 114)]
+    pub fn sys_clock_getres(args: &SyscallArgs) -> SyscallResult {
+        let mut buf = [0u8; 16];
+        buf[8..].copy_from_slice(&1u64.to_le_bytes());
+        crate::mm::copy_to_user(ostd::mm::UserAddr::from_usize(args.args[1]), &buf)?;
+        Ok(0)
+    }
+
+    #[syscall(Prlimit64, 261)]
+    pub fn sys_prlimit64(args: &SyscallArgs) -> SyscallResult {
+        if args.args[3] != 0 {
+            let mut buf = [0u8; 16];
+            buf[..8].copy_from_slice(&1024u64.to_le_bytes());
+            buf[8..].copy_from_slice(&1024u64.to_le_bytes());
+            crate::mm::copy_to_user(ostd::mm::UserAddr::from_usize(args.args[3]), &buf)?;
+        }
+        Ok(0)
+    }
+
+    #[syscall(GetRandom, 278)]
+    pub fn sys_getrandom(args: &SyscallArgs) -> SyscallResult {
+        let addr = ostd::mm::UserAddr::from_usize(args.args[0]);
+        let len = args.args[1];
+        let mut seed = ostd::hal::current_time_us() as u64 ^ 0x9e37_79b9_7f4a_7c15;
+        let mut offset = 0usize;
+        let mut chunk = [0u8; 256];
+        while offset < len {
+            let want = core::cmp::min(len - offset, chunk.len());
+            for byte in &mut chunk[..want] {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                *byte = seed as u8;
+            }
+            let va = ostd::mm::MemoryAddr::checked_add(addr, offset).ok_or(Errno::EFAULT)?;
+            crate::mm::copy_to_user(va, &chunk[..want])?;
+            offset += want;
+        }
+        Ok(len as isize)
+    }
+
     #[syscall(Nanosleep, 101)]
     pub fn sys_nanosleep(args: &SyscallArgs) -> SyscallResult {
         {
@@ -139,9 +263,7 @@ mod handlers {
             if usec >= 1_000_000 {
                 return Err(Errno::EINVAL);
             }
-            let ms = sec
-                .saturating_mul(1000)
-                .saturating_add(usec / 1000);
+            let ms = sec.saturating_mul(1000).saturating_add(usec / 1000);
             ostd::hal::busy_wait_ms(ms);
             Ok(0)
         }

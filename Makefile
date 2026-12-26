@@ -49,7 +49,13 @@ endif
 OFFICIAL_MEM ?= 256M
 OFFICIAL_SMP ?= 1
 OFFICIAL_TIMEOUT ?= 60
+OFFICIAL_IMG_SIZE ?= 128M
 OFFICIAL_LOG := target/official-$(OFFICIAL_ARCH).log
+ifeq ($(OFFICIAL_ARCH),riscv64)
+OFFICIAL_ROOT_SRC ?= testsuite/root
+else
+OFFICIAL_ROOT_SRC ?= testsuite/root-$(OFFICIAL_ARCH)
+endif
 OFFICIAL_TEST_RUNNER ?= testsuite/basic/user/src/oscomp/test_runner.py
 
 BLOCK_TEST_IMG_rv := target/block-test-rv.img
@@ -166,18 +172,24 @@ basic-smoke: vendor-restore
 		test $$(echo "$$out" | grep -c '^Testing ') -eq 32
 
 # Official test disk layout and exact QEMU command line from the contest instructions.
+# When testsuite/root exists it is copied as-is (all groups); otherwise basic-only fallback.
 official-image:
 	rm -rf $(OFFICIAL_ROOT)
-	mkdir -p $(OFFICIAL_ROOT)/basic
-	cp -r $(OFFICIAL_BASIC_DIR)/. $(OFFICIAL_ROOT)/basic/
-	printf '%s\n' \
-		'./busybox echo "#### OS COMP TEST GROUP START basic ####"' \
-		'cd ./basic' \
-		'./run-all.sh' \
-		'cd ..' \
-		'./busybox echo "#### OS COMP TEST GROUP END basic ####"' \
-		> $(OFFICIAL_ROOT)/basic_testcode.sh
-	truncate -s 32M $(OFFICIAL_IMG)
+	mkdir -p $(OFFICIAL_ROOT)
+	if [ -d "$(OFFICIAL_ROOT_SRC)" ]; then \
+		cp -a "$(OFFICIAL_ROOT_SRC)/." $(OFFICIAL_ROOT)/; \
+	else \
+		mkdir -p $(OFFICIAL_ROOT)/basic; \
+		cp -r $(OFFICIAL_BASIC_DIR)/. $(OFFICIAL_ROOT)/basic/; \
+		printf '%s\n' \
+			'./busybox echo "#### OS COMP TEST GROUP START basic ####"' \
+			'cd ./basic' \
+			'./run-all.sh' \
+			'cd ..' \
+			'./busybox echo "#### OS COMP TEST GROUP END basic ####"' \
+			> $(OFFICIAL_ROOT)/basic_testcode.sh; \
+	fi
+	truncate -s $(OFFICIAL_IMG_SIZE) $(OFFICIAL_IMG)
 	mkfs.ext4 -q -F -d $(OFFICIAL_ROOT) $(OFFICIAL_IMG)
 
 official-test: all official-image
@@ -189,13 +201,12 @@ official-test: all official-image
 		-icount shift=3,align=off,sleep=off -rtc base=utc,clock=vm \
 		$(OFFICIAL_X1) </dev/null 2>&1; echo $$? > $(OFFICIAL_LOG).status ) | tee $(OFFICIAL_LOG); \
 	status=$$(cat $(OFFICIAL_LOG).status); rm -f $(OFFICIAL_LOG).status; \
-	test $$status -eq 0 && \
-	grep -q "#### OS COMP TEST GROUP START basic ####" $(OFFICIAL_LOG) && \
-	grep -q "#### OS COMP TEST GROUP END basic ####" $(OFFICIAL_LOG) && \
-	grep -q "getpid success." $(OFFICIAL_LOG) && \
-	test $$(grep -c '^Testing ' $(OFFICIAL_LOG)) -eq 32
-	@python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_LOG) | tee $(OFFICIAL_LOG).json
-	@python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_LOG).json
+	test $$status -eq 0
+	@python3 -c 'import re,sys; s=open(sys.argv[1]).read(); st=re.findall(r"#### OS COMP TEST GROUP START (\S+) ####", s); en=re.findall(r"#### OS COMP TEST GROUP END (\S+) ####", s); assert st, "no test groups executed"; assert st == en, f"group markers mismatch: {st} vs {en}"; print("official groups:", ", ".join(st))' $(OFFICIAL_LOG)
+	@if grep -q "GROUP START basic" $(OFFICIAL_LOG); then \
+		python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_LOG) | tee $(OFFICIAL_LOG).json; \
+		python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_LOG).json; \
+	fi
 
 clean:
 	$(CARGO) clean

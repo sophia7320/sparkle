@@ -6,10 +6,10 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use ostd::mm::{AddressSpace, MemoryAddr, PAGE_SIZE, UserAddr, UserPerm};
 use ostd::hal::TrapFrame;
-use ostd::task::enter_user_root_phys;
+use ostd::mm::{AddressSpace, MemoryAddr, PAGE_SIZE, UserAddr, UserPerm};
 use ostd::sync::Mutex;
+use ostd::task::enter_user_root_phys;
 
 use crate::fs::vfs::{normalize, with_vfs};
 use crate::syscall::{Errno, SyscallResult};
@@ -19,10 +19,7 @@ const MMAP_BASE: UserAddr = UserAddr::from_usize(0x0000_0000_4000_0000);
 const MAX_FDS: usize = 1024;
 
 fn align_up_page(addr: UserAddr) -> Option<UserAddr> {
-    let aligned = addr
-        .as_usize()
-        .checked_add(PAGE_SIZE - 1)?
-        & !(PAGE_SIZE - 1);
+    let aligned = addr.as_usize().checked_add(PAGE_SIZE - 1)? & !(PAGE_SIZE - 1);
     Some(UserAddr::from_usize(aligned))
 }
 
@@ -49,7 +46,14 @@ pub enum FdKind {
 pub enum ProcState {
     Runnable,
     WaitingChild,
+    WaitingPipe,
     Zombie,
+}
+
+pub struct PipeWait {
+    pub id: usize,
+    pub addr: UserAddr,
+    pub len: usize,
 }
 
 pub struct Process {
@@ -66,6 +70,7 @@ pub struct Process {
     pub mmap_next: UserAddr,
     pub wait_pid: i32,
     pub wait_addr: UserAddr,
+    pub pending_pipe: Option<PipeWait>,
     pub resched: bool,
     pub jump_to_user: bool,
     pub priority: i32,
@@ -99,6 +104,7 @@ impl Process {
             mmap_next: MMAP_BASE,
             wait_pid: 0,
             wait_addr: UserAddr::default(),
+            pending_pipe: None,
             resched: false,
             jump_to_user: false,
             priority: 0,
@@ -117,6 +123,26 @@ impl Process {
         self.fds.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         let index = self.fds.len();
         self.fds.push(Some(kind));
+        Ok(index)
+    }
+
+    pub fn alloc_fd_from(&mut self, min: usize, kind: FdKind) -> Result<usize, Errno> {
+        if min >= MAX_FDS {
+            return Err(Errno::EMFILE);
+        }
+        if let Some(index) = (min..self.fds.len()).find(|&index| self.fds[index].is_none()) {
+            self.fds[index] = Some(kind);
+            return Ok(index);
+        }
+        let index = core::cmp::max(min, self.fds.len());
+        if index >= MAX_FDS {
+            return Err(Errno::EMFILE);
+        }
+        self.fds
+            .try_reserve(index + 1 - self.fds.len())
+            .map_err(|_| Errno::ENOMEM)?;
+        self.fds.resize(index + 1, None);
+        self.fds[index] = Some(kind);
         Ok(index)
     }
 
@@ -144,9 +170,7 @@ impl Process {
         }
         if self.fds.len() <= fd {
             let needed = fd + 1 - self.fds.len();
-            self.fds
-                .try_reserve(needed)
-                .map_err(|_| Errno::ENOMEM)?;
+            self.fds.try_reserve(needed).map_err(|_| Errno::ENOMEM)?;
             self.fds.resize(fd + 1, None);
         }
         self.fds[fd] = Some(kind);
@@ -184,8 +208,7 @@ pub struct TaskManager {
     pub next_seq: u64,
 }
 
-static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>> =
-    spin::Lazy::new(|| Mutex::new(None));
+static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>> = spin::Lazy::new(|| Mutex::new(None));
 
 fn load_init() -> Option<(LoadedElf, UserAddr)> {
     let bytes = with_vfs(|vfs| vfs.read_file("/init"))??;
@@ -418,6 +441,7 @@ pub fn fork_current(new_sp: Option<UserAddr>) -> SyscallResult {
         mmap_next,
         wait_pid: 0,
         wait_addr: UserAddr::default(),
+        pending_pipe: None,
         resched: false,
         jump_to_user: false,
         priority,
@@ -435,6 +459,104 @@ fn wait_status(code: i32) -> [u8; 4] {
     (((code & 0xff) as u32) << 8).to_le_bytes()
 }
 
+pub fn has_pipe_writer(id: usize) -> bool {
+    let guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_ref() else {
+        return false;
+    };
+    state.procs.values().any(|proc| {
+        proc.state != ProcState::Zombie
+            && proc
+                .fds
+                .iter()
+                .flatten()
+                .any(|kind| matches!(kind, FdKind::PipeWrite(writer) if *writer == id))
+    })
+}
+
+/// Marks the current process waiting for data from a pipe.
+pub fn wait_pipe_read(id: usize, addr: UserAddr, len: usize) -> bool {
+    if !has_pipe_writer(id) {
+        return false;
+    }
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return false;
+    };
+    let current = state.current;
+    let Some(proc) = state.procs.get_mut(&current) else {
+        return false;
+    };
+    proc.state = ProcState::WaitingPipe;
+    proc.pending_pipe = Some(PipeWait { id, addr, len });
+    true
+}
+
+/// Wakes the first reader waiting on `id` when data or writer EOF arrives.
+pub fn wake_pipe_readers(id: usize) {
+    let waiter = {
+        let guard = TASK_MANAGER.lock();
+        let Some(state) = guard.as_ref() else {
+            return;
+        };
+        state.procs.iter().find_map(|(&pid, proc)| {
+            if proc.state != ProcState::WaitingPipe {
+                return None;
+            }
+            let wait = proc.pending_pipe.as_ref()?;
+            if wait.id != id {
+                return None;
+            }
+            Some((pid, wait.addr, wait.len))
+        })
+    };
+    let Some((pid, addr, len)) = waiter else {
+        return;
+    };
+
+    let count = core::cmp::min(len, 4096);
+    let data = with_vfs(|vfs| {
+        let mut buf = alloc::vec![0u8; count];
+        let read = vfs.pipe_read(id, &mut buf)?;
+        buf.truncate(read);
+        Some(buf)
+    })
+    .flatten();
+    let Some(data) = data else {
+        return;
+    };
+    let eof = data.is_empty() && !has_pipe_writer(id);
+    if data.is_empty() && !eof {
+        return;
+    }
+
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return;
+    };
+    let Some(proc) = state.procs.get_mut(&pid) else {
+        return;
+    };
+    if !eof {
+        let written = proc
+            .space
+            .as_ref()
+            .is_some_and(|space| space.write_user(addr, &data));
+        if let Some(ctx) = proc.ctx.as_mut() {
+            ctx.set_syscall_return(if written {
+                data.len() as isize
+            } else {
+                Errno::EFAULT.as_isize()
+            });
+        }
+    } else if let Some(ctx) = proc.ctx.as_mut() {
+        ctx.set_syscall_return(0);
+    }
+    proc.state = ProcState::Runnable;
+    proc.pending_pipe = None;
+    state.enqueue(pid);
+}
+
 pub fn exit_current(code: i32) -> SyscallResult {
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
@@ -442,10 +564,17 @@ pub fn exit_current(code: i32) -> SyscallResult {
     };
     let current = state.current;
     let mut parent_pid = 0usize;
+    let mut closed_pipes = Vec::new();
     if let Some(proc) = state.procs.get_mut(&current) {
         proc.state = ProcState::Zombie;
         proc.exit_code = code & 0xff;
         proc.in_queue = false;
+        proc.pending_pipe = None;
+        for kind in proc.fds.drain(..).flatten() {
+            if let FdKind::PipeWrite(id) = kind {
+                closed_pipes.push(id);
+            }
+        }
         parent_pid = proc.ppid;
     }
     if parent_pid != 0 {
@@ -474,6 +603,10 @@ pub fn exit_current(code: i32) -> SyscallResult {
             state.procs.remove(&current);
             state.enqueue(parent_pid);
         }
+    }
+    drop(guard);
+    for id in closed_pipes {
+        wake_pipe_readers(id);
     }
     Ok(0)
 }
@@ -553,10 +686,9 @@ pub fn brk_current(addr: UserAddr) -> SyscallResult {
                 return Err(Errno::ENOMEM);
             };
             for page in (page.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
-                if !space.map_user_page(
-                    UserAddr::from_usize(page),
-                    UserPerm::READ | UserPerm::WRITE,
-                ) {
+                if !space
+                    .map_user_page(UserAddr::from_usize(page), UserPerm::READ | UserPerm::WRITE)
+                {
                     return Ok(proc.brk.as_usize() as isize);
                 }
             }
@@ -579,9 +711,7 @@ pub fn mmap_current(
         return Err(Errno::EINVAL);
     }
     let page_count = len.div_ceil(PAGE_SIZE);
-    let total = page_count
-        .checked_mul(PAGE_SIZE)
-        .ok_or(Errno::ENOMEM)?;
+    let total = page_count.checked_mul(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
     let perm = UserPerm::from_bits_truncate(prot as u8);
 
     let mut guard = TASK_MANAGER.lock();
@@ -653,15 +783,45 @@ pub fn munmap_current(addr: UserAddr, len: usize) -> SyscallResult {
     .ok_or(Errno::EINVAL)?
 }
 
-pub fn execve_current(path: &str) -> SyscallResult {
+pub fn mprotect_current(addr: UserAddr, len: usize, prot: usize) -> SyscallResult {
+    if !addr.is_aligned_4k() {
+        return Err(Errno::EINVAL);
+    }
+    if len == 0 {
+        return Ok(0);
+    }
+    let total = len
+        .checked_add(PAGE_SIZE - 1)
+        .map(|v| v & !(PAGE_SIZE - 1))
+        .ok_or(Errno::EINVAL)?;
+    let perm = UserPerm::from_bits_truncate(prot as u8);
+    with_current_process(|proc| {
+        let space = proc.space.as_mut().ok_or(Errno::EFAULT)?;
+        let end = addr.checked_add(total).ok_or(Errno::EINVAL)?;
+        for page in (addr.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
+            if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
+                return Err(Errno::EFAULT);
+            }
+        }
+        Ok(0)
+    })
+    .ok_or(Errno::EINVAL)?
+}
+
+pub fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
     let cwd = with_current_process(|proc| proc.cwd.clone()).unwrap_or_else(|| "/".to_string());
     let canonical = normalize(&cwd, path);
     let bytes = with_vfs(|vfs| vfs.read_file(&canonical))
         .flatten()
         .ok_or(Errno::ENOENT)?;
     let loaded = load_elf(&bytes).ok_or(Errno::EINVAL)?;
-    let arg0 = canonical.rsplit('/').next().unwrap_or(&canonical);
-    let sp = setup_user_stack(&loaded.space, &[arg0]).ok_or(Errno::ENOMEM)?;
+    let fallback = canonical.rsplit('/').next().unwrap_or(&canonical);
+    let sp = if argv.is_empty() {
+        setup_user_stack(&loaded.space, &[fallback]).ok_or(Errno::ENOMEM)?
+    } else {
+        let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+        setup_user_stack(&loaded.space, &args).ok_or(Errno::ENOMEM)?
+    };
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;

@@ -2,9 +2,9 @@
 
 pub mod api;
 
-pub use sparkle_syscall_macros::syscall_api;
 #[allow(unused_imports)]
 pub use sparkle_syscall_macros::syscall;
+pub use sparkle_syscall_macros::syscall_api;
 
 /// Arguments passed to a syscall handler.
 #[allow(dead_code)]
@@ -40,9 +40,7 @@ impl Errno {
 
 pub type SyscallResult = Result<isize, Errno>;
 
-pub fn read_user_cstring(
-    addr: ostd::mm::UserAddr,
-) -> Option<alloc::string::String> {
+pub fn read_user_cstring(addr: ostd::mm::UserAddr) -> Option<alloc::string::String> {
     use alloc::string::String;
     use ostd::mm::MemoryAddr;
     let mut bytes = alloc::vec::Vec::new();
@@ -54,6 +52,27 @@ pub fn read_user_cstring(
             return String::from_utf8(bytes).ok();
         }
         bytes.push(byte[0]);
+    }
+    None
+}
+
+/// Reads a NULL-terminated user argv array into owned strings.
+pub fn read_user_argv(addr: ostd::mm::UserAddr) -> Option<alloc::vec::Vec<alloc::string::String>> {
+    use alloc::vec::Vec;
+    use ostd::mm::MemoryAddr;
+    if addr.as_usize() == 0 {
+        return Some(Vec::new());
+    }
+    let mut argv = Vec::new();
+    for index in 0..32usize {
+        let mut raw = [0u8; 8];
+        let slot = addr.checked_add(index * 8)?;
+        crate::mm::copy_from_user(slot, &mut raw).ok()?;
+        let pointer = u64::from_le_bytes(raw) as usize;
+        if pointer == 0 {
+            return Some(argv);
+        }
+        argv.push(read_user_cstring(ostd::mm::UserAddr::from_usize(pointer))?);
     }
     None
 }

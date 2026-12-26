@@ -26,7 +26,7 @@
 - `kernel/src/main.rs`：定义二进制 `sparkle-kernel` 的入口 `kernel_main`：依次调用 `sparkle_kernel::logging::init()`、`sparkle_kernel::mm::init()`；当 `hal::USER_MODE_SUPPORTED` 为真时调用 `fs::init()` 与 `task::run_init()`，最后调用 `sparkle_kernel::hal::exit(0)`，返回类型为 `!`。
 - `tests/src/lib.rs`：提供 `run_page_allocator`、`run_block_correctness`、`run_ext4_smoke` 与 `run_disk_tests`；`run_disk_tests` 通过 `sparkle_kernel::driver::probe_block` 探测 virtio 块设备并检测 EXT4 超级块魔数，自动选择 EXT4 smoke 或块设备正确性测试。
 - `tests/src/main.rs`：定义测试内核二进制 `sparkle-test-kernel` 的入口 `kernel_main`：依次调用 `sparkle_kernel::logging::init()`、`sparkle_kernel::mm::init()`、`sparkle_tests::run_page_allocator()` 与 `sparkle_tests::run_disk_tests(sparkle_kernel::fs::mount)`，最后调用 `sparkle_kernel::hal::exit(0)`。
-- `kernel/src/panic.rs`：定义 `#[panic_handler]`，打印 panic 信息后 `halt`；`kernel/src/trap.rs` 提供 `__sparkle_trap_rust`，实现 syscall 分派与未处理用户 trap 策略；`TrapFrame` 布局与偏移由 `ostd::hal` 定义并导出。
+- `kernel/src/panic.rs`：定义 `#[panic_handler]`，打印 panic 信息后调用 `hal::exit(1)` 主动关机，避免评测等待超时；`kernel/src/trap.rs` 提供 `__sparkle_trap_rust`，实现 syscall 分派与未处理用户 trap 策略；`TrapFrame` 布局与偏移由 `ostd::hal` 定义并导出。
 - `kernel/src/fs/`：`ext4.rs` 将 `crate::driver::VirtioBlk` 适配为 `ext4_view::Ext4Read`，挂载只读 `ext4-view` 文件系统。
 - `kernel/src/mm/`：将 `ostd::alloc::KernelAllocator` 注册为 `#[global_allocator]`，`init()` 先初始化 `ostd` 堆，再用 `hal::ram_range()` 返回的区间初始化物理页分配器。
 - `kernel/src/hal/`、`sync/`、`task/`、`syscall/`：内核侧平台适配（导出 `ostd::hal::exit` 与 `ostd::hal::ram_range`）、同步原语、任务与系统调用模块。

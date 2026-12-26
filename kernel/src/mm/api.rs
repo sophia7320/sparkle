@@ -6,9 +6,7 @@ mod handlers {
 
     #[syscall(Brk, 214)]
     pub fn sys_brk(args: &SyscallArgs) -> SyscallResult {
-        {
-            crate::task::process::brk_current(ostd::mm::UserAddr::from_usize(args.args[0]))
-        }
+        { crate::task::process::brk_current(ostd::mm::UserAddr::from_usize(args.args[0])) }
     }
 
     #[syscall(Munmap, 215)]
@@ -33,6 +31,15 @@ mod handlers {
                 args.args[5],
             )
         }
+    }
+
+    #[syscall(Mprotect, 226)]
+    pub fn sys_mprotect(args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::mprotect_current(
+            ostd::mm::UserAddr::from_usize(args.args[0]),
+            args.args[1],
+            args.args[2],
+        )
     }
 }
 
