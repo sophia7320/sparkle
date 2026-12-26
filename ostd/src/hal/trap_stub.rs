@@ -30,6 +30,8 @@ impl TrapFrame {
 
     pub fn advance_sepc(&mut self, _bytes: usize) {}
 
+    pub fn rewind_sepc(&mut self, _bytes: usize) {}
+
     pub fn fork_child(&self, _new_sp: Option<UserAddr>) -> Self {
         *self
     }

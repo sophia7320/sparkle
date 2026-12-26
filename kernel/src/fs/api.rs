@@ -413,6 +413,7 @@ mod sys_impl {
                     return Ok(0);
                 }
                 copy_to_user(addr, &buf[..count])?;
+                crate::task::process::wake_pipe_writers(id);
                 Ok(count as isize)
             }
             FdKind::File {
@@ -502,6 +503,15 @@ mod sys_impl {
                     let count = with_vfs(|vfs| vfs.pipe_write(id, &chunk[..want]))
                         .flatten()
                         .ok_or(Errno::EBADF)?;
+                    if count == 0 {
+                        if total == 0 {
+                            if crate::task::process::wait_pipe_write(id) {
+                                return Ok(0);
+                            }
+                            return Err(Errno::EPIPE);
+                        }
+                        break;
+                    }
                     total += count;
                 }
                 if total > 0 {

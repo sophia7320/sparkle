@@ -66,6 +66,10 @@ impl TrapFrame {
         self.era = self.era.wrapping_add(bytes);
     }
 
+    pub fn rewind_sepc(&mut self, bytes: usize) {
+        self.era = self.era.wrapping_sub(bytes);
+    }
+
     pub fn set_tls(&mut self, tls: usize) {
         self.regs[REG_TP] = tls;
     }

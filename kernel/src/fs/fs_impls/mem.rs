@@ -311,9 +311,12 @@ impl Vfs for MemVfs {
     }
 
     fn pipe_write(&mut self, id: usize, data: &[u8]) -> Option<usize> {
+        const PIPE_CAPACITY: usize = 16 * 1024;
         let pipe = self.pipes.get_mut(&id)?;
-        pipe.data.extend_from_slice(data);
-        Some(data.len())
+        let free = PIPE_CAPACITY.saturating_sub(pipe.data.len());
+        let count = core::cmp::min(free, data.len());
+        pipe.data.extend_from_slice(&data[..count]);
+        Some(count)
     }
 
     fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize> {

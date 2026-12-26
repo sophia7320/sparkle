@@ -31,6 +31,7 @@ pub enum Errno {
     EINVAL = 22,
     EMFILE = 24,
     ENOTTY = 25,
+    EPIPE = 32,
     ERANGE = 34,
     ENOSYS = 38,
     ETIMEDOUT = 110,

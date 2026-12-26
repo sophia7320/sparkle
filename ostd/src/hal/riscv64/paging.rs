@@ -56,21 +56,31 @@ struct PteMeta {
 /// Descriptor for one page-table page: its frame, per-PTE metadata, and lock.
 struct TablePage {
     frame: FrameTracker,
-    meta: Vec<PteMeta>,
+    meta: Option<Vec<PteMeta>>,
     lock: RwLock<()>,
 }
 
 impl TablePage {
     fn new() -> Option<Self> {
         let frame = FrameTracker::alloc_zeroed(1)?;
-        let mut meta = Vec::new();
-        meta.try_reserve(512).ok()?;
-        meta.resize_with(512, PteMeta::default);
         Some(Self {
             frame,
-            meta,
+            meta: None,
             lock: RwLock::new(()),
         })
+    }
+
+    fn ensure_meta(&mut self) -> bool {
+        if self.meta.is_some() {
+            return true;
+        }
+        let mut meta = Vec::new();
+        if meta.try_reserve(512).is_err() {
+            return false;
+        }
+        meta.resize_with(512, PteMeta::default);
+        self.meta = Some(meta);
+        true
     }
 
     fn phys_addr(&self) -> PhysAddr {
@@ -128,13 +138,19 @@ impl PageTable {
         entry_index: usize,
         value: u64,
         meta: PteMeta,
-    ) {
+    ) -> bool {
+        if !self.tables[table_index].ensure_meta() {
+            return false;
+        }
         let table = &mut self.tables[table_index];
         let _guard = table.lock.write();
         let addr = table.phys_addr().add(entry_index * 8).as_usize();
         // SAFETY: entry index is within the allocated page-table page.
         unsafe { (addr as *mut u64).write_volatile(value) }
-        table.meta[entry_index] = meta;
+        if let Some(meta_vec) = table.meta.as_mut() {
+            meta_vec[entry_index] = meta;
+        }
+        true
     }
 
     fn update_entry_perm(
@@ -144,12 +160,17 @@ impl PageTable {
         value: u64,
         writable: bool,
     ) {
+        if !self.tables[table_index].ensure_meta() {
+            return;
+        }
         let table = &mut self.tables[table_index];
         let _guard = table.lock.write();
         let addr = table.phys_addr().add(entry_index * 8).as_usize();
         // SAFETY: entry index is within the allocated page-table page.
         unsafe { (addr as *mut u64).write_volatile(value) }
-        table.meta[entry_index].writable = writable;
+        if let Some(meta_vec) = table.meta.as_mut() {
+            meta_vec[entry_index].writable = writable;
+        }
     }
 
     fn ensure_child(&mut self, parent: usize, entry: usize) -> Option<usize> {
@@ -306,7 +327,9 @@ impl PageTable {
             dirty: false,
         };
         let pte = ((phys.as_usize() as u64) >> 12) << 10 | flags;
-        self.write_entry_meta(table0, vpn0, pte, meta);
+        if !self.write_entry_meta(table0, vpn0, pte, meta) {
+            return false;
+        }
         true
     }
 
@@ -343,8 +366,7 @@ impl PageTable {
             dirty: false,
         };
         let pte = ((phys.as_usize() as u64) >> 12) << 10 | flags;
-        self.write_entry_meta(table0, vpn0, pte, meta);
-        true
+        self.write_entry_meta(table0, vpn0, pte, meta)
     }
 
     fn mark_cow(&mut self, table_index: usize, entry_index: usize, pte: u64) {
@@ -353,8 +375,10 @@ impl PageTable {
         let addr = table.phys_addr().add(entry_index * 8).as_usize();
         // SAFETY: entry index is within the allocated page-table page.
         unsafe { (addr as *mut u64).write_volatile(pte) }
-        table.meta[entry_index].writable = false;
-        table.meta[entry_index].cow = true;
+        if let Some(meta_vec) = table.meta.as_mut() {
+            meta_vec[entry_index].writable = false;
+            meta_vec[entry_index].cow = true;
+        }
     }
 
     pub fn resolve_cow(&mut self, va: UserAddr) -> bool {
@@ -368,10 +392,13 @@ impl PageTable {
         let Some(old_frame) = ({
             let page_table = &self.tables[table];
             let _guard = page_table.lock.read();
-            if !page_table.meta[entry].cow {
+            let Some(meta) = page_table.meta.as_ref().map(|meta| &meta[entry]) else {
+                return false;
+            };
+            if !meta.cow {
                 return pte & PTE_W != 0;
             }
-            page_table.meta[entry].frame.clone()
+            meta.frame.clone()
         }) else {
             return false;
         };
@@ -398,7 +425,9 @@ impl PageTable {
             cow: false,
             dirty: true,
         };
-        self.write_entry_meta(table, entry, updated, meta);
+        if !self.write_entry_meta(table, entry, updated, meta) {
+            return false;
+        }
         flush_tlb();
         true
     }
@@ -428,7 +457,9 @@ impl PageTable {
         if pte & PTE_U == 0 {
             return false;
         }
-        self.write_entry_meta(table, entry, 0, PteMeta::default());
+        if !self.write_entry_meta(table, entry, 0, PteMeta::default()) {
+            return false;
+        }
         flush_tlb();
         true
     }
@@ -460,7 +491,10 @@ impl PageTable {
                     let (frame, cow) = {
                         let page_table = &self.tables[table0];
                         let _guard = page_table.lock.read();
-                        let meta = &page_table.meta[vpn0];
+                        let Some(meta_vec) = page_table.meta.as_ref() else {
+                            continue;
+                        };
+                        let meta = &meta_vec[vpn0];
                         (
                             meta.frame.clone(),
                             meta.cow || meta.writable || pte0 & PTE_W != 0,

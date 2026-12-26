@@ -166,6 +166,10 @@ impl TrapFrame {
         self.sepc = self.sepc.wrapping_add(bytes);
     }
 
+    pub fn rewind_sepc(&mut self, bytes: usize) {
+        self.sepc = self.sepc.wrapping_sub(bytes);
+    }
+
     pub fn set_tls(&mut self, tls: usize) {
         self.regs[REG_TP] = tls;
     }

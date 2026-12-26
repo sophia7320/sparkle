@@ -81,8 +81,9 @@ GROUP ?=
 OFFICIAL_GROUP ?= $(GROUP)
 OFFICIAL_BASIC_GROUPS ?= $(if $(OFFICIAL_GROUP),$(OFFICIAL_GROUP),basic busybox lua)
 OFFICIAL_IMG_SOURCE ?= $(if $(wildcard $(OFFICIAL_RELEASE_IMG) $(OFFICIAL_RELEASE_IMG).xz),release,rootfs)
-OFFICIAL_MEM ?= 256M
+OFFICIAL_MEM ?= 1G
 OFFICIAL_SMP ?= 1
+OFFICIAL_ICOUNT ?= shift=1,align=off,sleep=off
 OFFICIAL_TIMEOUT ?= 60
 OFFICIAL_IMG_SIZE ?= 128M
 OFFICIAL_LOG := target/official-$(OFFICIAL_ARCH).log
@@ -341,7 +342,7 @@ official-test: all official-image
 		-drive file=$(OFFICIAL_IMG),if=none,format=raw,id=x0 \
 		$(OFFICIAL_BLK) -no-reboot \
 		$(OFFICIAL_NET) \
-		-icount shift=3,align=off,sleep=off -rtc base=utc,clock=vm \
+		-icount $(OFFICIAL_ICOUNT) -rtc base=utc,clock=vm \
 		$(OFFICIAL_X1) </dev/null 2>&1; echo $$? > $(OFFICIAL_LOG).status ) | tee $(OFFICIAL_LOG); \
 	status=$$(cat $(OFFICIAL_LOG).status); rm -f $(OFFICIAL_LOG).status; \
 	test $$status -eq 0
@@ -395,7 +396,7 @@ official-full: all official-full-image
 		-drive file=$(OFFICIAL_FULL_IMG),if=none,format=raw,id=x0 \
 		$(OFFICIAL_BLK) -no-reboot \
 		$(OFFICIAL_NET) \
-		-icount shift=3,align=off,sleep=off -rtc base=utc,clock=vm \
+		-icount $(OFFICIAL_ICOUNT) -rtc base=utc,clock=vm \
 		$(OFFICIAL_X1) </dev/null 2>&1; echo $$? > $(OFFICIAL_FULL_LOG).status ) | tee $(OFFICIAL_FULL_LOG); \
 	status=$$(cat $(OFFICIAL_FULL_LOG).status); rm -f $(OFFICIAL_FULL_LOG).status; \
 	test $$status -eq 0

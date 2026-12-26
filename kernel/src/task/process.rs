@@ -132,6 +132,7 @@ pub struct PipeWait {
     pub id: usize,
     pub addr: UserAddr,
     pub len: usize,
+    pub write: bool,
 }
 
 pub struct Process {
@@ -769,8 +770,81 @@ pub fn wait_pipe_read(id: usize, addr: UserAddr, len: usize) -> bool {
         return false;
     };
     proc.state = ProcState::WaitingPipe;
-    proc.pending_pipe = Some(PipeWait { id, addr, len });
+    proc.pending_pipe = Some(PipeWait {
+        id,
+        addr,
+        len,
+        write: false,
+    });
     true
+}
+
+pub fn has_pipe_reader(id: usize) -> bool {
+    let guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_ref() else {
+        return false;
+    };
+    state.procs.values().any(|proc| {
+        proc.state != ProcState::Zombie
+            && proc.fds.iter().flatten().any(|kind| match kind {
+                FdKind::PipeRead(reader) => *reader == id,
+                FdKind::Socket { read_id, .. } => *read_id == id,
+                _ => false,
+            })
+    })
+}
+
+pub fn wait_pipe_write(id: usize) -> bool {
+    if !has_pipe_reader(id) {
+        return false;
+    }
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return false;
+    };
+    let current = state.current;
+    let Some(proc) = state.procs.get_mut(&current) else {
+        return false;
+    };
+    proc.state = ProcState::WaitingPipe;
+    proc.pending_pipe = Some(PipeWait {
+        id,
+        addr: UserAddr::default(),
+        len: 0,
+        write: true,
+    });
+    if let Some(ctx) = proc.ctx.as_mut() {
+        ctx.rewind_sepc(4);
+    }
+    true
+}
+
+pub fn wake_pipe_writers(id: usize) {
+    let waiter = {
+        let guard = TASK_MANAGER.lock();
+        let Some(state) = guard.as_ref() else {
+            return;
+        };
+        state.procs.iter().find_map(|(&pid, proc)| {
+            if proc.state != ProcState::WaitingPipe {
+                return None;
+            }
+            let wait = proc.pending_pipe.as_ref()?;
+            (wait.write && wait.id == id).then_some(pid)
+        })
+    };
+    let Some(pid) = waiter else {
+        return;
+    };
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return;
+    };
+    if let Some(proc) = state.procs.get_mut(&pid) {
+        proc.state = ProcState::Runnable;
+        proc.pending_pipe = None;
+    }
+    state.enqueue(pid);
 }
 
 /// Wakes the first reader waiting on `id` when data or writer EOF arrives.
@@ -785,7 +859,7 @@ pub fn wake_pipe_readers(id: usize) {
                 return None;
             }
             let wait = proc.pending_pipe.as_ref()?;
-            if wait.id != id {
+            if wait.write || wait.id != id {
                 return None;
             }
             Some((pid, wait.addr, wait.len))
@@ -836,6 +910,8 @@ pub fn wake_pipe_readers(id: usize) {
     proc.state = ProcState::Runnable;
     proc.pending_pipe = None;
     state.enqueue(pid);
+    drop(guard);
+    wake_pipe_writers(id);
 }
 
 pub fn exit_current(code: i32) -> SyscallResult {
