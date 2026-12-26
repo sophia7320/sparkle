@@ -10,6 +10,10 @@ pub(crate) use trap::{enter_user_root, switch_root};
 
 /// Whether this target implements user-mode execution.
 pub const USER_MODE_SUPPORTED: bool = true;
+/// Syscall argument index carrying TLS for `clone` (RISC-V ABI order).
+pub const CLONE_TLS_ARG: usize = 3;
+/// Syscall argument index carrying child TID for `clone` (RISC-V ABI order).
+pub const CLONE_CHILD_TID_ARG: usize = 4;
 
 /// ELF `e_machine` value for riscv64.
 pub const ELF_MACHINE: u16 = 243;

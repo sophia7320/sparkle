@@ -54,8 +54,8 @@ mod handlers {
             args.args[0],
             new_sp,
             ostd::mm::UserAddr::from_usize(args.args[2]),
-            ostd::mm::UserAddr::from_usize(args.args[3]),
-            args.args[4],
+            ostd::mm::UserAddr::from_usize(args.args[crate::hal::CLONE_CHILD_TID_ARG]),
+            args.args[crate::hal::CLONE_TLS_ARG],
             None,
             &[],
         )

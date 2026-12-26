@@ -5,6 +5,8 @@
 use crate::mm::{PhysAddr, UserAddr};
 
 pub const USER_MODE_SUPPORTED: bool = false;
+pub const CLONE_TLS_ARG: usize = 4;
+pub const CLONE_CHILD_TID_ARG: usize = 3;
 pub const ELF_MACHINE: u16 = 0;
 pub const ARCH_NAME: &str = "host";
 pub const USER_VA_LIMIT: usize = 1 << 39;

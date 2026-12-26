@@ -12,10 +12,10 @@ pub(crate) mod riscv64;
 pub(crate) use riscv64::paging;
 #[cfg(target_arch = "riscv64")]
 pub use riscv64::{
-    ARCH_NAME, ELF_MACHINE, TrapFrame, USER_MODE_SUPPORTED, USER_STACK_INITIAL_OFFSET,
-    USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT, busy_wait_ms, console_write,
-    console_write_bytes, current_time_ms, current_time_us, exit, fence, flush_tlb, halt,
-    kernel_identity_range, mmio_identity_range, pci_ecam, pci_mmio_window, ram_range,
+    ARCH_NAME, CLONE_CHILD_TID_ARG, CLONE_TLS_ARG, ELF_MACHINE, TrapFrame, USER_MODE_SUPPORTED,
+    USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT, busy_wait_ms,
+    console_write, console_write_bytes, current_time_ms, current_time_us, exit, fence, flush_tlb,
+    halt, kernel_identity_range, mmio_identity_range, pci_ecam, pci_mmio_window, ram_range,
     virtio_mmio_slots,
 };
 #[cfg(target_arch = "riscv64")]
@@ -27,10 +27,10 @@ pub(crate) mod loongarch64;
 pub(crate) use loongarch64::paging;
 #[cfg(target_arch = "loongarch64")]
 pub use loongarch64::{
-    ARCH_NAME, ELF_MACHINE, TrapFrame, USER_MODE_SUPPORTED, USER_STACK_INITIAL_OFFSET,
-    USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT, busy_wait_ms, console_write,
-    console_write_bytes, current_time_ms, current_time_us, exit, fence, flush_tlb, halt,
-    kernel_identity_range, mmio_identity_range, pci_ecam, pci_mmio_window, ram_range,
+    ARCH_NAME, CLONE_CHILD_TID_ARG, CLONE_TLS_ARG, ELF_MACHINE, TrapFrame, USER_MODE_SUPPORTED,
+    USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT, busy_wait_ms,
+    console_write, console_write_bytes, current_time_ms, current_time_us, exit, fence, flush_tlb,
+    halt, kernel_identity_range, mmio_identity_range, pci_ecam, pci_mmio_window, ram_range,
     virtio_mmio_slots,
 };
 #[cfg(target_arch = "loongarch64")]
@@ -77,8 +77,8 @@ pub fn flush_tlb() {}
 pub(crate) mod host;
 #[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub use host::{
-    ARCH_NAME, ELF_MACHINE, USER_MODE_SUPPORTED, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES,
-    USER_STACK_TOP, USER_VA_LIMIT, console_write, console_write_bytes, exit, fence, halt,
-    kernel_identity_range, mmio_identity_range, pci_ecam, pci_mmio_window, ram_range,
-    virtio_mmio_slots,
+    ARCH_NAME, CLONE_CHILD_TID_ARG, CLONE_TLS_ARG, ELF_MACHINE, USER_MODE_SUPPORTED,
+    USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT, console_write,
+    console_write_bytes, exit, fence, halt, kernel_identity_range, mmio_identity_range, pci_ecam,
+    pci_mmio_window, ram_range, virtio_mmio_slots,
 };
