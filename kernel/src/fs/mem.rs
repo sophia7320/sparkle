@@ -4,7 +4,7 @@
 //! kernel block layer is still read-only. The root is snapshotted into kernel
 //! memory at boot, and all subsequent mutation stays in this tree.
 
-use super::vfs::{install, FileMeta, Vfs};
+use super::vfs::{FileMeta, Vfs, install};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -60,16 +60,13 @@ impl MemVfs {
         let meta = ext4.metadata(path)?;
         let inode = *next_inode;
         *next_inode += 1;
-        nodes.insert(
-            path.to_string(),
-            VNode {
-                is_dir: true,
-                data: Vec::new(),
-                inode,
-                mode: 0o040755 | (meta.mode() as u32 & 0o777),
-                nlink: 1,
-            },
-        );
+        nodes.insert(path.to_string(), VNode {
+            is_dir: true,
+            data: Vec::new(),
+            inode,
+            mode: 0o040755 | (meta.mode() as u32 & 0o777),
+            nlink: 1,
+        });
         for entry in ext4.read_dir(path)? {
             let entry = entry?;
             let Ok(name) = entry.file_name().as_str() else {
@@ -88,16 +85,13 @@ impl MemVfs {
                 let data = ext4.read(&child)?;
                 let inode = *next_inode;
                 *next_inode += 1;
-                nodes.insert(
-                    child,
-                    VNode {
-                        is_dir: false,
-                        data,
-                        inode,
-                        mode: 0o100644 | (child_meta.mode() as u32 & 0o777),
-                        nlink: 1,
-                    },
-                );
+                nodes.insert(child, VNode {
+                    is_dir: false,
+                    data,
+                    inode,
+                    mode: 0o100644 | (child_meta.mode() as u32 & 0o777),
+                    nlink: 1,
+                });
             }
         }
         Ok(())
@@ -161,16 +155,13 @@ impl Vfs for MemVfs {
         }
         let inode = self.next_inode;
         self.next_inode += 1;
-        self.nodes.insert(
-            path.to_string(),
-            VNode {
-                is_dir: false,
-                data: Vec::new(),
-                inode,
-                mode: 0o100644,
-                nlink: 1,
-            },
-        );
+        self.nodes.insert(path.to_string(), VNode {
+            is_dir: false,
+            data: Vec::new(),
+            inode,
+            mode: 0o100644,
+            nlink: 1,
+        });
         true
     }
 
@@ -180,16 +171,13 @@ impl Vfs for MemVfs {
         }
         let inode = self.next_inode;
         self.next_inode += 1;
-        self.nodes.insert(
-            path.to_string(),
-            VNode {
-                is_dir: true,
-                data: Vec::new(),
-                inode,
-                mode: 0o040755,
-                nlink: 1,
-            },
-        );
+        self.nodes.insert(path.to_string(), VNode {
+            is_dir: true,
+            data: Vec::new(),
+            inode,
+            mode: 0o040755,
+            nlink: 1,
+        });
         true
     }
 

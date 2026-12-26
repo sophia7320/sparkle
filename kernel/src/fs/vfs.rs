@@ -33,8 +33,7 @@ pub trait Vfs: Send {
     fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize>;
 }
 
-static VFS: spin::Lazy<Mutex<Option<Box<dyn Vfs>>>> =
-    spin::Lazy::new(|| Mutex::new(None));
+static VFS: spin::Lazy<Mutex<Option<Box<dyn Vfs>>>> = spin::Lazy::new(|| Mutex::new(None));
 
 pub fn normalize(cwd: &str, path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();

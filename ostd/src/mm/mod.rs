@@ -98,7 +98,10 @@ pub fn alloc_pages(count: usize) -> Option<PhysAddr> {
 pub fn free_pages(addr: PhysAddr, count: usize) {
     let raw = addr.as_usize();
     if count == 0 || raw % PAGE_SIZE != 0 {
-        debug_assert!(false, "free_pages called with zero-pages or unaligned address");
+        debug_assert!(
+            false,
+            "free_pages called with zero-pages or unaligned address"
+        );
         return;
     }
     FRAMES.lock().dealloc(raw / PAGE_SIZE, count);

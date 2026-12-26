@@ -45,12 +45,7 @@ impl<T: ?Sized> RwLock<T> {
                 && state & READER_MASK != READER_MASK
                 && self
                     .state
-                    .compare_exchange_weak(
-                        state,
-                        state + 1,
-                        Ordering::Acquire,
-                        Ordering::Relaxed,
-                    )
+                    .compare_exchange_weak(state, state + 1, Ordering::Acquire, Ordering::Relaxed)
                     .is_ok()
             {
                 return RwLockReadGuard {
@@ -83,12 +78,7 @@ impl<T: ?Sized> RwLock<T> {
             return None;
         }
         self.state
-            .compare_exchange(
-                state,
-                state + 1,
-                Ordering::Acquire,
-                Ordering::Relaxed,
-            )
+            .compare_exchange(state, state + 1, Ordering::Acquire, Ordering::Relaxed)
             .ok()?;
         Some(RwLockReadGuard {
             lock: self,

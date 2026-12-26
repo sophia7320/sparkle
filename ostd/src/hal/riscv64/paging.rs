@@ -366,9 +366,7 @@ impl PageTable {
                     if pte0 & PTE_V == 0 || pte0 & PTE_U == 0 {
                         continue;
                     }
-                    let va = UserAddr::from_usize(
-                        (vpn2 << 30) | (vpn1 << 21) | (vpn0 << 12),
-                    );
+                    let va = UserAddr::from_usize((vpn2 << 30) | (vpn1 << 21) | (vpn0 << 12));
                     let perm = pte_to_perm(pte0);
                     if !child.map_user_page(va, perm | UserPerm::WRITE) {
                         return None;
@@ -537,8 +535,7 @@ unsafe fn translate_byte_buffer_mut<'a>(
         let chunk = (end - start).min(PAGE_SIZE - page_off);
         let pa = space.translate(VirtAddr::from_usize(start), true)?;
         // SAFETY: caller guarantees exclusive access for this user range.
-        let slice =
-            unsafe { core::slice::from_raw_parts_mut(pa.as_usize() as *mut u8, chunk) };
+        let slice = unsafe { core::slice::from_raw_parts_mut(pa.as_usize() as *mut u8, chunk) };
         buffers.push(slice);
         start += chunk;
     }

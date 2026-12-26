@@ -71,6 +71,17 @@ else
 OFFICIAL_ROOT_SRC ?= testsuite/root-$(OFFICIAL_ARCH)
 endif
 OFFICIAL_TEST_RUNNER ?= testsuite/basic/user/src/oscomp/test_runner.py
+
+# Full official suite: every group present in the on-disk root image.
+ifeq ($(OFFICIAL_ARCH),loongarch64)
+OFFICIAL_FULL_SRC ?= testsuite/root-loongarch64
+else
+OFFICIAL_FULL_SRC ?= testsuite/root
+endif
+OFFICIAL_FULL_ROOT := target/official-full-$(OFFICIAL_ARCH)-root
+OFFICIAL_FULL_IMG := target/official-full-$(OFFICIAL_ARCH).img
+OFFICIAL_FULL_LOG := target/official-full-$(OFFICIAL_ARCH).log
+OFFICIAL_FULL_TIMEOUT ?= 300
 ifeq ($(OFFICIAL_ARCH),loongarch64)
 official-image: basic-la-build
 endif
@@ -87,7 +98,7 @@ CARGO_VENDOR_ARGS := --config 'source.crates-io.replace-with="vendored-sources"'
 .PHONY: all build kernel-rv kernel-la vendor-restore \
 	run-riscv64 run-loongarch64 \
 	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la \
-	user-smoke user-smoke-la basic-smoke official-test official-image clean
+	user-smoke user-smoke-la basic-smoke official-test official-image official-full official-full-image basic-la-build clean
 
 all: kernel-rv kernel-la
 
@@ -249,6 +260,32 @@ official-test: all official-image
 		python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_LOG) | tee $(OFFICIAL_LOG).json; \
 		python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_LOG).json; \
 	fi
+
+official-full-image:
+	@test -d "$(OFFICIAL_FULL_SRC)" || { echo "missing $(OFFICIAL_FULL_SRC)"; exit 1; }
+	rm -rf $(OFFICIAL_FULL_ROOT)
+	mkdir -p $(OFFICIAL_FULL_ROOT)
+	cp -a "$(OFFICIAL_FULL_SRC)/." $(OFFICIAL_FULL_ROOT)/
+	truncate -s $(OFFICIAL_IMG_SIZE) $(OFFICIAL_FULL_IMG)
+	mkfs.ext4 -q -F -d $(OFFICIAL_FULL_ROOT) $(OFFICIAL_FULL_IMG)
+
+official-full: all official-full-image
+	@rm -f $(OFFICIAL_FULL_LOG).status; \
+	( timeout --foreground $(OFFICIAL_FULL_TIMEOUT) $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m $(OFFICIAL_MEM) -nographic -smp $(OFFICIAL_SMP) $(OFFICIAL_BIOS) \
+		-drive file=$(OFFICIAL_FULL_IMG),if=none,format=raw,id=x0 \
+		$(OFFICIAL_BLK) -no-reboot \
+		$(OFFICIAL_NET) \
+		-icount shift=3,align=off,sleep=off -rtc base=utc,clock=vm \
+		$(OFFICIAL_X1) </dev/null 2>&1; echo $$? > $(OFFICIAL_FULL_LOG).status ) | tee $(OFFICIAL_FULL_LOG); \
+	status=$$(cat $(OFFICIAL_FULL_LOG).status); rm -f $(OFFICIAL_FULL_LOG).status; \
+	test $$status -eq 0
+	@python3 -c 'import glob,os,re,sys; log=open(sys.argv[1]).read(); st=re.findall(r"#### OS COMP TEST GROUP START (\S+) ####", log); en=re.findall(r"#### OS COMP TEST GROUP END (\S+) ####", log); exp=[os.path.basename(p)[:-len("_testcode.sh")] for p in glob.glob(os.path.join(sys.argv[2], "*_testcode.sh"))]; assert st, "no test groups executed"; assert st == en, f"group markers mismatch: {st} vs {en}"; missing=[g for g in exp if g not in st]; assert not missing, f"missing groups: {missing} (ran {st})"; print("official-full groups:", ", ".join(st))' $(OFFICIAL_FULL_LOG) $(OFFICIAL_FULL_ROOT)
+	@if grep -q "GROUP START basic" $(OFFICIAL_FULL_LOG); then \
+		python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_FULL_LOG) | tee $(OFFICIAL_FULL_LOG).json; \
+		python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_FULL_LOG).json; \
+	fi
+	@if grep -q "kernel panic" $(OFFICIAL_FULL_LOG); then echo "kernel panic detected" >&2; exit 1; fi
+	@if grep -Eq "testcase .* fail|Invalid argument" $(OFFICIAL_FULL_LOG); then echo "test failures detected" >&2; exit 1; fi
 
 clean:
 	$(CARGO) clean

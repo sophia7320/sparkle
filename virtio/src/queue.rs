@@ -1,5 +1,5 @@
 use crate::blk::BlockError;
-use crate::state::{begin, classify_used, finish, is_idle, BlkState, Outcome, UsedOutcome};
+use crate::state::{BlkState, Outcome, UsedOutcome, begin, classify_used, finish, is_idle};
 use crate::transport::DmaBuffer;
 
 /// Fixed queue size used by the driver.

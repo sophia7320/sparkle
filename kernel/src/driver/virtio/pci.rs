@@ -100,16 +100,12 @@ impl PciTransport {
                 let length = ecam.read32(dev_off + ptr + 12) as usize;
                 if bar == 4 {
                     match cfg_type {
-                        COMMON_CFG => {
-                            common = Some(MmioRegion::new(win_base.add(offset), length))
-                        }
+                        COMMON_CFG => common = Some(MmioRegion::new(win_base.add(offset), length)),
                         NOTIFY_CFG => {
                             notify_multiplier = ecam.read32(dev_off + ptr + 16);
                             notify = Some(MmioRegion::new(win_base.add(offset), length));
                         }
-                        DEVICE_CFG => {
-                            device = Some(MmioRegion::new(win_base.add(offset), length))
-                        }
+                        DEVICE_CFG => device = Some(MmioRegion::new(win_base.add(offset), length)),
                         _ => {}
                     }
                 }

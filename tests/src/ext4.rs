@@ -1,6 +1,6 @@
 use ext4_view::{Ext4, Ext4Error};
-use sparkle_kernel::driver::{VirtioBlk, probe_block};
 use sparkle_console::println;
+use sparkle_kernel::driver::{VirtioBlk, probe_block};
 
 const EXT4_SUPERBLOCK_MAGIC: u16 = 0xEF53;
 const EXT4_MAGIC_OFFSET: usize = 0x438;
@@ -40,10 +40,7 @@ pub(crate) fn run_ext4_smoke_with(
     run_ext4_smoke_inner(blk, mount);
 }
 
-fn run_ext4_smoke_inner(
-    blk: VirtioBlk,
-    mount: fn(VirtioBlk) -> Result<Ext4, Ext4Error>,
-) {
+fn run_ext4_smoke_inner(blk: VirtioBlk, mount: fn(VirtioBlk) -> Result<Ext4, Ext4Error>) {
     let filesystem = match mount(blk) {
         Ok(filesystem) => filesystem,
         Err(err) => {

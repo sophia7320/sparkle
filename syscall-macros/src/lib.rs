@@ -2,7 +2,7 @@ use proc_macro::TokenStream;
 use quote::quote;
 use std::collections::{BTreeMap, HashSet};
 use syn::parse::ParseStream;
-use syn::{parse_macro_input, Attribute, Item, ItemMod, LitInt, Path, Token};
+use syn::{Attribute, Item, ItemMod, LitInt, Path, Token, parse_macro_input};
 
 #[proc_macro_attribute]
 pub fn syscall_api(_attr: TokenStream, item: TokenStream) -> TokenStream {

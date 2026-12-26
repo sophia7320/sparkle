@@ -217,11 +217,7 @@ pub fn switch_root(root_phys_addr: PhysAddr) {
 }
 
 /// Switches to U-mode using the root page-table physical address.
-pub fn enter_user_root(
-    root_phys_addr: PhysAddr,
-    entry: UserAddr,
-    stack_top: UserAddr,
-) -> ! {
+pub fn enter_user_root(root_phys_addr: PhysAddr, entry: UserAddr, stack_top: UserAddr) -> ! {
     let satp = (SATP_MODE_SV39 << 60) | (root_phys_addr.as_usize() >> 12);
     let trap_entry = __sparkle_user_trap_entry as *const () as usize;
     let trap_top = core::ptr::addr_of!(__sparkle_trap_stack_top) as usize;

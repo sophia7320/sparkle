@@ -20,11 +20,7 @@ pub fn copy_from_user(addr: UserAddr, data: &mut [u8]) -> Result<(), Errno> {
             .is_some_and(|space| space.read_user(addr, data))
     })
     .ok_or(Errno::EFAULT)?;
-    if copied {
-        Ok(())
-    } else {
-        Err(Errno::EFAULT)
-    }
+    if copied { Ok(()) } else { Err(Errno::EFAULT) }
 }
 
 pub fn copy_to_user(addr: UserAddr, data: &[u8]) -> Result<(), Errno> {
@@ -34,11 +30,7 @@ pub fn copy_to_user(addr: UserAddr, data: &[u8]) -> Result<(), Errno> {
             .is_some_and(|space| space.write_user(addr, data))
     })
     .ok_or(Errno::EFAULT)?;
-    if copied {
-        Ok(())
-    } else {
-        Err(Errno::EFAULT)
-    }
+    if copied { Ok(()) } else { Err(Errno::EFAULT) }
 }
 
 pub mod api;

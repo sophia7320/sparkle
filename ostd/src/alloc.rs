@@ -7,7 +7,7 @@ use buddy_system_allocator::LockedHeap;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
 
-pub const HEAP_SIZE: usize = 8 * 1024 * 1024;
+pub const HEAP_SIZE: usize = 32 * 1024 * 1024;
 const HEAP_ORDER: usize = 32;
 
 #[repr(align(4096))]

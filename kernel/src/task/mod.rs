@@ -3,7 +3,7 @@
 pub mod api;
 
 mod elf;
-pub(crate) mod process;
 mod init;
+pub(crate) mod process;
 
 pub use init::run_init;

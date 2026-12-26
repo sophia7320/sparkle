@@ -173,8 +173,7 @@ pub fn probe_block() -> Option<VirtioBlk> {
     let transport = mmio::MmioTransport::probe()
         .map(|t| DeviceTransport(DeviceTransportInner::Mmio(t)))
         .or_else(|| {
-            pci::PciTransport::probe()
-                .map(|t| DeviceTransport(DeviceTransportInner::Pci(t)))
+            pci::PciTransport::probe().map(|t| DeviceTransport(DeviceTransportInner::Pci(t)))
         })?;
     VirtioBlk::new(transport)
 }

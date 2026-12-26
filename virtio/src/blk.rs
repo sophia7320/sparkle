@@ -1,5 +1,5 @@
 use crate::queue::{
-    DescFlags, Queue, AVAIL_OFFSET, QUEUE_ALIGN, QUEUE_BUFFER_SIZE, QUEUE_SIZE, USED_OFFSET,
+    AVAIL_OFFSET, DescFlags, QUEUE_ALIGN, QUEUE_BUFFER_SIZE, QUEUE_SIZE, Queue, USED_OFFSET,
 };
 use crate::transport::{DmaBuffer, Transport};
 
@@ -22,11 +22,7 @@ pub enum BlockError {
 }
 
 /// Validates a sector request against the driver limits and device capacity.
-pub(crate) fn validate_request(
-    sector: u64,
-    len: usize,
-    capacity: u64,
-) -> Result<(), BlockError> {
+pub(crate) fn validate_request(sector: u64, len: usize, capacity: u64) -> Result<(), BlockError> {
     if len == 0 {
         return Ok(());
     }
