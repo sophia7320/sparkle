@@ -66,7 +66,9 @@ $(error OFFICIAL_ARCH must be riscv64 or loongarch64)
 endif
 
 OFFICIAL_SUITE ?= glibc
-OFFICIAL_BASIC_GROUPS ?= basic busybox lua
+GROUP ?=
+OFFICIAL_GROUP ?= $(GROUP)
+OFFICIAL_BASIC_GROUPS ?= $(if $(OFFICIAL_GROUP),$(OFFICIAL_GROUP),basic busybox lua)
 OFFICIAL_IMG_SOURCE ?= $(if $(wildcard $(OFFICIAL_RELEASE_IMG) $(OFFICIAL_RELEASE_IMG).xz),release,rootfs)
 OFFICIAL_MEM ?= 256M
 OFFICIAL_SMP ?= 1
@@ -237,22 +239,15 @@ official-image:
 	@test -f "$(OFFICIAL_RELEASE_IMG)" || { echo "missing release image: $(OFFICIAL_RELEASE_IMG)" >&2; exit 1; }
 	rm -rf $(OFFICIAL_ROOT)
 	mkdir -p $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE) $(OFFICIAL_ROOT)/bin
-	debugfs -R "dump /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/busybox" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
-	for g in $(OFFICIAL_BASIC_GROUPS); do \
-		case $$g in \
-		basic) f="basic_testcode.sh"; d="basic";; \
-		busybox) f="busybox busybox_cmd.txt busybox_testcode.sh"; d="";; \
-		lua) f="lua test.sh lua_testcode.sh $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/100' | cut -d/ -f6 | grep '\.lua$$' | tr '\n' ' ')"; d="";; \
-		*) f="$${g}_testcode.sh"; d="";; \
-		esac; \
-		for x in $$f; do debugfs -R "dump /$(OFFICIAL_SUITE)/$$x $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$x" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; done; \
-		if [ -n "$$d" ]; then debugfs -R "rdump /$(OFFICIAL_SUITE)/$$d $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; fi; \
+	for f in $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/100' | cut -d/ -f6); do \
+		debugfs -R "dump /$(OFFICIAL_SUITE)/$$f $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$f" "$(OFFICIAL_RELEASE_IMG)" >/dev/null 2>&1 || true; \
 	done
 	if echo " $(OFFICIAL_BASIC_GROUPS) " | grep -q " basic "; then \
-		debugfs -R "rdump /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
-		ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/lib; \
-		ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/lib64; \
+		debugfs -R "rdump /$(OFFICIAL_SUITE)/basic $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
 	fi
+	debugfs -R "rdump /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
+	ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/lib
+	ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/lib64
 	chmod +x $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/busybox
 	ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/busybox
 	for a in busybox sh sleep ls; do ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/bin/$$a; done
@@ -346,6 +341,7 @@ official-full-image:
 	for a in busybox sh sleep ls; do ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_FULL_ROOT)/bin/$$a; done
 	for s in $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/*_testcode.sh; do \
 		g=$$(basename "$$s" _testcode.sh); \
+		if [ -n "$(OFFICIAL_GROUP)" ] && [ "$$g" != "$(OFFICIAL_GROUP)" ]; then continue; fi; \
 		case " $(OFFICIAL_FULL_EXCLUDE) " in *" $$g "*) continue;; esac; \
 		printf 'cd /%s\n./busybox sh ./%s_testcode.sh\n' "$(OFFICIAL_SUITE)" "$$g" > $(OFFICIAL_FULL_ROOT)/$$g-$(OFFICIAL_SUITE)_testcode.sh; \
 	done
