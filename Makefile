@@ -24,6 +24,10 @@ OFFICIAL_MACHINE := -machine virt
 OFFICIAL_BIOS := -bios default
 OFFICIAL_BLK := -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
 OFFICIAL_NET := -device virtio-net-device,netdev=net0 -netdev user,id=net0
+OFFICIAL_X1 :=
+ifneq ($(wildcard disk.img),)
+OFFICIAL_X1 := -drive file=disk.img,if=none,format=raw,id=x1 -device virtio-blk-device,drive=x1,bus=virtio-mmio-bus.1
+endif
 else ifeq ($(OFFICIAL_ARCH),loongarch64)
 OFFICIAL_KERNEL := kernel-la
 OFFICIAL_QEMU := $(QEMU_loongarch64)
@@ -34,9 +38,19 @@ OFFICIAL_MACHINE :=
 OFFICIAL_BIOS :=
 OFFICIAL_BLK := -device virtio-blk-pci,drive=x0,bus=virtio-mmio-bus.0
 OFFICIAL_NET := -device virtio-net-pci,netdev=net0 -netdev user,id=net0,hostfwd=tcp::5555-:5555,hostfwd=udp::5555-:5555
+OFFICIAL_X1 :=
+ifneq ($(wildcard disk-la.img),)
+OFFICIAL_X1 := -drive file=disk-la.img,if=none,format=raw,id=x1 -device virtio-blk-pci,drive=x1,bus=virtio-mmio-bus.1
+endif
 else
 $(error OFFICIAL_ARCH must be riscv64 or loongarch64)
 endif
+
+OFFICIAL_MEM ?= 256M
+OFFICIAL_SMP ?= 1
+OFFICIAL_TIMEOUT ?= 60
+OFFICIAL_LOG := target/official-$(OFFICIAL_ARCH).log
+OFFICIAL_TEST_RUNNER ?= testsuite/basic/user/src/oscomp/test_runner.py
 
 BLOCK_TEST_IMG_rv := target/block-test-rv.img
 BLOCK_TEST_IMG_la := target/block-test-la.img
@@ -50,7 +64,7 @@ CARGO_VENDOR_ARGS := --config 'source.crates-io.replace-with="vendored-sources"'
 .PHONY: all build kernel-rv kernel-la vendor-restore \
 	run-riscv64 run-loongarch64 \
 	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la \
-	user-smoke basic-smoke official-test clean
+	user-smoke basic-smoke official-test official-image clean
 
 all: kernel-rv kernel-la
 
@@ -80,18 +94,18 @@ check-block: check-block-rv check-block-la
 check-block-rv: vendor-restore
 	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-tests --bin sparkle-test-kernel
 	truncate -s 1M $(BLOCK_TEST_IMG_rv)
-	@out=$$(timeout 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
+	@out=$$(timeout --foreground 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_riscv64)/release/sparkle-test-kernel \
 		-drive file=$(BLOCK_TEST_IMG_rv),if=none,format=raw,id=x0 \
-		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "block correctness: OK"
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 </dev/null 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "block correctness: OK"
 
 check-block-la: vendor-restore
 	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-tests --bin sparkle-test-kernel
 	truncate -s 1M $(BLOCK_TEST_IMG_la)
-	@out=$$(timeout 30 $(QEMU_loongarch64) -machine virt -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
+	@out=$$(timeout --foreground 30 $(QEMU_loongarch64) -machine virt -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_loongarch64)/release/sparkle-test-kernel \
 		-drive file=$(BLOCK_TEST_IMG_la),if=none,format=raw,id=x0 \
-		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "block correctness: OK"
+		-device virtio-blk-pci,drive=x0 </dev/null 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "block correctness: OK"
 
 # Smoke test tier (milestone check): EXT4 image, mount, list root, read a known file.
 EXT4_ROOT := target/ext4-root
@@ -104,10 +118,10 @@ smoke-block-rv: vendor-restore
 	printf 'sparkle-ext4-ok\n' > $(EXT4_ROOT)/basic/hello.txt
 	truncate -s 16M $(BLOCK_SMOKE_IMG_rv)
 	mkfs.ext4 -q -F -d $(EXT4_ROOT) $(BLOCK_SMOKE_IMG_rv)
-	@out=$$(timeout 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
+	@out=$$(timeout --foreground 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_riscv64)/release/sparkle-test-kernel \
 		-drive file=$(BLOCK_SMOKE_IMG_rv),if=none,format=raw,id=x0 \
-		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 </dev/null 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
 
 smoke-block-la: vendor-restore
 	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-tests --bin sparkle-test-kernel
@@ -115,10 +129,10 @@ smoke-block-la: vendor-restore
 	printf 'sparkle-ext4-ok\n' > $(EXT4_ROOT)/basic/hello.txt
 	truncate -s 16M $(BLOCK_SMOKE_IMG_la)
 	mkfs.ext4 -q -F -d $(EXT4_ROOT) $(BLOCK_SMOKE_IMG_la)
-	@out=$$(timeout 30 $(QEMU_loongarch64) -machine virt -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
+	@out=$$(timeout --foreground 30 $(QEMU_loongarch64) -machine virt -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_loongarch64)/release/sparkle-test-kernel \
 		-drive file=$(BLOCK_SMOKE_IMG_la),if=none,format=raw,id=x0 \
-		-device virtio-blk-pci,drive=x0 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
+		-device virtio-blk-pci,drive=x0 </dev/null 2>&1); echo "$$out"; echo "$$out" | grep -q "page allocator: OK"; echo "$$out" | grep -q "ext4 mount: OK"; echo "$$out" | grep -q "ext4 read: OK"
 
 user-smoke: vendor-restore
 	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel
@@ -128,10 +142,10 @@ user-smoke: vendor-restore
 	cp $(USER_ELF) $(USER_ROOT)/basic/hello
 	truncate -s 16M $(USER_IMG)
 	mkfs.ext4 -q -F -d $(USER_ROOT) $(USER_IMG)
-	@out=$$(timeout 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
+	@out=$$(timeout --foreground 30 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
 		-drive file=$(USER_IMG),if=none,format=raw,id=x0 \
-		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); status=$$?; echo "$$out"; \
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 </dev/null 2>&1); status=$$?; echo "$$out"; \
 		test $$status -eq 0 && echo "$$out" | grep -q "user start" && echo "$$out" | grep -q "user write: OK"
 
 basic-smoke: vendor-restore
@@ -141,18 +155,18 @@ basic-smoke: vendor-restore
 	cp -r $(BASIC_DIR)/. $(BASIC_ROOT)/basic/
 	truncate -s 32M $(BASIC_IMG)
 	mkfs.ext4 -q -F -d $(BASIC_ROOT) $(BASIC_IMG)
-	@out=$$(timeout 60 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
+	@out=$$(timeout --foreground 60 $(QEMU_riscv64) -machine virt -bios default -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
 		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
 		-drive file=$(BASIC_IMG),if=none,format=raw,id=x0 \
-		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 2>&1); status=$$?; echo "$$out"; \
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 </dev/null 2>&1); status=$$?; echo "$$out"; \
 		test $$status -eq 0 && \
 		echo "$$out" | grep -q "#### OS COMP TEST GROUP START basic ####" && \
 		echo "$$out" | grep -q "#### OS COMP TEST GROUP END basic ####" && \
 		echo "$$out" | grep -q "getpid success." && \
 		test $$(echo "$$out" | grep -c '^Testing ') -eq 32
 
-# Official layout and QEMU command line from the contest instructions.
-official-test: all
+# Official test disk layout and exact QEMU command line from the contest instructions.
+official-image:
 	rm -rf $(OFFICIAL_ROOT)
 	mkdir -p $(OFFICIAL_ROOT)/basic
 	cp -r $(OFFICIAL_BASIC_DIR)/. $(OFFICIAL_ROOT)/basic/
@@ -165,16 +179,23 @@ official-test: all
 		> $(OFFICIAL_ROOT)/basic_testcode.sh
 	truncate -s 32M $(OFFICIAL_IMG)
 	mkfs.ext4 -q -F -d $(OFFICIAL_ROOT) $(OFFICIAL_IMG)
-	@out=$$(timeout 60 $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m 256M -nographic -smp 1 $(OFFICIAL_BIOS) \
+
+official-test: all official-image
+	@rm -f $(OFFICIAL_LOG).status; \
+	( timeout --foreground $(OFFICIAL_TIMEOUT) $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m $(OFFICIAL_MEM) -nographic -smp $(OFFICIAL_SMP) $(OFFICIAL_BIOS) \
 		-drive file=$(OFFICIAL_IMG),if=none,format=raw,id=x0 \
 		$(OFFICIAL_BLK) -no-reboot \
 		$(OFFICIAL_NET) \
-		-icount shift=3,align=off,sleep=off -rtc base=utc,clock=vm 2>&1); status=$$?; echo "$$out"; \
-		test $$status -eq 0 && \
-		echo "$$out" | grep -q "#### OS COMP TEST GROUP START basic ####" && \
-		echo "$$out" | grep -q "#### OS COMP TEST GROUP END basic ####" && \
-		echo "$$out" | grep -q "getpid success." && \
-		test $$(echo "$$out" | grep -c '^Testing ') -eq 32
+		-icount shift=3,align=off,sleep=off -rtc base=utc,clock=vm \
+		$(OFFICIAL_X1) </dev/null 2>&1; echo $$? > $(OFFICIAL_LOG).status ) | tee $(OFFICIAL_LOG); \
+	status=$$(cat $(OFFICIAL_LOG).status); rm -f $(OFFICIAL_LOG).status; \
+	test $$status -eq 0 && \
+	grep -q "#### OS COMP TEST GROUP START basic ####" $(OFFICIAL_LOG) && \
+	grep -q "#### OS COMP TEST GROUP END basic ####" $(OFFICIAL_LOG) && \
+	grep -q "getpid success." $(OFFICIAL_LOG) && \
+	test $$(grep -c '^Testing ' $(OFFICIAL_LOG)) -eq 32
+	@python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_LOG) | tee $(OFFICIAL_LOG).json
+	@python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_LOG).json
 
 clean:
 	$(CARGO) clean

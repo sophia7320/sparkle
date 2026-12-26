@@ -20,11 +20,15 @@
 | `make run-riscv64` | 在 QEMU 中运行 `kernel-rv` |
 | `make run-loongarch64` | 在 QEMU 中运行 `kernel-la` |
 | `make user-smoke` | 构建 riscv64 正常内核 `sparkle-kernel` 与 EXT4 镜像，运行 U-mode `write`/`getpid`/`exit` 测试 |
+| `make official-test` | 复现官方评测流程：依赖 `all`，按官方磁盘布局生成测试镜像，用截图给出的 QEMU 参数运行并校验输出；`ARCH=riscv64`（默认）或 `ARCH=loongarch64` 选择架构 |
+| `make official-image` | 仅生成官方布局测试镜像（根目录 `*_testcode.sh`，测试位于 `/basic`） |
 | `make clean` | 清理构建产物与 `kernel-rv`、`kernel-la` |
 
 `check-block` 与 `smoke-block` 各有 `-rv` / `-la` 子目标，均构建 `sparkle-tests` 的 `sparkle-test-kernel` 并链接 `sparkle_kernel` 与 `sparkle_tests`；测试内核的 `run_disk_tests` 根据磁盘内容自动选择 EXT4 smoke 或块设备正确性测试。两者均断言内核输出包含 `page allocator: OK`，`check-block` 另断言 `block correctness: OK`，`smoke-block` 另断言 `ext4 mount: OK` 与 `ext4 read: OK`。构建目标均依赖 `vendor-restore`，并传入 `source.crates-io` 替换为 `source.vendored-sources` 的 Cargo 配置以使用 `vendor/`。
 
 可使用 `CARGO="cargo +nightly-2025-01-18" make all` 以评测工具链构建。
+
+`official-test` 与官方命令保持一致：riscv64 使用 `-machine virt`、`-bios default`、`virtio-blk-device`、`virtio-net-device`；loongarch64 使用 `virtio-blk-pci`、`virtio-net-pci`、`hostfwd`；两者均带 `-no-reboot`、`-icount shift=3,align=off,sleep=off`、`-rtc base=utc,clock=vm`。若仓库根目录存在 `disk.img`（riscv64）或 `disk-la.img`（loongarch64），会自动追加为 `x1` 块设备。可通过 `OFFICIAL_MEM`、`OFFICIAL_SMP`、`OFFICIAL_TIMEOUT` 调整 `-m`、`-smp` 和超时时间。QEMU 的完整输出实时显示并保存到 `target/official-<arch>.log`；`test_runner.py` 的 JSON 结果打印到终端并保存到 `target/official-<arch>.log.json`，同时校验所有测例结果。
 
 ## 构建流程
 
