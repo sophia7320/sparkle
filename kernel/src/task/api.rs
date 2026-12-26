@@ -277,6 +277,56 @@ mod handlers {
         Ok(0)
     }
 
+    #[syscall(SchedSetParam, 118)]
+    pub fn sys_sched_setparam(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(SchedSetScheduler, 119)]
+    pub fn sys_sched_setscheduler(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(SchedGetScheduler, 120)]
+    pub fn sys_sched_getscheduler(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(SchedGetParam, 121)]
+    pub fn sys_sched_getparam(args: &SyscallArgs) -> SyscallResult {
+        let addr = ostd::mm::UserAddr::from_usize(args.args[1]);
+        crate::mm::copy_to_user(addr, &[0u8; 4])?;
+        Ok(0)
+    }
+
+    #[syscall(SchedSetAffinity, 122)]
+    pub fn sys_sched_setaffinity(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
+
+    #[syscall(SchedGetAffinity, 123)]
+    pub fn sys_sched_getaffinity(args: &SyscallArgs) -> SyscallResult {
+        let size = core::cmp::min(args.args[1], 128);
+        if size == 0 {
+            return Err(Errno::EINVAL);
+        }
+        let addr = ostd::mm::UserAddr::from_usize(args.args[2]);
+        let mut mask = [0u8; 128];
+        mask[0] = 1;
+        crate::mm::copy_to_user(addr, &mask[..size])?;
+        Ok(size as isize)
+    }
+
+    #[syscall(SchedGetPriorityMax, 125)]
+    pub fn sys_sched_get_priority_max(_args: &SyscallArgs) -> SyscallResult {
+        Ok(99)
+    }
+
+    #[syscall(SchedGetPriorityMin, 126)]
+    pub fn sys_sched_get_priority_min(_args: &SyscallArgs) -> SyscallResult {
+        Ok(1)
+    }
+
     #[syscall(Nanosleep, 101)]
     pub fn sys_nanosleep(args: &SyscallArgs) -> SyscallResult {
         {
