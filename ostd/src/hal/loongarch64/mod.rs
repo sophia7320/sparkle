@@ -2,15 +2,21 @@ use core::arch::global_asm;
 
 use crate::mm::{PhysAddr, UserAddr};
 
+pub(crate) mod paging;
+pub(crate) mod trap;
+
+pub use trap::TrapFrame;
+pub(crate) use trap::{enter_user_root, switch_root};
+
 /// Whether this target implements user-mode execution.
-pub const USER_MODE_SUPPORTED: bool = false;
+pub const USER_MODE_SUPPORTED: bool = true;
 
 /// ELF `e_machine` value for loongarch64.
 pub const ELF_MACHINE: u16 = 258;
 /// `uname` machine name.
 pub const ARCH_NAME: &str = "loongarch64";
-/// Upper bound of the user virtual address range.
-pub const USER_VA_LIMIT: usize = 1 << 48;
+/// Upper bound of the user virtual address range (48-bit VA lower half).
+pub const USER_VA_LIMIT: usize = 1 << 47;
 /// Top of the initial user stack.
 pub const USER_STACK_TOP: UserAddr = UserAddr::from_usize(0x0000_0000_7fff_f000);
 /// Number of pages mapped for the initial user stack.
@@ -32,6 +38,37 @@ global_asm!(
         addi.d $t0, $t0, 8
         b 1b
     2:
+        // DMW0 maps the low PLV0 physical-identity range for kernel code,
+        // stacks, page tables, RAM and MMIO; user PLV3 accesses use PGDL.
+        li.d $t0, 0x11
+        csrwr $t0, 0x180
+        // STLBPS.PS = 12 (4 KiB base page).
+        li.d $t0, 12
+        csrwr $t0, 0x1e
+        // PWCL/PWCH configure four 9-bit page-table levels.
+        li.d $t0, 0x13e4d52c
+        csrwr $t0, 0x1c
+        li.d $t0, 0x267
+        csrwr $t0, 0x1d
+        la.local $t0, __sparkle_user_tlb_refill
+        csrwr $t0, 0x88
+        la.local $t0, __sparkle_user_trap_entry
+        csrwr $t0, 0xc
+        la.local $t0, __sparkle_trap_stack_top
+        csrwr $t0, 0x30
+        // ECFG.VS = 0, interrupts disabled; PRMD starts at PLV0.
+        move $t0, $zero
+        csrwr $t0, 0x4
+        csrwr $t0, 0x1
+        // EUEN.FPE: allow user base floating-point instructions.
+        li.d $t0, 1
+        csrwr $t0, 0x2
+        // CRMD: PLV0, PG=1, DA=0, DATF/DATM coherent cached, IE=0.
+        li.d $t0, 0xb0
+        csrwr $t0, 0x0
+        invtlb 0x0, $zero, $zero
+        dbar 0
+        ibar 0
         bl kernel_main
     3:
         idle 0
@@ -86,6 +123,84 @@ pub fn fence() {
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
+fn read_time() -> u64 {
+    let ticks: usize;
+    let high: usize;
+    // SAFETY: `rdtime.d` reads the constant counter without touching memory.
+    unsafe {
+        core::arch::asm!(
+            "rdtime.d {}, {}",
+            out(reg) ticks,
+            out(reg) high,
+            options(nomem, nostack)
+        );
+    }
+    let _ = high;
+    ticks as u64
+}
+
+fn read_cpucfg(index: usize) -> usize {
+    let bits: usize;
+    // SAFETY: `cpucfg` reads an architectural configuration word without
+    // dereferencing memory.
+    unsafe {
+        core::arch::asm!(
+            "cpucfg {}, {}",
+            out(reg) bits,
+            in(reg) index,
+            options(nomem, nostack)
+        );
+    }
+    bits
+}
+
+fn timer_frequency_hz() -> u64 {
+    let base_freq = read_cpucfg(4) & 0xffff_ffff;
+    let mul_div = read_cpucfg(5);
+    let mul = mul_div & 0xffff;
+    let div = (mul_div >> 16) & 0xffff;
+    if mul == 0 || div == 0 {
+        return 100_000_000;
+    }
+    let freq = (base_freq * mul / div) as u64;
+    if freq == 0 { 100_000_000 } else { freq }
+}
+
+/// Monotonic time in microseconds since an arbitrary kernel epoch.
+pub fn current_time_us() -> u64 {
+    let ticks = read_time();
+    let freq = timer_frequency_hz();
+    let seconds = ticks / freq;
+    let remainder = ticks % freq;
+    seconds
+        .saturating_mul(1_000_000)
+        .saturating_add(remainder.saturating_mul(1_000_000) / freq)
+}
+
+/// Monotonic time in milliseconds since an arbitrary kernel epoch.
+pub fn current_time_ms() -> u64 {
+    current_time_us() / 1_000
+}
+
+/// Busy-waits for `ms` milliseconds using the architecture time counter.
+pub fn busy_wait_ms(ms: u64) {
+    let freq = timer_frequency_hz();
+    let ticks_per_ms = (freq / 1_000).max(1);
+    let deadline = read_time().saturating_add(ms.saturating_mul(ticks_per_ms));
+    while read_time() < deadline {
+        core::hint::spin_loop();
+    }
+}
+
+/// Flushes all local TLB entries.
+pub fn flush_tlb() {
+    // SAFETY: `invtlb 0x0` invalidates local TLB translations and has no
+    // memory operands.
+    unsafe {
+        core::arch::asm!("dbar 0", "invtlb 0x0, $r0, $r0", "dbar 0", options(nostack));
+    }
+}
+
 /// Virtio-mmio slots as `(base, length)` pairs (none known yet).
 pub fn virtio_mmio_slots() -> &'static [(PhysAddr, usize)] {
     &[]
@@ -99,14 +214,20 @@ pub fn ram_range() -> (PhysAddr, PhysAddr) {
     )
 }
 
-/// Kernel RAM range mapped identity (not implemented yet).
+/// Kernel physical identity range covered by the boot direct map.
 pub fn kernel_identity_range() -> (PhysAddr, PhysAddr) {
-    (PhysAddr::from_usize(0), PhysAddr::from_usize(0))
+    (
+        PhysAddr::from_usize(0x0020_0000),
+        PhysAddr::from_usize(0x0200_0000),
+    )
 }
 
-/// MMIO range mapped identity (not implemented yet).
+/// MMIO physical identity range covered by the boot direct map.
 pub fn mmio_identity_range() -> (PhysAddr, PhysAddr) {
-    (PhysAddr::from_usize(0), PhysAddr::from_usize(0))
+    (
+        PhysAddr::from_usize(0x1000_0000),
+        PhysAddr::from_usize(0x8000_0000),
+    )
 }
 
 /// PCI ECAM window as `(base, size)`.

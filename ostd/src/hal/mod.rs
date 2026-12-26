@@ -4,34 +4,49 @@
 //! constants, memory barriers) lives here inside `ostd`, keeping `unsafe`
 //! confined to the privileged core.
 
-#[cfg(not(target_arch = "riscv64"))]
-use crate::mm::{PhysAddr, UserAddr};
-
 pub const PAGE_SIZE: usize = ax_memory_addr::PAGE_SIZE_4K;
 
 #[cfg(target_arch = "riscv64")]
 pub(crate) mod riscv64;
 #[cfg(target_arch = "riscv64")]
+pub(crate) use riscv64::paging;
+#[cfg(target_arch = "riscv64")]
 pub use riscv64::{
     ARCH_NAME, ELF_MACHINE, TrapFrame, USER_MODE_SUPPORTED, USER_STACK_INITIAL_OFFSET,
-    USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT,
-    busy_wait_ms, console_write, console_write_bytes, current_time_ms, current_time_us, exit,
-    fence, flush_tlb, halt, kernel_identity_range, mmio_identity_range, pci_ecam,
-    pci_mmio_window, ram_range, virtio_mmio_slots,
+    USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT, busy_wait_ms, console_write,
+    console_write_bytes, current_time_ms, current_time_us, exit, fence, flush_tlb, halt,
+    kernel_identity_range, mmio_identity_range, pci_ecam, pci_mmio_window, ram_range,
+    virtio_mmio_slots,
 };
 #[cfg(target_arch = "riscv64")]
-pub(crate) use riscv64::paging;
-#[cfg(not(target_arch = "riscv64"))]
-pub(crate) mod paging_stub;
-#[cfg(not(target_arch = "riscv64"))]
-pub(crate) use paging_stub as paging;
-#[cfg(target_arch = "riscv64")]
 pub(crate) use riscv64::{enter_user_root, switch_root};
-#[cfg(not(target_arch = "riscv64"))]
+
+#[cfg(target_arch = "loongarch64")]
+pub(crate) mod loongarch64;
+#[cfg(target_arch = "loongarch64")]
+pub(crate) use loongarch64::paging;
+#[cfg(target_arch = "loongarch64")]
+pub use loongarch64::{
+    ARCH_NAME, ELF_MACHINE, TrapFrame, USER_MODE_SUPPORTED, USER_STACK_INITIAL_OFFSET,
+    USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT, busy_wait_ms, console_write,
+    console_write_bytes, current_time_ms, current_time_us, exit, fence, flush_tlb, halt,
+    kernel_identity_range, mmio_identity_range, pci_ecam, pci_mmio_window, ram_range,
+    virtio_mmio_slots,
+};
+#[cfg(target_arch = "loongarch64")]
+pub(crate) use loongarch64::{enter_user_root, switch_root};
+
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
+pub(crate) mod paging_stub;
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
+pub(crate) use paging_stub as paging;
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub(crate) mod trap_stub;
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
+use crate::mm::{PhysAddr, UserAddr};
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub use trap_stub::TrapFrame;
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub(crate) fn enter_user_root(
     _root_phys_addr: PhysAddr,
     _entry: UserAddr,
@@ -39,41 +54,31 @@ pub(crate) fn enter_user_root(
 ) -> ! {
     halt()
 }
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub(crate) fn switch_root(_root_phys_addr: PhysAddr) {}
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub fn busy_wait_ms(ms: u64) {
     for _ in 0..ms {
         core::hint::spin_loop();
     }
 }
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub fn current_time_ms() -> u64 {
     0
 }
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub fn current_time_us() -> u64 {
     0
 }
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub fn flush_tlb() {}
-
-#[cfg(target_arch = "loongarch64")]
-pub(crate) mod loongarch64;
-#[cfg(target_arch = "loongarch64")]
-pub use loongarch64::{
-    ARCH_NAME, ELF_MACHINE, USER_MODE_SUPPORTED, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES,
-    USER_STACK_TOP, USER_VA_LIMIT,
-    console_write, console_write_bytes, exit, fence, halt, kernel_identity_range,
-    mmio_identity_range, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
-};
 
 #[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub(crate) mod host;
 #[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub use host::{
     ARCH_NAME, ELF_MACHINE, USER_MODE_SUPPORTED, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES,
-    USER_STACK_TOP, USER_VA_LIMIT,
-    console_write, console_write_bytes, exit, fence, halt, kernel_identity_range,
-    mmio_identity_range, pci_ecam, pci_mmio_window, ram_range, virtio_mmio_slots,
+    USER_STACK_TOP, USER_VA_LIMIT, console_write, console_write_bytes, exit, fence, halt,
+    kernel_identity_range, mmio_identity_range, pci_ecam, pci_mmio_window, ram_range,
+    virtio_mmio_slots,
 };

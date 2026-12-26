@@ -1,7 +1,7 @@
 use ostd::hal::TrapFrame;
 use sparkle_console::println;
 
-/// Rust trap policy invoked by the riscv64 trap entry in `ostd`.
+/// Rust trap policy invoked by the architecture trap entry in `ostd`.
 #[unsafe(no_mangle)]
 pub extern "C" fn __sparkle_trap_rust(frame: &mut TrapFrame) {
     if frame.is_syscall() {

@@ -133,6 +133,11 @@ mod handlers {
     pub fn sys_ppoll(args: &SyscallArgs) -> SyscallResult {
         super::ppoll_impl(args)
     }
+
+    #[syscall(Statx, 291)]
+    pub fn sys_statx(args: &SyscallArgs) -> SyscallResult {
+        super::statx_impl(args)
+    }
 }
 
 pub use handlers::*;
@@ -552,6 +557,50 @@ mod sys_impl {
                 .ok_or(Errno::ENOENT)?
         };
         write_stat(addr, meta.mode, meta.nlink, meta.size, meta.inode)
+    }
+
+    fn fd_metadata(fd: usize) -> Result<(u32, u32, u64, u64), Errno> {
+        let kind = get_fd_kind(fd)?;
+        match kind {
+            FdKind::Stdin | FdKind::Stdout | FdKind::Stderr => Ok((0o020666u32, 1u32, 0u64, 0u64)),
+            FdKind::PipeRead(_) | FdKind::PipeWrite(_) => Ok((0o010600u32, 1u32, 0u64, 0u64)),
+            FdKind::Dir { path, .. } | FdKind::File { path, .. } => {
+                let meta = with_vfs(|vfs| vfs.metadata(&path))
+                    .flatten()
+                    .ok_or(Errno::ENOENT)?;
+                Ok((meta.mode, meta.nlink, meta.size, meta.inode))
+            }
+        }
+    }
+
+    pub fn statx_impl(args: &SyscallArgs) -> SyscallResult {
+        const AT_EMPTY_PATH: usize = 0x1000;
+        let fd = args.args[0];
+        let path_addr = UserAddr::from_usize(args.args[1]);
+        let flags = args.args[2];
+        let buf_addr = UserAddr::from_usize(args.args[4]);
+        let path = read_user_cstring(path_addr).ok_or(Errno::EFAULT)?;
+        let (mode, nlink, size, inode) = if flags & AT_EMPTY_PATH != 0 && path.is_empty() {
+            fd_metadata(fd)?
+        } else {
+            let canonical = resolve_at(fd as isize, &path)?;
+            let meta = with_vfs(|vfs| vfs.metadata(&canonical))
+                .flatten()
+                .ok_or(Errno::ENOENT)?;
+            (meta.mode, meta.nlink, meta.size, meta.inode)
+        };
+        let mut buf = [0u8; 256];
+        write_u32(&mut buf, 0, 0x7ff);
+        write_u32(&mut buf, 4, 4096);
+        write_u32(&mut buf, 16, nlink);
+        write_u32(&mut buf, 20, 0);
+        write_u32(&mut buf, 24, 0);
+        buf[28..30].copy_from_slice(&(mode as u16).to_le_bytes());
+        write_u64(&mut buf, 32, inode);
+        write_u64(&mut buf, 40, size);
+        write_u64(&mut buf, 48, size.div_ceil(512));
+        copy_to_user(buf_addr, &buf)?;
+        Ok(0)
     }
 
     pub fn ppoll_impl(args: &SyscallArgs) -> SyscallResult {

@@ -5,9 +5,15 @@ CARGO ?= cargo
 QEMU_riscv64 ?= qemu-system-riscv64
 QEMU_loongarch64 ?= qemu-system-loongarch64
 USER_CC ?= riscv64-linux-gnu-gcc
+comma := ,
+USER_CC_la ?= $(shell command -v loongarch64-linux-gnu-gcc 2>/dev/null || command -v loongarch64-linux-musl-gcc 2>/dev/null)
+USER_LD_la ?= $(if $(findstring musl,$(USER_CC_la)),-fuse-ld=lld -Wl$(comma)--image-base=0,)
 USER_ELF := target/user-hello
 USER_ROOT := target/user-root
 USER_IMG := target/user-smoke-rv.img
+USER_ELF_la := target/user-hello-la
+USER_ROOT_la := target/user-la-root
+USER_IMG_la := target/user-smoke-la.img
 BASIC_DIR := testsuite/basic/user/build/riscv64
 BASIC_ROOT := target/basic-root
 BASIC_IMG := target/basic-smoke-rv.img
@@ -70,7 +76,7 @@ CARGO_VENDOR_ARGS := --config 'source.crates-io.replace-with="vendored-sources"'
 .PHONY: all build kernel-rv kernel-la vendor-restore \
 	run-riscv64 run-loongarch64 \
 	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la \
-	user-smoke basic-smoke official-test official-image clean
+	user-smoke user-smoke-la basic-smoke official-test official-image clean
 
 all: kernel-rv kernel-la
 
@@ -152,6 +158,20 @@ user-smoke: vendor-restore
 		-kernel target/$(TARGET_riscv64)/release/sparkle-kernel \
 		-drive file=$(USER_IMG),if=none,format=raw,id=x0 \
 		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 </dev/null 2>&1); status=$$?; echo "$$out"; \
+		test $$status -eq 0 && echo "$$out" | grep -q "user start" && echo "$$out" | grep -q "user write: OK"
+
+user-smoke-la: vendor-restore
+	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_loongarch64) -p sparkle-kernel
+	rm -rf $(USER_ROOT_la)
+	mkdir -p $(USER_ROOT_la)/basic
+	$(USER_CC_la) -march=loongarch64 -mabi=lp64d -fno-pic -fno-pie -mno-relax -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector -O2 $(USER_LD_la) -Wl,-Ttext=0x1000 -Wl,-e,_start -o $(USER_ELF_la) tests/user/hello.S
+	cp $(USER_ELF_la) $(USER_ROOT_la)/basic/hello
+	truncate -s 16M $(USER_IMG_la)
+	mkfs.ext4 -q -F -d $(USER_ROOT_la) $(USER_IMG_la)
+	@out=$$(timeout --foreground 30 $(QEMU_loongarch64) -machine virt -nographic -m 256M -smp 1 -no-reboot -icount shift=3,align=off,sleep=off \
+		-kernel target/$(TARGET_loongarch64)/release/sparkle-kernel \
+		-drive file=$(USER_IMG_la),if=none,format=raw,id=x0 \
+		-device virtio-blk-pci,drive=x0 </dev/null 2>&1); status=$$?; echo "$$out"; \
 		test $$status -eq 0 && echo "$$out" | grep -q "user start" && echo "$$out" | grep -q "user write: OK"
 
 basic-smoke: vendor-restore

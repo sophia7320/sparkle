@@ -29,7 +29,9 @@ fn read_u64(data: &[u8], off: usize) -> Option<u64> {
 }
 
 fn align_up(value: usize) -> Option<usize> {
-    value.checked_add(PAGE_SIZE - 1).map(|v| v & !(PAGE_SIZE - 1))
+    value
+        .checked_add(PAGE_SIZE - 1)
+        .map(|v| v & !(PAGE_SIZE - 1))
 }
 
 fn user_perm(flags: u32) -> UserPerm {
@@ -74,6 +76,7 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
 
     let mut space = AddressSpace::new()?;
     let mut brk_start = UserAddr::default();
+    let mut page_perms: Vec<(usize, UserPerm)> = Vec::new();
     for index in 0..phnum {
         let ph = phoff.checked_add(index.checked_mul(phentsize)?)?;
         if read_u32(elf, ph)? != PT_LOAD {
@@ -106,14 +109,20 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
             if !space.map_user_page(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
                 return None;
             }
+            if let Some((_, existing)) = page_perms.iter_mut().find(|(addr, _)| *addr == page) {
+                *existing |= perm;
+            } else {
+                page_perms.try_reserve(1).ok()?;
+                page_perms.push((page, perm));
+            }
         }
         if !space.write_user(UserAddr::from_usize(vaddr), &elf[offset..file_end]) {
             return None;
         }
-        for page in (page_start..page_end).step_by(PAGE_SIZE) {
-            if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
-                return None;
-            }
+    }
+    for (page, perm) in page_perms {
+        if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
+            return None;
         }
     }
 
@@ -146,9 +155,7 @@ pub fn setup_user_stack(space: &AddressSpace, argv: &[&str]) -> Option<UserAddr>
         if end >= USER_STACK_TOP {
             return None;
         }
-        if !space.write_user(string_cursor, bytes)
-            || !space.write_user(end.sub(1), &[0])
-        {
+        if !space.write_user(string_cursor, bytes) || !space.write_user(end.sub(1), &[0]) {
             return None;
         }
         pointers.push(string_cursor);

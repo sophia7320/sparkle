@@ -53,6 +53,21 @@ static inline long syscall6(long num, long a0, long a1, long a2, long a3,
                      "r"(r_a7)
                    : "memory");
   return r_a0;
+#elif defined(__loongarch__)
+  register long r_a0 __asm__("$a0") = a0;
+  register long r_a1 __asm__("$a1") = a1;
+  register long r_a2 __asm__("$a2") = a2;
+  register long r_a3 __asm__("$a3") = a3;
+  register long r_a4 __asm__("$a4") = a4;
+  register long r_a5 __asm__("$a5") = a5;
+  register long r_a7 __asm__("$a7") = num;
+  __asm__ volatile("syscall 0"
+                   : "+r"(r_a0)
+                   : "r"(r_a1), "r"(r_a2), "r"(r_a3), "r"(r_a4), "r"(r_a5),
+                     "r"(r_a7)
+                   : "$t0", "$t1", "$t2", "$t3", "$t4", "$t5", "$t6", "$t7",
+                     "$t8", "memory");
+  return r_a0;
 #else
   (void)num;
   (void)a0;

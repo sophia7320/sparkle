@@ -1,6 +1,38 @@
 .section .text
 .globl _start
 _start:
+#if defined(__loongarch__)
+    ori $a7, $zero, 64
+    ori $a0, $zero, 1
+    la.local $a1, msg_start
+    la.local $a2, msg_start_end
+    sub.d $a2, $a2, $a1
+    syscall 0
+
+    ori $a7, $zero, 172
+    syscall 0
+    ori $t0, $zero, 2
+    bne $a0, $t0, fail
+
+    ori $a7, $zero, 64
+    ori $a0, $zero, 1
+    la.local $a1, msg_ok
+    la.local $a2, msg_ok_end
+    sub.d $a2, $a2, $a1
+    syscall 0
+
+    ori $a7, $zero, 93
+    move $a0, $zero
+    syscall 0
+
+fail:
+    ori $a7, $zero, 93
+    ori $a0, $zero, 1
+    syscall 0
+
+1:
+    b 1b
+#else
     li a7, 64
     li a0, 1
     la a1, msg_start
@@ -31,6 +63,7 @@ fail:
 
 1:
     j 1b
+#endif
 
 .section .rodata
 msg_start:
