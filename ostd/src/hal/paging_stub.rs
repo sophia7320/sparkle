@@ -70,6 +70,15 @@ impl PageTable {
         None
     }
 
+    pub fn with_user_write<R>(
+        &self,
+        _addr: UserAddr,
+        _len: usize,
+        _f: impl FnOnce(&mut [&mut [u8]]) -> R,
+    ) -> Option<R> {
+        None
+    }
+
     pub fn read_user(&self, _addr: UserAddr, _data: &mut [u8]) -> bool {
         false
     }

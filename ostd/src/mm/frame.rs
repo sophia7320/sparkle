@@ -1,6 +1,42 @@
 //! RAII tracking for physically contiguous frames.
 
-use super::{MemoryAddr, PAGE_SIZE, PhysAddr, alloc_pages, free_pages, lock_page_write};
+use super::{MemoryAddr, PAGE_SIZE, PhysAddr, alloc_pages, free_pages};
+use crate::sync::Mutex;
+
+const FRAME_CACHE_CAPACITY: usize = 256;
+
+struct FrameCache {
+    pages: [usize; FRAME_CACHE_CAPACITY],
+    len: usize,
+}
+
+impl FrameCache {
+    const fn new() -> Self {
+        Self {
+            pages: [0; FRAME_CACHE_CAPACITY],
+            len: 0,
+        }
+    }
+
+    fn take(&mut self) -> Option<PhysAddr> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        Some(PhysAddr::from_usize(self.pages[self.len] * PAGE_SIZE))
+    }
+
+    fn put(&mut self, phys: PhysAddr) -> bool {
+        if self.len >= FRAME_CACHE_CAPACITY {
+            return false;
+        }
+        self.pages[self.len] = phys.as_usize() / PAGE_SIZE;
+        self.len += 1;
+        true
+    }
+}
+
+static FRAME_CACHE: Mutex<FrameCache> = Mutex::new(FrameCache::new());
 
 /// Owns a contiguous, power-of-two-sized range of physical frames.
 ///
@@ -20,6 +56,11 @@ impl FrameTracker {
             return None;
         }
         let pages = pages.checked_next_power_of_two()?;
+        if pages == 1 {
+            if let Some(base) = FRAME_CACHE.lock().take() {
+                return Some(Self { base, pages });
+            }
+        }
         let base = alloc_pages(pages)?;
         Some(Self { base, pages })
     }
@@ -29,8 +70,7 @@ impl FrameTracker {
         let frame = Self::alloc(pages)?;
         for index in 0..frame.pages {
             let page = frame.base.add(index * PAGE_SIZE);
-            let _guard = lock_page_write(page);
-            // SAFETY: the page is allocated to this frame and locked for writing.
+            // SAFETY: the frame is newly allocated and not yet published.
             unsafe {
                 core::ptr::write_bytes(page.as_usize() as *mut u8, 0, PAGE_SIZE);
             }
@@ -76,6 +116,9 @@ impl FrameTracker {
 
 impl Drop for FrameTracker {
     fn drop(&mut self) {
+        if self.pages == 1 && FRAME_CACHE.lock().put(self.base) {
+            return;
+        }
         free_pages(self.base, self.pages);
     }
 }

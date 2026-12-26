@@ -2,10 +2,7 @@
 
 use alloc_crate::vec::Vec;
 
-use crate::mm::{
-    FrameTracker, MemoryAddr, PAGE_SIZE, PhysAddr, UserAddr, UserPerm, VirtAddr, lock_page_read,
-    lock_page_write,
-};
+use crate::mm::{FrameTracker, MemoryAddr, PAGE_SIZE, PhysAddr, UserAddr, UserPerm, VirtAddr};
 use crate::sync::RwLock;
 
 use super::{USER_VA_LIMIT, flush_tlb};
@@ -202,13 +199,12 @@ impl PageTable {
         Some((table0, i0, pte0))
     }
 
-    fn translate(&self, va: VirtAddr, write: bool) -> Option<PhysAddr> {
+    fn translate(&self, va: VirtAddr, write: bool) -> Option<(usize, PhysAddr)> {
         let raw = va.as_usize();
         if raw >= USER_VA_LIMIT {
             return None;
         }
-        let (table, entry, pte) = self.find_leaf(va)?;
-        let _ = (table, entry);
+        let (table, _entry, pte) = self.find_leaf(va)?;
         let user = pte & (PTE_PLVL | PTE_PLVH) == (PTE_PLVL | PTE_PLVH);
         if !user {
             return None;
@@ -221,7 +217,7 @@ impl PageTable {
             return None;
         }
         let pa = PhysAddr::from_usize(((pte & PTE_PHYS_MASK) as usize) | (raw & (PAGE_SIZE - 1)));
-        Some(pa)
+        Some((table, pa))
     }
 
     /// Maps a zeroed user page at `va`. If a user page already exists at
@@ -350,8 +346,8 @@ impl PageTable {
                         }
                         let src = PhysAddr::from_usize((pte0 & PTE_PHYS_MASK) as usize);
                         let mut page = [0u8; PAGE_SIZE];
-                        let guard = lock_page_read(src);
-                        // SAFETY: source page is mapped and protected by the page lock.
+                        let guard = self.tables[table0].lock.read();
+                        // SAFETY: source page is mapped and protected by the table-page lock.
                         unsafe {
                             core::ptr::copy_nonoverlapping(
                                 src.as_usize() as *const u8,
@@ -400,6 +396,50 @@ impl PageTable {
         unsafe { translate_byte_buffer_ro(self, addr, len) }
     }
 
+    pub fn with_user_write<R>(
+        &self,
+        addr: UserAddr,
+        len: usize,
+        f: impl FnOnce(&mut [&mut [u8]]) -> R,
+    ) -> Option<R> {
+        let addr_usize = addr.as_usize();
+        if len == 0 {
+            let mut empty = [];
+            return Some(f(&mut empty));
+        }
+        let end = addr_usize.checked_add(len)?;
+        if end > USER_VA_LIMIT {
+            return None;
+        }
+        let mut entries = Vec::new();
+        let pages = (end - (addr_usize & !(PAGE_SIZE - 1))).div_ceil(PAGE_SIZE);
+        entries.try_reserve(pages).ok()?;
+        let mut start = addr_usize;
+        while start < end {
+            let page_off = start & (PAGE_SIZE - 1);
+            let chunk = (end - start).min(PAGE_SIZE - page_off);
+            let (table, pa) = self.translate(VirtAddr::from_usize(start), true)?;
+            entries.push((table, pa, chunk));
+            start += chunk;
+        }
+        let mut tables: Vec<usize> = entries.iter().map(|entry| entry.0).collect();
+        tables.sort_unstable();
+        tables.dedup();
+        let _guards: Vec<_> = tables
+            .iter()
+            .map(|&table| self.tables[table].lock.write())
+            .collect();
+        let mut buffers = Vec::new();
+        buffers.try_reserve(entries.len()).ok()?;
+        for (_, pa, chunk) in entries {
+            // SAFETY: the corresponding table page lock is held for the duration
+            // of the closure.
+            let slice = unsafe { core::slice::from_raw_parts_mut(pa.as_usize() as *mut u8, chunk) };
+            buffers.push(slice);
+        }
+        Some(f(&mut buffers))
+    }
+
     pub fn read_user(&self, addr: UserAddr, data: &mut [u8]) -> bool {
         let mut done = 0usize;
         let addr = addr.as_usize();
@@ -407,12 +447,12 @@ impl PageTable {
             let Some(va) = addr.checked_add(done) else {
                 return false;
             };
-            let Some(pa) = self.translate(VirtAddr::from_usize(va), false) else {
+            let Some((table, pa)) = self.translate(VirtAddr::from_usize(va), false) else {
                 return false;
             };
             let page_off = va & (PAGE_SIZE - 1);
             let chunk = (data.len() - done).min(PAGE_SIZE - page_off);
-            let _guard = lock_page_read(pa.align_down_4k());
+            let _guard = self.tables[table].lock.read();
             // SAFETY: destination is valid and source page is locked and mapped.
             unsafe {
                 core::ptr::copy_nonoverlapping(
@@ -433,12 +473,12 @@ impl PageTable {
             let Some(va) = addr.checked_add(done) else {
                 return false;
             };
-            let Some(pa) = self.translate(VirtAddr::from_usize(va), true) else {
+            let Some((table, pa)) = self.translate(VirtAddr::from_usize(va), true) else {
                 return false;
             };
             let page_off = va & (PAGE_SIZE - 1);
             let chunk = (data.len() - done).min(PAGE_SIZE - page_off);
-            let _guard = lock_page_write(pa.align_down_4k());
+            let _guard = self.tables[table].lock.write();
             // SAFETY: source is valid and destination page is locked and mapped.
             unsafe {
                 core::ptr::copy_nonoverlapping(
@@ -502,7 +542,7 @@ unsafe fn translate_byte_buffer_mut<'a>(
     while start < end {
         let page_off = start & (PAGE_SIZE - 1);
         let chunk = (end - start).min(PAGE_SIZE - page_off);
-        let pa = space.translate(VirtAddr::from_usize(start), true)?;
+        let (_, pa) = space.translate(VirtAddr::from_usize(start), true)?;
         // SAFETY: caller guarantees exclusive access for this user range.
         let slice = unsafe { core::slice::from_raw_parts_mut(pa.as_usize() as *mut u8, chunk) };
         buffers.push(slice);
@@ -532,7 +572,7 @@ unsafe fn translate_byte_buffer_ro<'a>(
     while start < end {
         let page_off = start & (PAGE_SIZE - 1);
         let chunk = (end - start).min(PAGE_SIZE - page_off);
-        let pa = space.translate(VirtAddr::from_usize(start), false)?;
+        let (_, pa) = space.translate(VirtAddr::from_usize(start), false)?;
         // SAFETY: caller guarantees the range stays mapped and unchanged.
         let slice = unsafe { core::slice::from_raw_parts(pa.as_usize() as *const u8, chunk) };
         buffers.push(slice);

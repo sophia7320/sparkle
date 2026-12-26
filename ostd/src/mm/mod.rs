@@ -14,8 +14,6 @@ ax_memory_addr::def_usize_addr_formatter! {
     UserAddr = "UA:{}";
 }
 
-use crate::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
-
 mod address_space;
 mod frame;
 pub use address_space::AddressSpace;
@@ -36,28 +34,8 @@ bitflags::bitflags! {
 
 const FRAME_ORDER: usize = 33;
 
-/// Number of per-physical-page locks in the static lock table.
-///
-/// Platform RAM ranges are aligned to this table.
-const FRAME_LOCK_COUNT: usize = 32768;
-
 static FRAMES: LockedFrameAllocator<FRAME_ORDER> = LockedFrameAllocator::new();
-static FRAME_LOCKS: [RwLock<()>; FRAME_LOCK_COUNT] = [const { RwLock::new(()) }; FRAME_LOCK_COUNT];
 static INIT: AtomicBool = AtomicBool::new(false);
-
-fn frame_lock_index(phys_addr: PhysAddr) -> usize {
-    (phys_addr.as_usize() / PAGE_SIZE) & (FRAME_LOCK_COUNT - 1)
-}
-
-/// Acquires the read lock protecting the physical page containing `phys_addr`.
-pub fn lock_page_read(phys_addr: PhysAddr) -> RwLockReadGuard<'static, ()> {
-    FRAME_LOCKS[frame_lock_index(phys_addr)].read()
-}
-
-/// Acquires the write lock protecting the physical page containing `phys_addr`.
-pub fn lock_page_write(phys_addr: PhysAddr) -> RwLockWriteGuard<'static, ()> {
-    FRAME_LOCKS[frame_lock_index(phys_addr)].write()
-}
 
 /// Initializes the frame allocator with the byte range `[start, end)`.
 pub fn init(start: PhysAddr, end: PhysAddr) {
@@ -69,11 +47,6 @@ pub fn init(start: PhysAddr, end: PhysAddr) {
     assert!(
         start % PAGE_SIZE == 0 && end % PAGE_SIZE == 0,
         "physical memory range must be page aligned"
-    );
-    let pages = (end - start) / PAGE_SIZE;
-    assert!(
-        pages <= FRAME_LOCK_COUNT,
-        "physical memory range exceeds per-frame lock table"
     );
     FRAMES.lock().add_frame(start / PAGE_SIZE, end / PAGE_SIZE);
 }

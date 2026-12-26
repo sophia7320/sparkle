@@ -32,10 +32,7 @@ impl AddressSpace {
         len: usize,
         f: impl FnOnce(&mut [&mut [u8]]) -> R,
     ) -> Option<R> {
-        // SAFETY: `&mut self` prevents concurrent mutation of this address
-        // space or overlapping user-buffer access during the closure.
-        let mut buffers = unsafe { self.page_table.translated_byte_buffer(addr, len) }?;
-        Some(f(&mut buffers))
+        self.page_table.with_user_write(addr, len, f)
     }
 
     pub fn read_user(&self, addr: UserAddr, data: &mut [u8]) -> bool {
