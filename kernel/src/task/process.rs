@@ -17,6 +17,7 @@ use crate::syscall::{Errno, SyscallResult};
 use crate::task::elf::{LoadedElf, load_elf, setup_user_stack};
 
 const MMAP_BASE: UserAddr = UserAddr::from_usize(0x0000_0000_4000_0000);
+const MAP_FIXED: usize = 0x10;
 const MAX_FDS: usize = 1024;
 
 /// Shared address-space handle used by processes and threads.
@@ -358,6 +359,35 @@ pub fn start_init() -> ! {
 }
 
 impl TaskManager {
+    fn wake_timers(&mut self, now: u64) {
+        let pids: Vec<(usize, bool)> = self
+            .procs
+            .iter()
+            .filter_map(|(&pid, proc)| match proc.state {
+                ProcState::Sleeping if proc.sleep_until_ms <= now => Some((pid, false)),
+                ProcState::WaitingFutex
+                    if proc.futex_deadline_ms != 0 && proc.futex_deadline_ms <= now =>
+                {
+                    Some((pid, true))
+                }
+                _ => None,
+            })
+            .collect();
+        for (pid, timed_out) in pids {
+            if let Some(proc) = self.procs.get_mut(&pid) {
+                proc.state = ProcState::Runnable;
+                proc.sleep_until_ms = 0;
+                proc.futex_deadline_ms = 0;
+                if timed_out {
+                    if let Some(ctx) = proc.ctx.as_mut() {
+                        ctx.set_syscall_return(Errno::ETIMEDOUT.as_isize());
+                    }
+                }
+            }
+            self.enqueue(pid);
+        }
+    }
+
     fn enqueue(&mut self, pid: usize) {
         let Some(proc) = self.procs.get_mut(&pid) else {
             return;
@@ -448,6 +478,7 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
             if reschedule_current {
                 state.enqueue(current);
             }
+            state.wake_timers(ostd::hal::current_time_ms());
             if let Some(pid) = state.dequeue_runnable() {
                 state.current = pid;
                 Some(pid)
@@ -1299,7 +1330,7 @@ pub fn mmap_current(
     addr: UserAddr,
     len: usize,
     prot: usize,
-    _flags: usize,
+    flags: usize,
     fd: isize,
     offset: usize,
 ) -> SyscallResult {
@@ -1324,6 +1355,7 @@ pub fn mmap_current(
         addr
     };
 
+    let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
     let file_data = if fd >= 0 {
         if let Some(FdKind::File { path, .. }) = proc.get_fd(fd as usize) {
             let path = path.clone();
@@ -1336,7 +1368,11 @@ pub fn mmap_current(
     };
 
     let space = proc.space.as_ref().ok_or(Errno::EFAULT)?;
-    let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
+    if flags & MAP_FIXED != 0 {
+        for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
+            space.unmap_user_page(UserAddr::from_usize(page));
+        }
+    }
     for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
         if !space.map_user_page(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
             return Err(Errno::ENOMEM);
@@ -1356,7 +1392,7 @@ pub fn mmap_current(
             return Err(Errno::EFAULT);
         }
     }
-    proc.mmap_next = end;
+    proc.mmap_next = core::cmp::max(proc.mmap_next, end);
     Ok(target.as_usize() as isize)
 }
 

@@ -305,6 +305,7 @@ impl PageTable {
             }
             let updated = (pte & !(PTE_R | PTE_W | PTE_X)) | flags;
             self.update_entry_perm(table, entry, updated, perm.contains(UserPerm::WRITE));
+            flush_tlb();
             return true;
         }
         let vpn2 = (raw >> 30) & 0x1ff;
@@ -330,6 +331,7 @@ impl PageTable {
         if !self.write_entry_meta(table0, vpn0, pte, meta) {
             return false;
         }
+        flush_tlb();
         true
     }
 
@@ -442,6 +444,7 @@ impl PageTable {
         }
         let updated = (pte & !(PTE_R | PTE_W | PTE_X)) | user_flags(perm);
         self.update_entry_perm(table, entry, updated, perm.contains(UserPerm::WRITE));
+        flush_tlb();
         true
     }
 
