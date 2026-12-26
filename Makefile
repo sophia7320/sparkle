@@ -14,7 +14,9 @@ USER_IMG := target/user-smoke-rv.img
 USER_ELF_la := target/user-hello-la
 USER_ROOT_la := target/user-la-root
 USER_IMG_la := target/user-smoke-la.img
-BASIC_DIR := testsuite/basic/user/build/riscv64
+TESTSUITE_REPO ?= $(abspath $(CURDIR)/../testsuits-pre2025)
+BASIC_USER_DIR := $(TESTSUITE_REPO)/basic/user
+BASIC_DIR := $(BASIC_USER_DIR)/build/riscv64
 RELEASE_DIR ?= $(abspath $(CURDIR)/../release-pre-20250615)
 BASIC_ROOT := target/basic-root
 BASIC_IMG := target/basic-smoke-rv.img
@@ -24,7 +26,7 @@ OFFICIAL_ARCH ?= $(ARCH)
 ifeq ($(OFFICIAL_ARCH),riscv64)
 OFFICIAL_KERNEL := kernel-rv
 OFFICIAL_QEMU := $(QEMU_riscv64)
-OFFICIAL_BASIC_DIR := testsuite/basic/user/build/riscv64
+OFFICIAL_BASIC_DIR := $(BASIC_USER_DIR)/build/riscv64
 OFFICIAL_ROOT := target/official-rv-root
 OFFICIAL_IMG := target/official-rv.img
 OFFICIAL_RELEASE_IMG ?= $(RELEASE_DIR)/sdcard-rv.img
@@ -39,7 +41,7 @@ endif
 else ifeq ($(OFFICIAL_ARCH),loongarch64)
 OFFICIAL_KERNEL := kernel-la
 OFFICIAL_QEMU := $(QEMU_loongarch64)
-OFFICIAL_BASIC_DIR := testsuite/basic/user/build/loongarch64
+OFFICIAL_BASIC_DIR := $(BASIC_USER_DIR)/build/loongarch64
 OFFICIAL_ROOT := target/official-la-root
 OFFICIAL_IMG := target/official-la.img
 OFFICIAL_RELEASE_IMG ?= $(RELEASE_DIR)/sdcard-la.img
@@ -72,26 +74,29 @@ OFFICIAL_TIMEOUT ?= 60
 OFFICIAL_IMG_SIZE ?= 128M
 OFFICIAL_LOG := target/official-$(OFFICIAL_ARCH).log
 ifeq ($(OFFICIAL_ARCH),riscv64)
-OFFICIAL_ROOT_SRC ?= testsuite/root
+OFFICIAL_ROOT_SRC ?= $(if $(wildcard $(TESTSUITE_REPO)/sdcard/riscv/*),$(TESTSUITE_REPO)/sdcard/riscv,testsuite/root)
 else
-OFFICIAL_ROOT_SRC ?= testsuite/root-$(OFFICIAL_ARCH)
+OFFICIAL_ROOT_SRC ?= $(if $(wildcard $(TESTSUITE_REPO)/sdcard/loongarch/*),$(TESTSUITE_REPO)/sdcard/loongarch,testsuite/root-$(OFFICIAL_ARCH))
 endif
-OFFICIAL_TEST_RUNNER ?= testsuite/basic/user/src/oscomp/test_runner.py
+OFFICIAL_TEST_RUNNER ?= $(BASIC_USER_DIR)/src/oscomp/test_runner.py
 
 # Full official suite: every group present in the on-disk root image.
 ifeq ($(OFFICIAL_ARCH),loongarch64)
-OFFICIAL_FULL_SRC ?= testsuite/root-loongarch64
+OFFICIAL_FULL_SRC ?= $(if $(wildcard $(TESTSUITE_REPO)/sdcard/loongarch/*),$(TESTSUITE_REPO)/sdcard/loongarch,testsuite/root-loongarch64)
 else
-OFFICIAL_FULL_SRC ?= testsuite/root
+OFFICIAL_FULL_SRC ?= $(if $(wildcard $(TESTSUITE_REPO)/sdcard/riscv/*),$(TESTSUITE_REPO)/sdcard/riscv,testsuite/root)
 endif
 OFFICIAL_FULL_ROOT := target/official-full-$(OFFICIAL_ARCH)-root
 OFFICIAL_FULL_IMG := target/official-full-$(OFFICIAL_ARCH).img
 OFFICIAL_FULL_LOG := target/official-full-$(OFFICIAL_ARCH).log
 OFFICIAL_FULL_TIMEOUT ?= 300
 OFFICIAL_FULL_EXCLUDE ?= ltp
+ifeq ($(OFFICIAL_IMG_SOURCE),release)
+else
 ifeq ($(OFFICIAL_ARCH),loongarch64)
-ifneq ($(OFFICIAL_IMG_SOURCE),release)
 official-image: basic-la-build
+else
+official-image: basic-rv-build
 endif
 endif
 
@@ -107,7 +112,7 @@ CARGO_VENDOR_ARGS := --config 'source.crates-io.replace-with="vendored-sources"'
 .PHONY: all build kernel-rv kernel-la vendor-restore \
 	run-riscv64 run-loongarch64 \
 	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la \
-	user-smoke user-smoke-la basic-smoke official-test official-image official-full official-full-image basic-la-build clean
+	user-smoke user-smoke-la basic-smoke official-test official-image official-full official-full-image basic-la-build basic-rv-build clean
 
 all: kernel-rv kernel-la
 
@@ -205,7 +210,7 @@ user-smoke-la: vendor-restore
 		-device virtio-blk-pci,drive=x0 </dev/null 2>&1); status=$$?; echo "$$out"; \
 		test $$status -eq 0 && echo "$$out" | grep -q "user start" && echo "$$out" | grep -q "user write: OK"
 
-basic-smoke: vendor-restore
+basic-smoke: vendor-restore basic-rv-build
 	$(CARGO) $(CARGO_VENDOR_ARGS) build --release --target $(TARGET_riscv64) -p sparkle-kernel
 	rm -rf $(BASIC_ROOT)
 	mkdir -p $(BASIC_ROOT)/basic
@@ -281,14 +286,29 @@ official-image:
 	mkfs.ext4 -q -F -d $(OFFICIAL_ROOT) $(OFFICIAL_IMG)
 endif
 
-# Build the LoongArch basic test binaries from testsuite sources when available.
+# Build basic test binaries from the pre-2025 test repository.
 BASIC_LA_WORK := target/basic-la-work
-BASIC_LA_DIR := testsuite/basic/user/build/loongarch64
+BASIC_LA_DIR := $(BASIC_USER_DIR)/build/loongarch64
+BASIC_RV_WORK := target/basic-rv-work
+basic-rv-build:
+	@test -d $(BASIC_USER_DIR)/src/oscomp || { echo "missing $(BASIC_USER_DIR) sources"; exit 1; }
+	rm -rf $(BASIC_RV_WORK) $(BASIC_DIR)
+	mkdir -p $(BASIC_RV_WORK)
+	cp -r $(BASIC_USER_DIR)/include $(BASIC_USER_DIR)/lib $(BASIC_USER_DIR)/src \
+		$(BASIC_USER_DIR)/CMakeLists.txt $(BASIC_USER_DIR)/Makefile $(BASIC_RV_WORK)/
+	sed -i 's#-march=rv64imafdc -mabi=lp64d -mcmodel=medany#-march=rv64imafdc -mabi=lp64d -mcmodel=medany -std=gnu11 -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration#' \
+		$(BASIC_RV_WORK)/CMakeLists.txt
+	sed -i 's#target_link_options($${NAME} PRIVATE -Ttext $${ENTRY})#target_link_options($${NAME} PRIVATE -static -no-pie -Ttext $${ENTRY})#' \
+		$(BASIC_RV_WORK)/CMakeLists.txt
+	make -C $(BASIC_RV_WORK) ARCH=riscv64 CHAPTER=7 MODE=release binary
+	mkdir -p $(dir $(BASIC_DIR))
+	cp -a $(BASIC_RV_WORK)/build/riscv64 $(BASIC_DIR)
+
 basic-la-build:
-	@test -d testsuite/basic/user/src/oscomp || { echo "missing testsuite/basic sources"; exit 1; }
+	@test -d $(BASIC_USER_DIR)/src/oscomp || { echo "missing $(BASIC_USER_DIR) sources"; exit 1; }
 	rm -rf $(BASIC_LA_WORK) $(BASIC_LA_DIR)
 	mkdir -p $(BASIC_LA_WORK)/obj $(BASIC_LA_DIR)/mnt
-	cp -r testsuite/basic/user/include testsuite/basic/user/lib testsuite/basic/user/src $(BASIC_LA_WORK)/
+	cp -r $(BASIC_USER_DIR)/include $(BASIC_USER_DIR)/lib $(BASIC_USER_DIR)/src $(BASIC_LA_WORK)/
 	{ cat $(BASIC_LA_WORK)/lib/arch/loongarch64/syscall_ids.h.in; sed -n -e 's/__NR_/SYS_/p' $(BASIC_LA_WORK)/lib/arch/loongarch64/syscall_ids.h.in; } > $(BASIC_LA_WORK)/lib/syscall_ids.h
 	@set -e; CC=$(USER_CC_la); FLAGS="-march=loongarch64 -mabi=lp64d -fPIC -mno-relax -nostdinc -fno-builtin -nostdlib -fno-stack-protector -O2 -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-deprecated-non-prototype -Wno-return-type -I$(BASIC_LA_WORK)/include -I$(BASIC_LA_WORK)/lib/arch/loongarch64 -I$(BASIC_LA_WORK)/lib"; 	for f in $(BASIC_LA_WORK)/lib/*.c; do $$CC $$FLAGS -c "$$f" -o "$(BASIC_LA_WORK)/obj/$$(basename "$$f" .c).o"; done; 	$$CC $$FLAGS -c $(BASIC_LA_WORK)/lib/arch/loongarch64/crt.S -o $(BASIC_LA_WORK)/obj/crt.o; 	$$CC $$FLAGS -c $(BASIC_LA_WORK)/lib/arch/loongarch64/clone.s -o $(BASIC_LA_WORK)/obj/clone.o; 	ar rcs $(BASIC_LA_WORK)/libulib.a $(BASIC_LA_WORK)/obj/*.o; 	LDFLAGS="-static -fuse-ld=lld -Wl,--image-base=0 -Wl,-Ttext=0x1000 -Wl,-e,_start -Wl,-T,$(BASIC_LA_WORK)/lib/arch/loongarch64/user.ld"; 	for t in $$(sed -n '/^tests="/,/^"/p' $(BASIC_LA_WORK)/src/oscomp/run-all.sh | grep -v '^tests=' | tr -d '"' ) test_echo; do 		$$CC $$FLAGS $$LDFLAGS $(BASIC_LA_WORK)/src/oscomp/$$t.c $(BASIC_LA_WORK)/libulib.a -o $(BASIC_LA_DIR)/$$t; 	done; 	cp $(BASIC_LA_WORK)/src/oscomp/run-all.sh $(BASIC_LA_WORK)/src/oscomp/text.txt $(BASIC_LA_DIR)/
 
@@ -365,5 +385,5 @@ official-full: all official-full-image
 
 clean:
 	$(CARGO) clean
-	rm -rf $(BASIC_LA_WORK)
+	rm -rf $(BASIC_LA_WORK) $(BASIC_RV_WORK)
 	rm -f kernel-rv kernel-la

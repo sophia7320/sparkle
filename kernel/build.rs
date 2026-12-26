@@ -43,7 +43,6 @@ fn compile_init(arch: &str, cc: &str, out: &PathBuf, src: &PathBuf, start: &Path
             "-mabi=lp64d",
             "-fno-pic",
             "-fno-pie",
-            "-mno-relax",
             "-Wl,-Ttext=0x1000",
             "-Wl,-e,_start",
         ]);

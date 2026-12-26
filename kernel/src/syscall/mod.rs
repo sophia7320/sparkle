@@ -32,7 +32,9 @@ pub enum Errno {
     ENOTTY = 25,
     ERANGE = 34,
     ENOSYS = 38,
+    EPROTONOSUPPORT = 93,
     EOPNOTSUPP = 95,
+    EAFNOSUPPORT = 97,
 }
 
 impl Errno {

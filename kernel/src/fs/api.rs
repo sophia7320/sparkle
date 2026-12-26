@@ -99,6 +99,11 @@ mod handlers {
         super::pipe2_impl(args)
     }
 
+    #[syscall(SocketPair, 199)]
+    pub fn sys_socketpair(args: &SyscallArgs) -> SyscallResult {
+        super::socketpair_impl(args)
+    }
+
     #[syscall(GetDents64, 61)]
     pub fn sys_getdents64(args: &SyscallArgs) -> SyscallResult {
         super::getdents64_impl(args)
@@ -302,8 +307,10 @@ mod sys_impl {
         if !closed {
             return Err(Errno::EBADF);
         }
-        if let FdKind::PipeWrite(id) = kind {
-            crate::task::process::wake_pipe_readers(id);
+        match kind {
+            FdKind::PipeWrite(id) => crate::task::process::wake_pipe_readers(id),
+            FdKind::Socket { write_id, .. } => crate::task::process::wake_pipe_readers(write_id),
+            _ => {}
         }
         Ok(0)
     }
@@ -345,6 +352,47 @@ mod sys_impl {
         Ok(0)
     }
 
+    pub fn socketpair_impl(args: &SyscallArgs) -> SyscallResult {
+        let domain = args.args[0];
+        let socket_type = args.args[1];
+        let protocol = args.args[2];
+        let addr = UserAddr::from_usize(args.args[3]);
+        if domain != 1 {
+            return Err(Errno::EAFNOSUPPORT);
+        }
+        if socket_type & 0xff != 1 {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        if protocol != 0 {
+            return Err(Errno::EPROTONOSUPPORT);
+        }
+        let (queue_a, queue_b) =
+            with_vfs(|vfs| (vfs.create_pipe(), vfs.create_pipe())).ok_or(Errno::ENOMEM)?;
+        let (fd_a, fd_b) = with_current_process(|proc| -> Result<(usize, usize), Errno> {
+            let fd_a = proc.alloc_fd(FdKind::Socket {
+                read_id: queue_a,
+                write_id: queue_b,
+            })?;
+            let fd_b = match proc.alloc_fd(FdKind::Socket {
+                read_id: queue_b,
+                write_id: queue_a,
+            }) {
+                Ok(fd) => fd,
+                Err(err) => {
+                    proc.close_fd(fd_a);
+                    return Err(err);
+                }
+            };
+            Ok((fd_a, fd_b))
+        })
+        .ok_or(Errno::ENOMEM)??;
+        let mut bytes = [0u8; 8];
+        bytes[..4].copy_from_slice(&(fd_a as u32).to_le_bytes());
+        bytes[4..].copy_from_slice(&(fd_b as u32).to_le_bytes());
+        copy_to_user(addr, &bytes)?;
+        Ok(0)
+    }
+
     pub fn read_impl(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
         let addr = UserAddr::from_usize(args.args[1]);
@@ -355,7 +403,7 @@ mod sys_impl {
             FdKind::Stdout | FdKind::Stderr | FdKind::Dir { .. } | FdKind::PipeWrite(_) => {
                 Err(Errno::EBADF)
             }
-            FdKind::PipeRead(id) => {
+            FdKind::PipeRead(id) | FdKind::Socket { read_id: id, .. } => {
                 let mut buf = vec![0u8; core::cmp::min(len, 4096)];
                 let count = with_vfs(|vfs| vfs.pipe_read(id, &mut buf))
                     .flatten()
@@ -444,7 +492,7 @@ mod sys_impl {
                 set_file_offset(fd, offset);
                 Ok(total as isize)
             }
-            FdKind::PipeWrite(id) => {
+            FdKind::PipeWrite(id) | FdKind::Socket { write_id: id, .. } => {
                 let mut total = 0usize;
                 let mut chunk = [0u8; 256];
                 while total < len {
@@ -497,6 +545,7 @@ mod sys_impl {
         let (mode, nlink, size, inode) = match kind {
             FdKind::Stdin | FdKind::Stdout | FdKind::Stderr => (0o020666u32, 1u32, 0u64, 0u64),
             FdKind::PipeRead(_) | FdKind::PipeWrite(_) => (0o010600u32, 1u32, 0u64, 0u64),
+            FdKind::Socket { .. } => (0o140777u32, 1u32, 0u64, 0u64),
             FdKind::Dir { path, .. } | FdKind::File { path, .. } => {
                 let meta = with_vfs(|vfs| vfs.metadata(&path))
                     .flatten()
@@ -589,6 +638,9 @@ mod sys_impl {
                 FdKind::PipeRead(_) | FdKind::PipeWrite(_) => {
                     return write_stat(addr, 0o010600, 1, 0, 0);
                 }
+                FdKind::Socket { .. } => {
+                    return write_stat(addr, 0o140777, 1, 0, 0);
+                }
             }
         } else {
             let canonical = resolve_at(dirfd, &path)?;
@@ -604,6 +656,7 @@ mod sys_impl {
         match kind {
             FdKind::Stdin | FdKind::Stdout | FdKind::Stderr => Ok((0o020666u32, 1u32, 0u64, 0u64)),
             FdKind::PipeRead(_) | FdKind::PipeWrite(_) => Ok((0o010600u32, 1u32, 0u64, 0u64)),
+            FdKind::Socket { .. } => Ok((0o140777u32, 1u32, 0u64, 0u64)),
             FdKind::Dir { path, .. } | FdKind::File { path, .. } => {
                 let meta = with_vfs(|vfs| vfs.metadata(&path))
                     .flatten()

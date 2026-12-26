@@ -40,6 +40,10 @@ pub enum FdKind {
     },
     PipeRead(usize),
     PipeWrite(usize),
+    Socket {
+        read_id: usize,
+        write_id: usize,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -511,11 +515,11 @@ pub fn has_pipe_writer(id: usize) -> bool {
     };
     state.procs.values().any(|proc| {
         proc.state != ProcState::Zombie
-            && proc
-                .fds
-                .iter()
-                .flatten()
-                .any(|kind| matches!(kind, FdKind::PipeWrite(writer) if *writer == id))
+            && proc.fds.iter().flatten().any(|kind| match kind {
+                FdKind::PipeWrite(writer) => *writer == id,
+                FdKind::Socket { write_id, .. } => *write_id == id,
+                _ => false,
+            })
     })
 }
 
@@ -616,8 +620,10 @@ pub fn exit_current(code: i32) -> SyscallResult {
         proc.in_queue = false;
         proc.pending_pipe = None;
         for kind in proc.fds.drain(..).flatten() {
-            if let FdKind::PipeWrite(id) = kind {
-                closed_pipes.push(id);
+            match kind {
+                FdKind::PipeWrite(id) => closed_pipes.push(id),
+                FdKind::Socket { write_id, .. } => closed_pipes.push(write_id),
+                _ => {}
             }
         }
         parent_pid = proc.ppid;
@@ -715,8 +721,10 @@ fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> Vec<usize> 
     proc.in_queue = false;
     proc.pending_pipe = None;
     for kind in proc.fds.drain(..).flatten() {
-        if let FdKind::PipeWrite(id) = kind {
-            closed_pipes.push(id);
+        match kind {
+            FdKind::PipeWrite(id) => closed_pipes.push(id),
+            FdKind::Socket { write_id, .. } => closed_pipes.push(write_id),
+            _ => {}
         }
     }
     let parent_pid = proc.ppid;
