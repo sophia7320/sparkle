@@ -4,6 +4,21 @@ use crate::syscall::syscall_api;
 mod handlers {
     use crate::syscall::{Errno, SyscallArgs, SyscallResult};
 
+    static RANDOM_COUNTER: core::sync::atomic::AtomicU64 =
+        core::sync::atomic::AtomicU64::new(0x243f_6a88_85a3_08d3);
+
+    fn next_random_seed() -> u64 {
+        let counter =
+            RANDOM_COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, core::sync::atomic::Ordering::Relaxed);
+        let mut state =
+            counter ^ (ostd::hal::current_time_us() as u64).rotate_left(23) ^ 0x9e37_79b9_7f4a_7c15;
+        state ^= state >> 30;
+        state = state.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        state ^= state >> 27;
+        state = state.wrapping_mul(0x94d0_49bb_1331_11eb);
+        state ^ (state >> 31)
+    }
+
     #[syscall(GetPid, 172)]
     pub fn sys_getpid(args: &SyscallArgs) -> SyscallResult {
         {
@@ -280,7 +295,7 @@ mod handlers {
     pub fn sys_getrandom(args: &SyscallArgs) -> SyscallResult {
         let addr = ostd::mm::UserAddr::from_usize(args.args[0]);
         let len = args.args[1];
-        let mut seed = ostd::hal::current_time_us() as u64 ^ 0x9e37_79b9_7f4a_7c15;
+        let mut seed = next_random_seed();
         let mut offset = 0usize;
         let mut chunk = [0u8; 256];
         while offset < len {

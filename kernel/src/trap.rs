@@ -34,6 +34,10 @@ pub extern "C" fn __sparkle_trap_rust(frame: &mut TrapFrame) {
         return;
     }
 
+    if !frame.is_write_page_fault() && crate::task::process::handle_lazy_page_fault(frame.stval()) {
+        return;
+    }
+
     log::error!(
         "user trap: cause={} sepc={:#x} stval={:#x}",
         frame.cause(),

@@ -1,7 +1,7 @@
 use crate::queue::{
     AVAIL_OFFSET, DescFlags, QUEUE_ALIGN, QUEUE_BUFFER_SIZE, QUEUE_SIZE, Queue, USED_OFFSET,
 };
-use crate::transport::{DmaBuffer, Transport};
+use crate::transport::{DeviceStatus, DmaBuffer, RESET_TIMEOUT, Transport};
 
 pub const SECTOR_SIZE: usize = 512;
 
@@ -38,18 +38,6 @@ pub(crate) fn validate_request(sector: u64, len: usize, capacity: u64) -> Result
 
 const VIRTIO_BLK_T_IN: u32 = 0;
 const VIRTIO_BLK_T_OUT: u32 = 1;
-
-const RESET_TIMEOUT: u32 = 1 << 20;
-
-bitflags::bitflags! {
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    struct DeviceStatus: u8 {
-        const ACKNOWLEDGE = 1;
-        const DRIVER = 2;
-        const DRIVER_OK = 4;
-        const FEATURES_OK = 8;
-    }
-}
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

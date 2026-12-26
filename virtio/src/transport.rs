@@ -1,5 +1,18 @@
 //! Hardware-independent virtio transport and DMA interfaces.
 
+/// Maximum polling iterations when waiting for a device reset.
+pub(crate) const RESET_TIMEOUT: u32 = 1 << 20;
+
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct DeviceStatus: u8 {
+        const ACKNOWLEDGE = 1;
+        const DRIVER = 2;
+        const DRIVER_OK = 4;
+        const FEATURES_OK = 8;
+    }
+}
+
 /// A page-aligned DMA region with volatile device-visible access.
 pub trait DmaBuffer {
     fn phys_addr(&self) -> u64;

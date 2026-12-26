@@ -1,4 +1,4 @@
-//! Platform virtio-blk driver implemented over `ostd` DMA/MMIO primitives.
+//! Platform virtio drivers implemented over `ostd` DMA/MMIO primitives.
 
 mod mmio;
 mod pci;
@@ -16,6 +16,9 @@ impl DmaBuffer {
 
 /// Concrete block device type using the platform Virtio transport.
 pub type VirtioBlk = virtio::VirtioBlk<DeviceTransport>;
+
+/// Concrete network device type using the platform Virtio transport.
+pub type VirtioNet = virtio::VirtioNet<DeviceTransport>;
 
 impl virtio::DmaBuffer for DmaBuffer {
     fn phys_addr(&self) -> u64 {
@@ -168,12 +171,22 @@ impl virtio::Transport for DeviceTransport {
     }
 }
 
-/// Probes the first virtio-blk device: MMIO first, then PCI.
-pub fn probe_block() -> Option<VirtioBlk> {
-    let transport = mmio::MmioTransport::probe()
+/// Probes the first matching virtio device: MMIO first, then PCI.
+fn probe_transport(mmio_device_id: u32, pci_device_ids: &[u16]) -> Option<DeviceTransport> {
+    mmio::MmioTransport::probe(mmio_device_id)
         .map(|t| DeviceTransport(DeviceTransportInner::Mmio(t)))
         .or_else(|| {
-            pci::PciTransport::probe().map(|t| DeviceTransport(DeviceTransportInner::Pci(t)))
-        })?;
-    VirtioBlk::new(transport)
+            pci::PciTransport::probe(pci_device_ids)
+                .map(|t| DeviceTransport(DeviceTransportInner::Pci(t)))
+        })
+}
+
+/// Probes the first virtio-blk device: MMIO first, then PCI.
+pub fn probe_block() -> Option<VirtioBlk> {
+    VirtioBlk::new(probe_transport(2, &[0x1001, 0x1042])?)
+}
+
+/// Probes the first virtio-net device: MMIO first, then PCI.
+pub fn probe_net() -> Option<VirtioNet> {
+    VirtioNet::new(probe_transport(virtio::DEVICE_TYPE_NET, &[0x1000, 0x1041])?)
 }

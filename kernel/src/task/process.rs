@@ -1,7 +1,7 @@
 //! Minimal cooperative process model for user programs.
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BinaryHeap};
+use alloc::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -18,14 +18,263 @@ use crate::task::elf::{LoadedElf, load_elf, setup_user_stack};
 
 const MMAP_BASE: UserAddr = UserAddr::from_usize(0x0000_0000_4000_0000);
 const MAP_FIXED: usize = 0x10;
+const MAP_ANONYMOUS: usize = 0x20;
 const MAX_FDS: usize = 1024;
 
+#[derive(Clone)]
+struct LazyVma {
+    end: usize,
+    perm: UserPerm,
+}
+
+#[derive(Clone)]
+struct MmState {
+    brk_start: UserAddr,
+    brk: UserAddr,
+    mmap_next: UserAddr,
+    vmas: BTreeMap<usize, LazyVma>,
+    resident: BTreeSet<usize>,
+}
+
+impl MmState {
+    fn new(brk_start: UserAddr) -> Self {
+        Self {
+            brk_start,
+            brk: brk_start,
+            mmap_next: MMAP_BASE,
+            vmas: BTreeMap::new(),
+            resident: BTreeSet::new(),
+        }
+    }
+
+    fn vma_perm(&self, page: usize) -> Option<UserPerm> {
+        self.vmas
+            .range(..=page)
+            .next_back()
+            .and_then(|(_, vma)| (page < vma.end).then_some(vma.perm))
+    }
+
+    fn remove_vmas_range(&mut self, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        let keys: Vec<usize> = self
+            .vmas
+            .range(..end)
+            .filter_map(|(&key, vma)| (vma.end > start).then_some(key))
+            .collect();
+        for key in keys {
+            let Some(vma) = self.vmas.remove(&key) else {
+                continue;
+            };
+            if key < start {
+                self.vmas.insert(key, LazyVma {
+                    end: start,
+                    perm: vma.perm,
+                });
+            }
+            if vma.end > end {
+                self.vmas.insert(end, LazyVma {
+                    end: vma.end,
+                    perm: vma.perm,
+                });
+            }
+        }
+    }
+
+    fn set_vma_perms(&mut self, start: usize, end: usize, perm: UserPerm) {
+        if start >= end {
+            return;
+        }
+        let keys: Vec<usize> = self
+            .vmas
+            .range(..end)
+            .filter_map(|(&key, vma)| (vma.end > start).then_some(key))
+            .collect();
+        for key in keys {
+            let Some(vma) = self.vmas.remove(&key) else {
+                continue;
+            };
+            if key < start {
+                self.vmas.insert(key, LazyVma {
+                    end: start,
+                    perm: vma.perm,
+                });
+            }
+            let overlap_start = key.max(start);
+            let overlap_end = vma.end.min(end);
+            if overlap_start < overlap_end {
+                self.vmas.insert(overlap_start, LazyVma {
+                    end: overlap_end,
+                    perm,
+                });
+            }
+            if vma.end > end {
+                self.vmas.insert(end, LazyVma {
+                    end: vma.end,
+                    perm: vma.perm,
+                });
+            }
+        }
+    }
+
+    fn overlaps(&self, start: usize, end: usize) -> bool {
+        self.vmas
+            .range(..end)
+            .any(|(&key, vma)| key.max(start) < end && vma.end > start)
+    }
+
+    fn map_lazy_page(
+        &mut self,
+        space: &mut AddressSpace,
+        page: usize,
+        need: Option<UserPerm>,
+    ) -> bool {
+        if self.resident.contains(&page) {
+            return false;
+        }
+        let Some(perm) = self.vma_perm(page) else {
+            return false;
+        };
+        if perm.is_empty() {
+            return false;
+        }
+        if let Some(need) = need {
+            let allowed = if need == UserPerm::READ {
+                perm.contains(UserPerm::READ) || perm.contains(UserPerm::WRITE)
+            } else {
+                perm.contains(need)
+            };
+            if !allowed {
+                return false;
+            }
+        }
+        if !space.map_user_page(UserAddr::from_usize(page), perm) {
+            return false;
+        }
+        self.resident.insert(page);
+        true
+    }
+
+    fn map_lazy_range(
+        &mut self,
+        space: &mut AddressSpace,
+        addr: UserAddr,
+        len: usize,
+        need: UserPerm,
+    ) -> bool {
+        if len == 0 {
+            return true;
+        }
+        let start = addr.as_usize();
+        let Some(end) = start.checked_add(len) else {
+            return false;
+        };
+        let mut page = start & !(PAGE_SIZE - 1);
+        while page < end {
+            if !self.resident.contains(&page) && self.vma_perm(page).is_some() {
+                if !self.map_lazy_page(space, page, Some(need)) {
+                    return false;
+                }
+            }
+            let Some(next) = page.checked_add(PAGE_SIZE) else {
+                return false;
+            };
+            page = next;
+        }
+        true
+    }
+
+    fn unmap_range(&mut self, space: &mut AddressSpace, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        let resident: Vec<usize> = self.resident.range(start..end).copied().collect();
+        for page in resident {
+            space.unmap_user_page(UserAddr::from_usize(page));
+            self.resident.remove(&page);
+        }
+        let gaps = gaps_in(&self.vmas, start, end);
+        for (gap_start, gap_end) in gaps {
+            let mut page = gap_start & !(PAGE_SIZE - 1);
+            while page < gap_end {
+                space.unmap_user_page(UserAddr::from_usize(page));
+                let Some(next) = page.checked_add(PAGE_SIZE) else {
+                    break;
+                };
+                page = next;
+            }
+        }
+        self.remove_vmas_range(start, end);
+    }
+
+    fn mprotect_range(
+        &mut self,
+        space: &mut AddressSpace,
+        start: usize,
+        end: usize,
+        perm: UserPerm,
+    ) -> bool {
+        let gaps = gaps_in(&self.vmas, start, end);
+        self.set_vma_perms(start, end, perm);
+        let resident: Vec<usize> = self.resident.range(start..end).copied().collect();
+        for page in resident {
+            if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
+                return false;
+            }
+        }
+        for (gap_start, gap_end) in gaps {
+            let mut page = gap_start & !(PAGE_SIZE - 1);
+            while page < gap_end {
+                if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
+                    return false;
+                }
+                let Some(next) = page.checked_add(PAGE_SIZE) else {
+                    return false;
+                };
+                page = next;
+            }
+        }
+        true
+    }
+}
+
+fn gaps_in(vmas: &BTreeMap<usize, LazyVma>, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut gaps = Vec::new();
+    let mut cursor = start;
+    for (&vma_start, vma) in vmas.range(..end) {
+        if vma.end <= start {
+            continue;
+        }
+        let overlap_start = vma_start.max(start);
+        if overlap_start > cursor {
+            gaps.push((cursor, overlap_start.min(end)));
+        }
+        cursor = cursor.max(vma.end.min(end));
+        if cursor >= end {
+            break;
+        }
+    }
+    if cursor < end {
+        gaps.push((cursor, end));
+    }
+    gaps
+}
+
+struct SharedSpaceInner {
+    space: Mutex<AddressSpace>,
+    mm: Mutex<MmState>,
+}
+
 /// Shared address-space handle used by processes and threads.
-pub struct SharedSpace(Arc<Mutex<AddressSpace>>);
+pub struct SharedSpace(Arc<SharedSpaceInner>);
 
 impl SharedSpace {
-    pub fn new(space: AddressSpace) -> Self {
-        Self(Arc::new(Mutex::new(space)))
+    pub fn new(space: AddressSpace, brk_start: UserAddr) -> Self {
+        Self(Arc::new(SharedSpaceInner {
+            space: Mutex::new(space),
+            mm: Mutex::new(MmState::new(brk_start)),
+        }))
     }
 
     pub fn share(&self) -> Self {
@@ -33,43 +282,54 @@ impl SharedSpace {
     }
 
     pub fn fork(&self) -> Option<Self> {
-        let mut guard = self.0.lock();
-        let space = guard.fork()?;
-        Some(Self::new(space))
+        let mm = self.0.mm.lock();
+        let mut space = self.0.space.lock();
+        let forked = space.fork()?;
+        drop(space);
+        Some(Self(Arc::new(SharedSpaceInner {
+            space: Mutex::new(forked),
+            mm: Mutex::new(mm.clone()),
+        })))
     }
 
     pub fn activate(&self) {
-        self.0.lock().activate();
+        self.0.space.lock().activate();
     }
 
     pub fn root_phys_addr(&self) -> PhysAddr {
-        self.0.lock().root_phys_addr()
-    }
-
-    pub fn map_user_page(&self, va: UserAddr, perm: UserPerm) -> bool {
-        self.0.lock().map_user_page(va, perm)
-    }
-
-    pub fn set_user_page_perm(&self, va: UserAddr, perm: UserPerm) -> bool {
-        self.0.lock().set_user_page_perm(va, perm)
-    }
-
-    pub fn unmap_user_page(&self, va: UserAddr) -> bool {
-        self.0.lock().unmap_user_page(va)
+        self.0.space.lock().root_phys_addr()
     }
 
     pub fn read_user(&self, addr: UserAddr, data: &mut [u8]) -> bool {
-        self.0.lock().read_user(addr, data)
+        let len = data.len();
+        self.with_user_read(addr, len, |buffers| {
+            let mut dst = data.iter_mut();
+            for buffer in buffers {
+                for &byte in *buffer {
+                    if let Some(slot) = dst.next() {
+                        *slot = byte;
+                    }
+                }
+            }
+            dst.next().is_none()
+        })
+        .unwrap_or(false)
     }
 
     pub fn write_user(&self, addr: UserAddr, data: &[u8]) -> bool {
-        let mut guard = self.0.lock();
-        guard.write_user(addr, data)
-    }
-
-    pub fn resolve_cow(&self, va: UserAddr) -> bool {
-        let mut guard = self.0.lock();
-        guard.resolve_cow(va)
+        let len = data.len();
+        self.with_user_write(addr, len, |buffers| {
+            let mut src = data.iter();
+            for buffer in buffers {
+                for slot in buffer.iter_mut() {
+                    if let Some(&byte) = src.next() {
+                        *slot = byte;
+                    }
+                }
+            }
+            src.next().is_none()
+        })
+        .unwrap_or(false)
     }
 
     pub fn with_user_read<R>(
@@ -78,7 +338,13 @@ impl SharedSpace {
         len: usize,
         f: impl FnOnce(&[&[u8]]) -> R,
     ) -> Option<R> {
-        self.0.lock().with_user_read(addr, len, f)
+        let mut mm = self.0.mm.lock();
+        let mut space = self.0.space.lock();
+        if !mm.map_lazy_range(&mut space, addr, len, UserPerm::READ) {
+            return None;
+        }
+        drop(mm);
+        space.with_user_read(addr, len, f)
     }
 
     pub fn with_user_write<R>(
@@ -87,7 +353,160 @@ impl SharedSpace {
         len: usize,
         f: impl FnOnce(&mut [&mut [u8]]) -> R,
     ) -> Option<R> {
-        self.0.lock().with_user_write(addr, len, f)
+        let mut mm = self.0.mm.lock();
+        let mut space = self.0.space.lock();
+        if !mm.map_lazy_range(&mut space, addr, len, UserPerm::WRITE) {
+            return None;
+        }
+        drop(mm);
+        space.with_user_write(addr, len, f)
+    }
+
+    pub fn handle_fault(&self, va: UserAddr) -> bool {
+        let mut mm = self.0.mm.lock();
+        let mut space = self.0.space.lock();
+        if space.resolve_cow(va) {
+            return true;
+        }
+        let page = va.as_usize() & !(PAGE_SIZE - 1);
+        mm.map_lazy_page(&mut space, page, None)
+    }
+
+    pub fn handle_lazy_fault(&self, va: UserAddr) -> bool {
+        let mut mm = self.0.mm.lock();
+        let mut space = self.0.space.lock();
+        let page = va.as_usize() & !(PAGE_SIZE - 1);
+        mm.map_lazy_page(&mut space, page, None)
+    }
+
+    fn brk(&self, addr: UserAddr) -> Result<UserAddr, Errno> {
+        let mut mm = self.0.mm.lock();
+        if addr.as_usize() == 0 {
+            return Ok(mm.brk);
+        }
+        if addr < mm.brk_start {
+            return Ok(mm.brk);
+        }
+        if addr > mm.brk {
+            let page = align_up_page(mm.brk).ok_or(Errno::ENOMEM)?;
+            let end = align_up_page(addr).ok_or(Errno::ENOMEM)?;
+            let mut space = self.0.space.lock();
+            let mut current = page.as_usize();
+            while current < end.as_usize() {
+                if !space.map_user_page(
+                    UserAddr::from_usize(current),
+                    UserPerm::READ | UserPerm::WRITE,
+                ) {
+                    return Ok(mm.brk);
+                }
+                current += PAGE_SIZE;
+            }
+        }
+        mm.brk = addr;
+        Ok(addr)
+    }
+
+    fn mmap(
+        &self,
+        addr: UserAddr,
+        len: usize,
+        prot: usize,
+        flags: usize,
+        file_data: Option<&[u8]>,
+        offset: usize,
+    ) -> SyscallResult {
+        if len == 0 || !addr.is_aligned_4k() || offset % PAGE_SIZE != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let page_count = len.div_ceil(PAGE_SIZE);
+        let total = page_count.checked_mul(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
+        let perm = UserPerm::from_bits_truncate(prot as u8);
+
+        let mut mm = self.0.mm.lock();
+        let target = if addr.as_usize() == 0 {
+            let base = align_up_page(mm.mmap_next).ok_or(Errno::ENOMEM)?;
+            if base.checked_add(total).is_none() {
+                return Err(Errno::ENOMEM);
+            }
+            base
+        } else {
+            let end = addr.checked_add(total).ok_or(Errno::ENOMEM)?;
+            if flags & MAP_FIXED == 0 && mm.overlaps(addr.as_usize(), end.as_usize()) {
+                let base = align_up_page(mm.mmap_next).ok_or(Errno::ENOMEM)?;
+                if base.checked_add(total).is_none() {
+                    return Err(Errno::ENOMEM);
+                }
+                base
+            } else {
+                addr
+            }
+        };
+        let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
+        let mut space = self.0.space.lock();
+        if flags & MAP_FIXED != 0 {
+            mm.unmap_range(&mut space, target.as_usize(), end.as_usize());
+        }
+        if let Some(data) = file_data {
+            for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
+                if !space.map_user_page(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
+                    return Err(Errno::ENOMEM);
+                }
+            }
+            if offset < data.len() {
+                let available = data.len() - offset;
+                let copy_len = core::cmp::min(available, total);
+                if !space.write_user(target, &data[offset..offset + copy_len]) {
+                    return Err(Errno::EFAULT);
+                }
+            }
+            for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
+                if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
+                    return Err(Errno::EFAULT);
+                }
+            }
+        } else {
+            mm.vmas.insert(target.as_usize(), LazyVma {
+                end: end.as_usize(),
+                perm,
+            });
+        }
+        mm.mmap_next = core::cmp::max(mm.mmap_next, end);
+        Ok(target.as_usize() as isize)
+    }
+
+    fn munmap(&self, addr: UserAddr, len: usize) -> SyscallResult {
+        if !addr.is_aligned_4k() || len == 0 {
+            return Err(Errno::EINVAL);
+        }
+        let total = len
+            .checked_add(PAGE_SIZE - 1)
+            .map(|v| v & !(PAGE_SIZE - 1))
+            .ok_or(Errno::EINVAL)?;
+        let end = addr.checked_add(total).ok_or(Errno::EINVAL)?;
+        let mut mm = self.0.mm.lock();
+        let mut space = self.0.space.lock();
+        mm.unmap_range(&mut space, addr.as_usize(), end.as_usize());
+        Ok(0)
+    }
+
+    fn mprotect(&self, addr: UserAddr, len: usize, perm: UserPerm) -> SyscallResult {
+        if !addr.is_aligned_4k() {
+            return Err(Errno::EINVAL);
+        }
+        if len == 0 {
+            return Ok(0);
+        }
+        let total = len
+            .checked_add(PAGE_SIZE - 1)
+            .map(|v| v & !(PAGE_SIZE - 1))
+            .ok_or(Errno::EINVAL)?;
+        let end = addr.checked_add(total).ok_or(Errno::EINVAL)?;
+        let mut mm = self.0.mm.lock();
+        let mut space = self.0.space.lock();
+        if !mm.mprotect_range(&mut space, addr.as_usize(), end.as_usize(), perm) {
+            return Err(Errno::EFAULT);
+        }
+        Ok(0)
     }
 }
 
@@ -147,9 +566,6 @@ pub struct Process {
     pub cwd: String,
     pub comm: String,
     pub fds: Vec<Option<FdKind>>,
-    pub brk_start: UserAddr,
-    pub brk: UserAddr,
-    pub mmap_next: UserAddr,
     pub wait_pid: i32,
     pub wait_addr: UserAddr,
     pub pending_pipe: Option<PipeWait>,
@@ -164,14 +580,7 @@ pub struct Process {
 }
 
 impl Process {
-    fn new(
-        pid: usize,
-        ppid: usize,
-        space: SharedSpace,
-        ctx: Option<TrapFrame>,
-        brk_start: UserAddr,
-        cwd: &str,
-    ) -> Self {
+    fn new(pid: usize, ppid: usize, space: SharedSpace, ctx: Option<TrapFrame>, cwd: &str) -> Self {
         Self {
             pid,
             tgid: pid,
@@ -187,9 +596,6 @@ impl Process {
                 Some(FdKind::Stdout),
                 Some(FdKind::Stderr)
             ],
-            brk_start,
-            brk: brk_start,
-            mmap_next: MMAP_BASE,
             wait_pid: 0,
             wait_addr: UserAddr::default(),
             pending_pipe: None,
@@ -336,9 +742,8 @@ pub fn start_init() -> ! {
         let proc = Box::new(Process::new(
             pid,
             0,
-            SharedSpace::new(loaded.space),
+            SharedSpace::new(loaded.space, loaded.brk_start),
             None,
-            loaded.brk_start,
             "/",
         ));
         let root = match proc.space.as_ref() {
@@ -561,10 +966,16 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
     }
 }
 
-/// Resolves a user copy-on-write fault for the current process.
+/// Resolves a user write fault for the current process.
 pub fn handle_page_fault(va: UserAddr) -> bool {
     let space = with_current_process(|proc| proc.space.as_ref().map(SharedSpace::share)).flatten();
-    space.is_some_and(|space| space.resolve_cow(va))
+    space.is_some_and(|space| space.handle_fault(va))
+}
+
+/// Maps a demand-paged page for a non-write user fault.
+pub fn handle_lazy_page_fault(va: UserAddr) -> bool {
+    let space = with_current_process(|proc| proc.space.as_ref().map(SharedSpace::share)).flatten();
+    space.is_some_and(|space| space.handle_lazy_fault(va))
 }
 
 pub fn with_current_process<R>(f: impl FnOnce(&mut Process) -> R) -> Option<R> {
@@ -680,19 +1091,7 @@ fn clone_process(
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
     let child_pid = state.next_pid;
-    let (
-        parent_pid,
-        parent_tgid,
-        child_space,
-        child_ctx,
-        cwd,
-        comm,
-        fds,
-        brk_start,
-        brk,
-        mmap_next,
-        priority,
-    ) = {
+    let (parent_pid, parent_tgid, child_space, child_ctx, cwd, comm, fds, priority) = {
         let parent = state.procs.get(&current).ok_or(Errno::EINVAL)?;
         let parent_ctx = parent.ctx.ok_or(Errno::EINVAL)?;
         let parent_space = parent.space.as_ref().ok_or(Errno::EINVAL)?;
@@ -719,9 +1118,6 @@ fn clone_process(
             parent.cwd.clone(),
             parent.comm.clone(),
             parent.fds.clone(),
-            parent.brk_start,
-            parent.brk,
-            parent.mmap_next,
             parent.priority,
         )
     };
@@ -741,9 +1137,6 @@ fn clone_process(
         cwd,
         comm,
         fds,
-        brk_start,
-        brk,
-        mmap_next,
         wait_pid: 0,
         wait_addr: UserAddr::default(),
         pending_pipe: None,
@@ -878,71 +1271,75 @@ pub fn wake_pipe_writers(id: usize) {
     state.enqueue(pid);
 }
 
-/// Wakes the first reader waiting on `id` when data or writer EOF arrives.
+/// Wakes readers waiting on `id` when data or writer EOF arrives.
 pub fn wake_pipe_readers(id: usize) {
-    let waiter = {
-        let guard = TASK_MANAGER.lock();
-        let Some(state) = guard.as_ref() else {
+    loop {
+        let waiter = {
+            let guard = TASK_MANAGER.lock();
+            let Some(state) = guard.as_ref() else {
+                return;
+            };
+            state.procs.iter().find_map(|(&pid, proc)| {
+                if proc.state != ProcState::WaitingPipe {
+                    return None;
+                }
+                let wait = proc.pending_pipe.as_ref()?;
+                if wait.write || wait.id != id {
+                    return None;
+                }
+                Some((pid, wait.addr, wait.len))
+            })
+        };
+        let Some((pid, addr, len)) = waiter else {
             return;
         };
-        state.procs.iter().find_map(|(&pid, proc)| {
-            if proc.state != ProcState::WaitingPipe {
-                return None;
-            }
-            let wait = proc.pending_pipe.as_ref()?;
-            if wait.write || wait.id != id {
-                return None;
-            }
-            Some((pid, wait.addr, wait.len))
+
+        let count = core::cmp::min(len, 4096);
+        let data = with_vfs(|vfs| {
+            let mut buf = alloc::vec![0u8; count];
+            let read = vfs.pipe_read(id, &mut buf)?;
+            buf.truncate(read);
+            Some(buf)
         })
-    };
-    let Some((pid, addr, len)) = waiter else {
-        return;
-    };
-
-    let count = core::cmp::min(len, 4096);
-    let data = with_vfs(|vfs| {
-        let mut buf = alloc::vec![0u8; count];
-        let read = vfs.pipe_read(id, &mut buf)?;
-        buf.truncate(read);
-        Some(buf)
-    })
-    .flatten();
-    let Some(data) = data else {
-        return;
-    };
-    let eof = data.is_empty() && !has_pipe_writer(id);
-    if data.is_empty() && !eof {
-        return;
-    }
-
-    let mut guard = TASK_MANAGER.lock();
-    let Some(state) = guard.as_mut() else {
-        return;
-    };
-    let Some(proc) = state.procs.get_mut(&pid) else {
-        return;
-    };
-    if !eof {
-        let written = proc
-            .space
-            .as_ref()
-            .is_some_and(|space| space.write_user(addr, &data));
-        if let Some(ctx) = proc.ctx.as_mut() {
-            ctx.set_syscall_return(if written {
-                data.len() as isize
-            } else {
-                Errno::EFAULT.as_isize()
-            });
+        .flatten();
+        let Some(data) = data else {
+            return;
+        };
+        let eof = data.is_empty() && !has_pipe_writer(id);
+        if data.is_empty() && !eof {
+            return;
         }
-    } else if let Some(ctx) = proc.ctx.as_mut() {
-        ctx.set_syscall_return(0);
+
+        let mut guard = TASK_MANAGER.lock();
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        let Some(proc) = state.procs.get_mut(&pid) else {
+            return;
+        };
+        if !eof {
+            let written = proc
+                .space
+                .as_ref()
+                .is_some_and(|space| space.write_user(addr, &data));
+            if let Some(ctx) = proc.ctx.as_mut() {
+                ctx.set_syscall_return(if written {
+                    data.len() as isize
+                } else {
+                    Errno::EFAULT.as_isize()
+                });
+            }
+        } else if let Some(ctx) = proc.ctx.as_mut() {
+            ctx.set_syscall_return(0);
+        }
+        proc.state = ProcState::Runnable;
+        proc.pending_pipe = None;
+        state.enqueue(pid);
+        drop(guard);
+        if !data.is_empty() {
+            wake_pipe_writers(id);
+        }
     }
-    proc.state = ProcState::Runnable;
-    proc.pending_pipe = None;
-    state.enqueue(pid);
-    drop(guard);
-    wake_pipe_writers(id);
 }
 
 pub fn exit_current(code: i32) -> SyscallResult {
@@ -952,9 +1349,12 @@ pub fn exit_current(code: i32) -> SyscallResult {
     };
     let current = state.current;
     let mut parent_pid = 0usize;
+    let mut is_thread = false;
     let mut closed_pipes = Vec::new();
+    let mut closed_reads = Vec::new();
     let mut clear_tid = None;
     if let Some(proc) = state.procs.get_mut(&current) {
+        is_thread = proc.tgid != proc.pid;
         if proc.clear_child_tid.as_usize() != 0 {
             clear_tid = proc
                 .space
@@ -966,16 +1366,22 @@ pub fn exit_current(code: i32) -> SyscallResult {
         proc.exit_code = code & 0xff;
         proc.in_queue = false;
         proc.pending_pipe = None;
-        for kind in proc.fds.drain(..).flatten() {
-            match kind {
-                FdKind::PipeWrite(id) => closed_pipes.push(id),
-                FdKind::Socket { write_id, .. } => closed_pipes.push(write_id),
-                _ => {}
+        if !is_thread {
+            for kind in proc.fds.drain(..).flatten() {
+                match kind {
+                    FdKind::PipeWrite(id) => closed_pipes.push(id),
+                    FdKind::PipeRead(id) => closed_reads.push(id),
+                    FdKind::Socket { read_id, write_id } => {
+                        closed_reads.push(read_id);
+                        closed_pipes.push(write_id);
+                    }
+                    _ => {}
+                }
             }
         }
         parent_pid = proc.ppid;
     }
-    if parent_pid != 0 {
+    if parent_pid != 0 && !is_thread {
         let status = wait_status(code);
         let mut woke_parent = false;
         if let Some(parent) = state.procs.get_mut(&parent_pid) {
@@ -1006,9 +1412,17 @@ pub fn exit_current(code: i32) -> SyscallResult {
     for id in closed_pipes {
         wake_pipe_readers(id);
     }
+    for id in closed_reads {
+        wake_pipe_writers(id);
+    }
     if let Some((space, addr)) = clear_tid {
         let _ = space.write_user(addr, &0i32.to_le_bytes());
         let _ = futex_wake_addr(addr.as_usize(), usize::MAX);
+    }
+    if is_thread {
+        if let Some(state) = TASK_MANAGER.lock().as_mut() {
+            state.procs.remove(&current);
+        }
     }
     Ok(0)
 }
@@ -1018,6 +1432,7 @@ pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult {
         return Err(Errno::EINVAL);
     }
     let mut closed_pipes = Vec::new();
+    let mut closed_reads = Vec::new();
     {
         let mut guard = TASK_MANAGER.lock();
         let Some(state) = guard.as_mut() else {
@@ -1035,11 +1450,16 @@ pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult {
                     }
                 }
                 for id in candidates {
-                    closed_pipes.extend(kill_pid_locked(state, id, sig));
+                    let (writers, readers) = kill_pid_locked(state, id, sig);
+                    closed_pipes.extend(writers);
+                    closed_reads.extend(readers);
                 }
                 drop(guard);
                 for id in closed_pipes {
                     wake_pipe_readers(id);
+                }
+                for id in closed_reads {
+                    wake_pipe_writers(id);
                 }
                 return Ok(0);
             }
@@ -1051,36 +1471,53 @@ pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult {
         if sig == 0 {
             return Ok(0);
         }
-        closed_pipes = kill_pid_locked(state, target, sig);
+        (closed_pipes, closed_reads) = kill_pid_locked(state, target, sig);
     }
     for id in closed_pipes {
         wake_pipe_readers(id);
     }
+    for id in closed_reads {
+        wake_pipe_writers(id);
+    }
     Ok(0)
 }
 
-fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> Vec<usize> {
+fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> (Vec<usize>, Vec<usize>) {
     let mut closed_pipes = Vec::new();
-    let Some(proc) = state.procs.get_mut(&pid) else {
-        return closed_pipes;
-    };
-    if proc.state == ProcState::Zombie {
-        return closed_pipes;
-    }
-    proc.state = ProcState::Zombie;
-    proc.exit_code = 128 + (sig & 0x7f);
-    proc.in_queue = false;
-    proc.pending_pipe = None;
-    for kind in proc.fds.drain(..).flatten() {
-        match kind {
-            FdKind::PipeWrite(id) => closed_pipes.push(id),
-            FdKind::Socket { write_id, .. } => closed_pipes.push(write_id),
-            _ => {}
+    let mut closed_reads = Vec::new();
+    let (is_thread, parent_pid, exit_code) = {
+        let Some(proc) = state.procs.get_mut(&pid) else {
+            return (closed_pipes, closed_reads);
+        };
+        if proc.state == ProcState::Zombie {
+            return (closed_pipes, closed_reads);
         }
+        let is_thread = proc.tgid != proc.pid;
+        proc.state = ProcState::Zombie;
+        proc.exit_code = 128 + (sig & 0x7f);
+        proc.in_queue = false;
+        proc.pending_pipe = None;
+        if !is_thread {
+            for kind in proc.fds.drain(..).flatten() {
+                match kind {
+                    FdKind::PipeWrite(id) => closed_pipes.push(id),
+                    FdKind::PipeRead(id) => closed_reads.push(id),
+                    FdKind::Socket { read_id, write_id } => {
+                        closed_reads.push(read_id);
+                        closed_pipes.push(write_id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (is_thread, proc.ppid, proc.exit_code)
+    };
+    if is_thread {
+        state.procs.remove(&pid);
+        return (closed_pipes, closed_reads);
     }
-    let parent_pid = proc.ppid;
     if parent_pid != 0 {
-        let status = wait_status(proc.exit_code);
+        let status = wait_status(exit_code);
         let mut woke_parent = false;
         if let Some(parent) = state.procs.get_mut(&parent_pid) {
             if parent.state == ProcState::WaitingChild
@@ -1105,7 +1542,7 @@ fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> Vec<usize> 
             state.enqueue(parent_pid);
         }
     }
-    closed_pipes
+    (closed_pipes, closed_reads)
 }
 
 /// Blocks the current process until at least `ms` milliseconds elapse.
@@ -1296,32 +1733,8 @@ pub fn wait4_current(pid: i32, status_addr: UserAddr, options: i32) -> SyscallRe
 
 pub fn brk_current(addr: UserAddr) -> SyscallResult {
     with_current_process(|proc| {
-        if addr.as_usize() == 0 {
-            return Ok(proc.brk.as_usize() as isize);
-        }
-        if addr < proc.brk_start {
-            return Ok(proc.brk.as_usize() as isize);
-        }
-        let Some(space) = proc.space.as_ref() else {
-            return Err(Errno::EFAULT);
-        };
-        if addr > proc.brk {
-            let Some(page) = align_up_page(proc.brk) else {
-                return Err(Errno::ENOMEM);
-            };
-            let Some(end) = align_up_page(addr) else {
-                return Err(Errno::ENOMEM);
-            };
-            for page in (page.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
-                if !space
-                    .map_user_page(UserAddr::from_usize(page), UserPerm::READ | UserPerm::WRITE)
-                {
-                    return Ok(proc.brk.as_usize() as isize);
-                }
-            }
-        }
-        proc.brk = addr;
-        Ok(proc.brk.as_usize() as isize)
+        let space = proc.space.as_ref().ok_or(Errno::EFAULT)?;
+        space.brk(addr).map(|brk| brk.as_usize() as isize)
     })
     .unwrap_or(Err(Errno::EINVAL))
 }
@@ -1334,108 +1747,49 @@ pub fn mmap_current(
     fd: isize,
     offset: usize,
 ) -> SyscallResult {
-    if len == 0 || !addr.is_aligned_4k() || offset % PAGE_SIZE != 0 {
-        return Err(Errno::EINVAL);
-    }
-    let page_count = len.div_ceil(PAGE_SIZE);
-    let total = page_count.checked_mul(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
-    let perm = UserPerm::from_bits_truncate(prot as u8);
-
-    let mut guard = TASK_MANAGER.lock();
-    let state = guard.as_mut().ok_or(Errno::EINVAL)?;
-    let current = state.current;
-    let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
-    let target = if addr.as_usize() == 0 {
-        let base = align_up_page(proc.mmap_next).ok_or(Errno::ENOMEM)?;
-        if base.checked_add(total).is_none() {
-            return Err(Errno::ENOMEM);
-        }
-        base
-    } else {
-        addr
-    };
-
-    let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
-    let file_data = if fd >= 0 {
-        if let Some(FdKind::File { path, .. }) = proc.get_fd(fd as usize) {
-            let path = path.clone();
-            with_vfs(|vfs| vfs.read_file(&path)).flatten()
-        } else {
+    let (space, file_path) = {
+        let mut guard = TASK_MANAGER.lock();
+        let state = guard.as_mut().ok_or(Errno::EINVAL)?;
+        let current = state.current;
+        let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
+        let space = proc.space.as_ref().ok_or(Errno::EFAULT)?.share();
+        let file_path = if flags & MAP_ANONYMOUS != 0 {
             None
-        }
-    } else {
-        None
-    };
-
-    let space = proc.space.as_ref().ok_or(Errno::EFAULT)?;
-    if flags & MAP_FIXED != 0 {
-        for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
-            space.unmap_user_page(UserAddr::from_usize(page));
-        }
-    }
-    for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
-        if !space.map_user_page(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
-            return Err(Errno::ENOMEM);
-        }
-    }
-    if let Some(data) = file_data {
-        if offset < data.len() {
-            let available = data.len() - offset;
-            let copy_len = core::cmp::min(available, total);
-            if !space.write_user(target, &data[offset..offset + copy_len]) {
-                return Err(Errno::EFAULT);
+        } else if fd < 0 {
+            return Err(Errno::EBADF);
+        } else {
+            match proc.get_fd(fd as usize) {
+                Some(FdKind::File { path, .. }) => Some(path.clone()),
+                _ => return Err(Errno::EBADF),
             }
-        }
-    }
-    for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
-        if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
-            return Err(Errno::EFAULT);
-        }
-    }
-    proc.mmap_next = core::cmp::max(proc.mmap_next, end);
-    Ok(target.as_usize() as isize)
+        };
+        (space, file_path)
+    };
+    let file_data = match file_path {
+        Some(path) => match with_vfs(|vfs| vfs.read_file(&path)).flatten() {
+            Some(data) => Some(data),
+            // shortcut: unlinked open file mmap falls back to zero pages until inode refs
+            None if !with_vfs(|vfs| vfs.exists(&path)).unwrap_or(false) => None,
+            None => return Err(Errno::ENOENT),
+        },
+        None => None,
+    };
+    space.mmap(addr, len, prot, flags, file_data.as_deref(), offset)
 }
 
 pub fn munmap_current(addr: UserAddr, len: usize) -> SyscallResult {
-    if !addr.is_aligned_4k() || len == 0 {
-        return Err(Errno::EINVAL);
-    }
-    let total = len
-        .checked_add(PAGE_SIZE - 1)
-        .map(|v| v & !(PAGE_SIZE - 1))
-        .ok_or(Errno::EINVAL)?;
     with_current_process(|proc| {
         let space = proc.space.as_ref().ok_or(Errno::EFAULT)?;
-        let end = addr.checked_add(total).ok_or(Errno::EINVAL)?;
-        for page in (addr.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
-            space.unmap_user_page(UserAddr::from_usize(page));
-        }
-        Ok(0)
+        space.munmap(addr, len)
     })
     .ok_or(Errno::EINVAL)?
 }
 
 pub fn mprotect_current(addr: UserAddr, len: usize, prot: usize) -> SyscallResult {
-    if !addr.is_aligned_4k() {
-        return Err(Errno::EINVAL);
-    }
-    if len == 0 {
-        return Ok(0);
-    }
-    let total = len
-        .checked_add(PAGE_SIZE - 1)
-        .map(|v| v & !(PAGE_SIZE - 1))
-        .ok_or(Errno::EINVAL)?;
     let perm = UserPerm::from_bits_truncate(prot as u8);
     with_current_process(|proc| {
         let space = proc.space.as_ref().ok_or(Errno::EFAULT)?;
-        let end = addr.checked_add(total).ok_or(Errno::EINVAL)?;
-        for page in (addr.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
-            if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
-                return Err(Errno::EFAULT);
-            }
-        }
-        Ok(0)
+        space.mprotect(addr, len, perm)
     })
     .ok_or(Errno::EINVAL)?
 }
@@ -1498,16 +1852,16 @@ fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
     let old_ctx = proc.ctx.ok_or(Errno::EINVAL)?;
     let mut ctx = old_ctx;
     ctx.reset_user(loaded.entry, sp);
-    let old_space = core::mem::replace(&mut proc.space, Some(SharedSpace::new(loaded.space)));
+    let old_space = core::mem::replace(
+        &mut proc.space,
+        Some(SharedSpace::new(loaded.space, loaded.brk_start)),
+    );
     let Some(new_space) = proc.space.as_ref() else {
         return Err(Errno::EFAULT);
     };
     new_space.activate();
     drop(old_space);
     proc.ctx = Some(ctx);
-    proc.brk_start = loaded.brk_start;
-    proc.brk = loaded.brk_start;
-    proc.mmap_next = MMAP_BASE;
     proc.jump_to_user = true;
     proc.comm = args
         .first()

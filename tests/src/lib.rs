@@ -7,10 +7,12 @@ use sparkle_kernel::driver::{VirtioBlk, probe_block};
 
 mod block;
 mod ext4;
+mod frame_lock;
 mod page;
 
 pub use block::run_block_correctness;
 pub use ext4::run_ext4_smoke;
+pub use frame_lock::run_frame_lock_tests;
 pub use page::run_page_allocator;
 
 const EXT4_SUPERBLOCK_MAGIC: u16 = 0xEF53;

@@ -131,6 +131,13 @@ impl Vfs for RootFs {
         }
     }
 
+    fn truncate(&mut self, path: &str, len: usize) -> bool {
+        match route(path) {
+            Route::Proc => false,
+            Route::Dev => self.devfs.truncate(path, len),
+            Route::Root => self.root.truncate(&self.root_path(path), len),
+        }
+    }
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
         match route(path) {
             Route::Proc => self.procfs.read_at(path, offset, out),

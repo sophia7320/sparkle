@@ -51,7 +51,7 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 - 内核输出测试结果后必须主动关机（riscv64 通过 SBI SRST，loongarch64 通过 ACPI GED S5），使 QEMU 进程退出。
 - 评测 clone 仓库时会过滤所有隐藏文件与目录；构建不得依赖 `.cargo` 等隐藏目录，如确需使用需改名并在 Makefile 中处理。
 - 构建期间禁止在线下载依赖，禁止提交二进制第三方库；第三方库必须以源码形式随仓库提交。
-- 当前内核已支持 riscv64 启动并运行 `basic` 测试集；loongarch64 用户态仍待实现。
+- 当前内核支持 riscv64 与 loongarch64 启动、用户态执行、多级页表与 trap、内存/进程/VFS 系统调用及内嵌 `/init` 测试驱动；`basic`、`busybox`、`lua` 测试组由 `official-test` 流程覆盖。
 
 ## 目录结构
 
@@ -65,38 +65,41 @@ sparkle/
 │   └── build.md            # 构建、运行与评测约束
 ├── ostd/                   # 操作系统标准库（全部 unsafe 所在处）
 │   └── src/
-│       ├── hal/            # 硬件抽象层：启动、串口、关机、屏障、平台内存图与硬件原语
-│       │   ├── riscv64/    # riscv64 启动、平台、Sv39 PTE 编码、TrapFrame 与 trap 入口汇编
-│       │   ├── loongarch64/ # loongarch64 启动与平台
+│       ├── config.rs       # 编译期环境变量解析辅助
+│       ├── hal/            # 硬件抽象层：启动、串口、关机、时间、屏障、平台内存图与硬件原语
+│       │   ├── riscv64/    # riscv64 启动、平台、Sv39 页表、TrapFrame 与 trap 入口汇编
+│       │   ├── loongarch64/ # loongarch64 启动、平台、四级页表、TrapFrame 与 trap 入口汇编
 │       │   ├── host/       # 主机回退
 │       │   └── linker/     # 各架构链接脚本
 │       ├── dma.rs          # 静态 DMA 池与 volatile 访问
 │       ├── alloc.rs        # buddy_system_allocator 堆封装与全局分配器 facade
 │       ├── mm/             # 物理页分配、FrameTracker 与地址空间
-│       │   ├── mod.rs      # buddy_system_allocator FrameAllocator、每物理页 RwLock 表与 mm 导出
-│       │   ├── frame.rs    # FrameTracker 物理页 RAII 所有权
-│       │   └── address_space/ # AddressSpace 策略、页表管理、用户内存访问与 Host/其他架构桩
+│       │   ├── mod.rs      # buddy_system_allocator FrameAllocator、物理页初始化与 mm 导出
+│       │   ├── frame.rs    # FrameTracker 物理页 RAII 所有权与单页帧缓存
+│       │   ├── frame_lock.rs # 按物理页框号直接索引的全局内容页帧 RwLock 表
+│       │   └── address_space/ # AddressSpace 策略、PageTable 包装与用户内存访问闭包
 │       ├── task/           # 用户态进入封装：enter_user / enter_user_root_phys（底层 trap 原语来自 HAL）
-│       ├── sync.rs         # 自旋 RwLock 与读写 guard
+│       ├── sync.rs         # 自旋 RwLock、Mutex 与 SingleHart
 │       └── mmio.rs         # volatile MMIO 访问
 ├── console/                # 共享控制台格式化 crate（sparkle-console，print!/println!）
 ├── virtio/                 # 独立 virtio 协议/队列/块设备库，定义 DmaBuffer、Transport trait，不依赖 ostd
 ├── tests/                  # 独立自测 crate（sparkle-tests，提供测试库与 sparkle-test-kernel 测试内核）
 │   ├── src/                # 页分配器、block 正确性与 ext4 冒烟测试；main.rs 为测试内核入口
-│   └── user/               # 用户态冒烟程序（riscv64 freestanding ELF）
+│   └── user/               # 内嵌用户态 /init（init.c/init_start.S）与 hello.S 冒烟程序
 ├── syscall-macros/         # 过程宏 crate（syscall_api / syscall 注解注册与分派）
 ├── vendor/                 # 离线第三方依赖（含 ext4-view、buddy_system_allocator 等）
 └── kernel/                 # 内核主体（安全 Rust）
-    ├── build.rs            # 按架构注入 HAL 链接脚本
+    ├── build.rs            # 按架构注入 HAL 链接脚本并嵌入用户态 /init
     └── src/
         ├── lib.rs          # 内核库：各子系统模块导出
         ├── main.rs         # 正常内核入口 kernel_main：初始化文件系统与用户 init，末尾 exit
-        ├── panic.rs        # panic handler（使用 sparkle-console）
-        ├── trap.rs         # 用户 trap 策略与 syscall 分派入口（TrapFrame 布局在 ostd::task）
+        ├── logging.rs      # 基于 log 的控制台日志
+        ├── panic.rs        # panic handler（打印后主动关机）
+        ├── trap.rs         # 用户 trap 策略与 syscall 分派入口（TrapFrame 布局在 ostd::hal）
         ├── driver/         # 硬件驱动实现：virtio 传输（实现 virtio::Transport）与 DMA 适配
-        ├── fs/             # 文件系统：ext4_view 适配与挂载；api 模块
+        ├── fs/             # 文件系统：ext4_view 适配、VFS、fs_impls（overlay/mem/procfs/devfs/root）；api 模块
         ├── mm/             # 内存管理：全局分配器与物理页初始化；api 模块
-        ├── task/           # 任务与进程管理；ELF64 用户加载；api 模块
+        ├── task/           # TaskManager、进程调度、ELF64 与用户栈加载；api 模块
         ├── hal/            # 硬件抽象 facade（转发 ostd::hal）；api 模块
         ├── sync/           # 同步原语；api 模块
         └── syscall/        # 系统调用参数类型、中央 dispatch 与宏导出；api 模块

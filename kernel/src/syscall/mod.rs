@@ -38,6 +38,16 @@ pub enum Errno {
     EPROTONOSUPPORT = 93,
     EOPNOTSUPP = 95,
     EAFNOSUPPORT = 97,
+    EADDRINUSE = 98,
+    EADDRNOTAVAIL = 99,
+    ECONNRESET = 104,
+    EISCONN = 106,
+    ENOTCONN = 107,
+    ECONNREFUSED = 111,
+    EINPROGRESS = 115,
+    ENOTSOCK = 88,
+    EDESTADDRREQ = 89,
+    EMSGSIZE = 90,
 }
 
 impl Errno {
@@ -89,7 +99,8 @@ pub fn read_user_argv(addr: ostd::mm::UserAddr) -> Option<alloc::vec::Vec<alloc:
 /// Dispatches a syscall number to the subsystem API modules.
 #[allow(dead_code)]
 pub fn dispatch(num: u16, args: &SyscallArgs) -> SyscallResult {
-    crate::fs::api::dispatch(num, args)
+    crate::net::api::dispatch(num, args)
+        .or_else(|| crate::fs::api::dispatch(num, args))
         .or_else(|| crate::mm::api::dispatch(num, args))
         .or_else(|| crate::task::api::dispatch(num, args))
         .or_else(|| crate::hal::api::dispatch(num, args))

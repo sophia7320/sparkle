@@ -27,6 +27,9 @@ pub fn init() {
         }
     };
     fs_impls::root::install_from_ext4(filesystem);
+    if !vfs::with_vfs(|vfs| vfs.exists("/tmp") || vfs.mkdir("/tmp")).unwrap_or(false) {
+        log::warn!("fs: failed to create /tmp");
+    }
     if !vfs::with_vfs(|vfs| {
         vfs.exists("/init")
             || (vfs.create_file("/init") && vfs.write_at("/init", 0, EMBEDDED_INIT).is_some())

@@ -4,7 +4,7 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，采用框内核（fr
 
 ## 文档索引
 
-- [architecture.md](architecture.md)：项目架构、crate 划分、启动流程与平台抽象。
-- [build.md](build.md)：构建、运行方式与评测约束。
+- [architecture.md](architecture.md)：设计原则、组件划分、内核子系统、系统调用覆盖、内存与地址空间管理、进程与文件系统、启动流程、目标平台及当前限制。
+- [build.md](build.md)：工具链与交叉编译依赖、构建期内存配置、Makefile 目标、QEMU/GDB 调试、官方测试镜像与 QEMU 参数、评测约束。
 - [../ROADMAP.md](../ROADMAP.md)：阶段目标与子里程碑。
 - [../AGENTS.md](../AGENTS.md)：开发约定与多 Agent 协作规范。

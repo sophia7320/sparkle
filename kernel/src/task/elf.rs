@@ -235,6 +235,17 @@ pub fn load_elf(
     })
 }
 
+fn fill_entropy(bytes: &mut [u8]) {
+    let mut state = ostd::hal::current_time_us() ^ (bytes.as_mut_ptr() as usize as u64);
+    state ^= 0x9e37_79b9_7f4a_7c15;
+    for byte in bytes {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *byte = state as u8;
+    }
+}
+
 fn stack_write(space: &mut AddressSpace, addr: UserAddr, data: &[u8]) -> Option<()> {
     space.write_user(addr, data).then_some(())
 }
@@ -281,7 +292,8 @@ pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str]) -> Option<UserAdd
         "PATH=/sbin:/usr/sbin:/bin:/usr/bin",
     )?;
     let platform_pointer = stack_write_string(space, &mut string_cursor, ARCH_NAME)?;
-    let random_bytes = [0x5a; 16];
+    let mut random_bytes = [0u8; 16];
+    fill_entropy(&mut random_bytes);
     let random_end = string_cursor.checked_add(random_bytes.len())?;
     if random_end >= USER_STACK_TOP {
         return None;

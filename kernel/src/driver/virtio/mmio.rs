@@ -5,7 +5,6 @@ use virtio::Transport;
 use super::DmaBuffer;
 
 const MAGIC: u32 = 0x7472_6976;
-const DEVICE_ID_BLOCK: u32 = 2;
 
 pub(crate) struct MmioTransport {
     region: MmioRegion,
@@ -13,7 +12,7 @@ pub(crate) struct MmioTransport {
 }
 
 impl MmioTransport {
-    pub(crate) fn probe() -> Option<Self> {
+    pub(crate) fn probe(device_id: u32) -> Option<Self> {
         for &(base, len) in virtio_mmio_slots() {
             let region = MmioRegion::new(base, len);
             if region.read32(0x000) != MAGIC {
@@ -23,7 +22,7 @@ impl MmioTransport {
             if !matches!(version, 1 | 2) {
                 continue;
             }
-            if region.read32(0x008) != DEVICE_ID_BLOCK {
+            if region.read32(0x008) != device_id {
                 continue;
             }
             let modern = version == 2;

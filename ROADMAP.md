@@ -1,25 +1,25 @@
 # sparkle 路线图
 
-## 当前阶段：初赛 `basic` 测试集
+## 当前阶段：官方测试流程与 `basic`/`busybox`/`lua` 测试组
 
-目标：在 riscv64 与 loongarch64 的评测 QEMU 环境中，内核扫描 EXT4 测试磁盘，运行 `basic` 测试集的 32 个测例，按官方格式输出结果并主动关机。
+目标：在 riscv64 与 loongarch64 的评测 QEMU 环境中，内核挂载 EXT4 测试磁盘，由内嵌 `/init` 发现并串行执行测试组（`basic`、`busybox`、`lua` 等），按官方格式输出结果并主动关机。
 
 ### 完成标准
 
 - 在评测 QEMU 参数（`-smp`、`-m`、`-drive`、`-icount` 等）下启动。
-- 输出 `#### OS COMP TEST GROUP START basic ####`。
-- 依次运行 `basic/` 下的 32 个测例，输出 `Testing <name> :` 及测例结果。
-- 输出 `#### OS COMP TEST GROUP END basic ####` 并主动关机，QEMU 正常退出。
+- 挂载 EXT4 测试磁盘并通过 VFS 读取测试目录与脚本。
+- 按顺序输出 `#### OS COMP TEST GROUP START <group> ####`、`Testing <name> :` 与 `#### OS COMP TEST GROUP END <group> ####`。
+- 每个测例在用户态执行、等待并回收，全部组完成后主动关机，QEMU 正常退出。
 - riscv64 与 loongarch64 均通过。
 
 ### 子里程碑
 
 - [x] B0 存储与文件系统：virtio-blk（rv MMIO / la PCI）、EXT4 只读解析、目录遍历，能定位磁盘根目录的 `basic/`。
-- [ ] B1 用户态执行：riscv64 垂直切片已完成（用户页表、ELF64 静态加载、U/S 切换、`write`/`exit`/`getpid`）；loongarch64 移植与完整 basic 驱动待完成。
-- [ ] B2 进程与内存：`fork`、`clone`、`execve`、`wait`、`waitpid`、调度器、`brk`、`mmap`、`munmap`。
-- [ ] B3 VFS 与管道：`open`、`openat`、`read`、`write`、`close`、`dup`、`dup2`、`pipe`、`fstat`、`getcwd`、`chdir`、`getdents`、`mkdir_`、`unlink`，可写文件系统、`mount`、`umount`。
-- [ ] B4 时间与系统信息：`uname`、`gettimeofday`、`sleep`、`times`、`yield`。
-- [ ] B5 测试驱动：扫描并识别 `basic_testcode.sh`，按规则直接驱动 basic 测例，输出组起止标记与 `Testing <name> :`，完成后关机。
+- [x] B1 用户态执行：双架构用户页表（Sv39 / 四级页表）、ELF64 加载（`ET_EXEC`/`ET_DYN`、`PT_INTERP`）、U/S 切换、trap、系统调用与内嵌 `/init` 启动。
+- [x] B2 进程与内存：`clone`/`fork`/共享地址空间线程、`execve`、`wait4`（含 `WNOHANG`）、协作调度器、`brk`、`mmap`、`munmap`、`mprotect`、COW。
+- [x] B3 VFS 与管道：`open`、`openat`、`read`、`write`、`close`、`dup`、`dup2`、`pipe`、`socketpair`、`fstat`、`getcwd`、`chdir`、`getdents64`、`mkdirat`、`unlinkat`、`renameat`、`statfs` 等，可写内存 overlay、`mount`/`umount2`（目录校验）。
+- [x] B4 时间与系统信息：`uname`、`gettimeofday`、`clock_gettime`、`nanosleep`、`clock_nanosleep`、`times`、`yield`、`sysinfo`。
+- [x] B5 测试驱动：内嵌 `/init` 发现并识别 `*_testcode.sh` 测试组，按脚本或 `run-all.sh`/目录扫描驱动测例，输出组起止标记与 `Testing <name> :`，完成后关机。
 
 ### basic 测例清单
 
@@ -30,14 +30,13 @@
 | 文件/VFS | `open` `openat` `read` `write` `close` `dup` `dup2` `pipe` `fstat` `getcwd` `chdir` `getdents` `mkdir_` `unlink` `mount` `umount` |
 | 系统信息/时间 | `uname` `gettimeofday` `times` |
 
-测例二进制为 freestanding 静态 ELF（`-nostdlib`，入口 `0x1000`，直接发起 syscall），不依赖 libc 与动态链接器。
+测例二进制来自 pre-2025 测试仓库 `basic/user`：既有 freestanding 静态 ELF（`-nostdlib`，入口 `0x1000`，直接发起 syscall），也有依赖套件 `lib` 的动态 ELF；内核 ELF 加载器支持 `ET_EXEC`、`ET_DYN` 与 `PT_INTERP`。
 
 ### 后续阶段
 
-1. `busybox` 测试集（同时实现 busybox sh 与 applet 运行）
-2. `lua`
-3. `libc-test`（动态链接与 libc 兼容）
-4. 其余测试集
+1. `libc-test`（动态链接与 libc 兼容）
+2. 其余官方测试集
+3. 持久化文件系统写入、多核调度等能力扩展（当前限制见 `doc/architecture.md`）
 
 ## 实现约束
 

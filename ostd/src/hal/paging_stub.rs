@@ -1,7 +1,5 @@
 //! Page-table stub for targets without a paging implementation yet.
 
-use alloc_crate::vec::Vec;
-
 use crate::mm::{PhysAddr, UserAddr, UserPerm};
 
 /// Physical page number of a page table's root page.

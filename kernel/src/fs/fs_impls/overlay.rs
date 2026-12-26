@@ -102,7 +102,7 @@ impl Ext4Overlay {
                     return String::from("/musl");
                 }
             }
-            "/lib" | "/lib64" => {
+            "/lib" | "/lib64" | "/usr/lib" | "/usr/lib64" => {
                 if self.base_is_dir_direct("/glibc/lib") {
                     return String::from("/glibc/lib");
                 }
@@ -115,6 +115,8 @@ impl Ext4Overlay {
         if let Some(rest) = path
             .strip_prefix("/lib/")
             .or_else(|| path.strip_prefix("/lib64/"))
+            .or_else(|| path.strip_prefix("/usr/lib/"))
+            .or_else(|| path.strip_prefix("/usr/lib64/"))
         {
             for suite in ["/glibc/lib/", "/musl/lib/"] {
                 let candidate = format!("{suite}{rest}");
@@ -365,6 +367,16 @@ impl Vfs for Ext4Overlay {
             }
         }
         self.mem.write_at(path, offset, data)
+    }
+
+    fn truncate(&mut self, path: &str, len: usize) -> bool {
+        if !self.exists(path) || self.is_dir(path) {
+            return false;
+        }
+        if !self.mem.exists(path) && !self.materialize_base_file(path) {
+            return false;
+        }
+        self.mem.truncate(path, len)
     }
 
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {

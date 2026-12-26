@@ -9,6 +9,7 @@ pub mod fs;
 pub mod hal;
 pub mod logging;
 pub mod mm;
+pub mod net;
 mod panic;
 mod sync;
 mod syscall;

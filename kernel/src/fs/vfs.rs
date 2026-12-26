@@ -32,6 +32,9 @@ pub trait Vfs: Send {
         false
     }
     fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Option<usize>;
+    fn truncate(&mut self, _path: &str, _len: usize) -> bool {
+        false
+    }
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize>;
     fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>>;
     fn create_pipe(&mut self) -> usize;

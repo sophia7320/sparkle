@@ -3,8 +3,29 @@
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::fs::vfs::{FileMeta, Vfs};
+
+static URANDOM_COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+
+fn fill_random(out: &mut [u8]) {
+    let mut state = ostd::hal::current_time_us()
+        ^ URANDOM_COUNTER
+            .fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed)
+            .wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    if state == 0 {
+        state = 0x2545_f491_4f6c_dd1d;
+    }
+    for chunk in out.chunks_mut(8) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        for (slot, byte) in chunk.iter_mut().zip(state.to_le_bytes()) {
+            *slot = byte;
+        }
+    }
+}
 
 pub struct DevFs;
 
@@ -14,7 +35,7 @@ const DEV_RTC_PATHS: &[&str] = &["/dev/misc/rtc", "/dev/rtc", "/dev/rtc0"];
 fn is_device(path: &str) -> bool {
     matches!(
         path,
-        "/dev/null" | "/dev/zero" | "/dev/tty" | "/dev/console"
+        "/dev/null" | "/dev/zero" | "/dev/random" | "/dev/urandom" | "/dev/tty" | "/dev/console"
     ) || DEV_RTC_PATHS.contains(&path)
 }
 
@@ -29,6 +50,8 @@ fn inode_for(path: &str) -> u64 {
         "/dev/rtc" => 0x20006,
         "/dev/rtc0" => 0x20007,
         "/dev/misc/rtc" => 0x20008,
+        "/dev/random" => 0x20009,
+        "/dev/urandom" => 0x2000a,
         _ => 0,
     }
 }
@@ -90,11 +113,20 @@ impl Vfs for DevFs {
         }
     }
 
+    fn truncate(&mut self, path: &str, _len: usize) -> bool {
+        is_device(path)
+    }
+
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
         match path {
             "/dev/null" | "/dev/tty" | "/dev/console" => Some(0),
             "/dev/zero" => {
                 out.fill(0);
+                Some(out.len())
+            }
+            "/dev/random" | "/dev/urandom" => {
+                let _ = offset;
+                fill_random(out);
                 Some(out.len())
             }
             _ if DEV_RTC_PATHS.contains(&path) => {
@@ -110,6 +142,8 @@ impl Vfs for DevFs {
             "/dev" => Some(vec![
                 ("null".to_string(), false),
                 ("zero".to_string(), false),
+                ("random".to_string(), false),
+                ("urandom".to_string(), false),
                 ("tty".to_string(), false),
                 ("console".to_string(), false),
                 ("rtc".to_string(), false),

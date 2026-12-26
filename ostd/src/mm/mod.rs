@@ -21,6 +21,14 @@ pub use address_space::AddressSpace;
 pub use address_space::{PageTable, RootPageNumber};
 pub use frame::FrameTracker;
 
+/// Checks the frame-lock table's range, indexing, and exclusion invariants.
+///
+/// Requires [`init`] to have initialized the frame-lock table.
+#[doc(hidden)]
+pub fn frame_lock_self_check() -> Result<(), &'static str> {
+    frame_lock::self_check()
+}
+
 pub use crate::hal::PAGE_SIZE;
 
 bitflags::bitflags! {

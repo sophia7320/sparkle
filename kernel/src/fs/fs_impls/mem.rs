@@ -5,7 +5,7 @@
 //! memory at boot, and all subsequent mutation stays in this tree.
 
 use crate::fs::vfs::{FileMeta, Vfs};
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -21,7 +21,7 @@ struct VNode {
 }
 
 struct Pipe {
-    data: Vec<u8>,
+    data: VecDeque<u8>,
 }
 
 pub struct MemVfs {
@@ -269,6 +269,17 @@ impl Vfs for MemVfs {
         Some(data.len())
     }
 
+    fn truncate(&mut self, path: &str, len: usize) -> bool {
+        let Some(node) = self.nodes.get_mut(path) else {
+            return false;
+        };
+        if node.is_dir {
+            return false;
+        }
+        node.data.resize(len, 0);
+        true
+    }
+
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
         let node = self.nodes.get(path)?;
         if node.is_dir || offset >= node.data.len() {
@@ -306,7 +317,9 @@ impl Vfs for MemVfs {
     fn create_pipe(&mut self) -> usize {
         let id = self.next_pipe;
         self.next_pipe += 1;
-        self.pipes.insert(id, Pipe { data: Vec::new() });
+        self.pipes.insert(id, Pipe {
+            data: VecDeque::new(),
+        });
         id
     }
 
@@ -315,15 +328,17 @@ impl Vfs for MemVfs {
         let pipe = self.pipes.get_mut(&id)?;
         let free = PIPE_CAPACITY.saturating_sub(pipe.data.len());
         let count = core::cmp::min(free, data.len());
-        pipe.data.extend_from_slice(&data[..count]);
+        pipe.data.extend(data[..count].iter().copied());
         Some(count)
     }
 
     fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize> {
         let pipe = self.pipes.get_mut(&id)?;
         let count = core::cmp::min(pipe.data.len(), out.len());
-        out[..count].copy_from_slice(&pipe.data[..count]);
-        pipe.data.drain(..count);
+        out[..count]
+            .iter_mut()
+            .zip(pipe.data.drain(..count))
+            .for_each(|(slot, byte)| *slot = byte);
         Some(count)
     }
 }

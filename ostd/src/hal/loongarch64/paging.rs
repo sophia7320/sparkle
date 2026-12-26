@@ -46,6 +46,7 @@ pub struct PageTable {
 #[allow(dead_code)]
 struct PteMeta {
     frame: Option<Arc<FrameTracker>>,
+    /// Logical write permission; COW pages keep hardware `PTE_D` clear until resolved.
     writable: bool,
     cow: bool,
     dirty: bool,
@@ -84,6 +85,12 @@ impl TablePage {
     fn phys_addr(&self) -> PhysAddr {
         self.frame.phys_addr()
     }
+
+    fn read_pte(&self, entry_index: usize) -> u64 {
+        let addr = self.phys_addr().add(entry_index * 8).as_usize();
+        // SAFETY: entry_index is within the allocated page-table page.
+        unsafe { (addr as *const u64).read_volatile() }
+    }
 }
 
 impl PageTable {
@@ -113,9 +120,7 @@ impl PageTable {
     fn read_entry(&self, table_index: usize, entry_index: usize) -> u64 {
         let table = &self.tables[table_index];
         let _guard = table.lock.read();
-        let addr = table.phys_addr().add(entry_index * 8).as_usize();
-        // SAFETY: entry index is within the allocated page-table page.
-        unsafe { (addr as *const u64).read_volatile() }
+        table.read_pte(entry_index)
     }
 
     fn write_entry(&mut self, table_index: usize, entry_index: usize, value: u64) {
@@ -159,6 +164,11 @@ impl PageTable {
         }
         let table = &mut self.tables[table_index];
         let _guard = table.lock.write();
+        let cow = table
+            .meta
+            .as_ref()
+            .is_some_and(|meta_vec| meta_vec[entry_index].cow);
+        let value = if cow { value & !PTE_D } else { value };
         let addr = table.phys_addr().add(entry_index * 8).as_usize();
         // SAFETY: entry index is within the allocated page-table page.
         unsafe { (addr as *mut u64).write_volatile(value) }
@@ -195,11 +205,7 @@ impl PageTable {
         )
     }
 
-    fn find_leaf(&self, va: VirtAddr) -> Option<(usize, usize, u64)> {
-        let raw = va.as_usize();
-        if raw >= USER_VA_LIMIT {
-            return None;
-        }
+    fn leaf_location(&self, raw: usize) -> Option<(usize, usize)> {
         let (i3, i2, i1, i0) = Self::indices(raw);
         let pte3 = self.read_entry(0, i3);
         if pte3 == 0 || pte3 & !PTE_PHYS_MASK != 0 {
@@ -216,6 +222,15 @@ impl PageTable {
             return None;
         }
         let table0 = self.table_index(PhysAddr::from_usize((pte1 & PTE_PHYS_MASK) as usize))?;
+        Some((table0, i0))
+    }
+
+    fn find_leaf(&self, va: VirtAddr) -> Option<(usize, usize, u64)> {
+        let raw = va.as_usize();
+        if raw >= USER_VA_LIMIT {
+            return None;
+        }
+        let (table0, i0) = self.leaf_location(raw)?;
         let pte0 = self.read_entry(table0, i0);
         if pte0 & PTE_V == 0 {
             return None;
@@ -228,7 +243,13 @@ impl PageTable {
         if raw >= USER_VA_LIMIT {
             return None;
         }
-        let (table, entry, pte) = self.find_leaf(va)?;
+        let (table, entry) = self.leaf_location(raw)?;
+        let page_table = &self.tables[table];
+        let _guard = page_table.lock.read();
+        let pte = page_table.read_pte(entry);
+        if pte & PTE_V == 0 {
+            return None;
+        }
         let user = pte & (PTE_PLVL | PTE_PLVH) == (PTE_PLVL | PTE_PLVH);
         if !user {
             return None;
@@ -240,8 +261,6 @@ impl PageTable {
         } else if pte & PTE_NR != 0 {
             return None;
         }
-        let page_table = &self.tables[table];
-        let _guard = page_table.lock.read();
         let meta = page_table.meta.as_ref()?.get(entry)?;
         let frame = meta.frame.as_ref()?.clone();
         Some((frame, raw & (PAGE_SIZE - 1)))
@@ -322,7 +341,7 @@ impl PageTable {
         let phys = frame.phys_addr();
         let meta = PteMeta {
             frame: Some(frame),
-            writable: !cow && perm.contains(UserPerm::WRITE),
+            writable: perm.contains(UserPerm::WRITE),
             cow,
             dirty: false,
         };
@@ -330,37 +349,49 @@ impl PageTable {
         self.write_entry_meta(table0, i0, pte, meta)
     }
 
-    fn mark_cow(&mut self, table_index: usize, entry_index: usize, pte: u64) {
+    fn mark_cow(&mut self, table_index: usize, entry_index: usize, pte: u64, writable: bool) {
         let table = &mut self.tables[table_index];
         let _guard = table.lock.write();
         let addr = table.phys_addr().add(entry_index * 8).as_usize();
         // SAFETY: entry index is within the allocated page-table page.
         unsafe { (addr as *mut u64).write_volatile(pte) }
         if let Some(meta_vec) = table.meta.as_mut() {
-            meta_vec[entry_index].writable = false;
+            meta_vec[entry_index].writable = writable;
             meta_vec[entry_index].cow = true;
         }
     }
 
     pub fn resolve_cow(&mut self, va: UserAddr) -> bool {
         let va = va.align_down_4k();
-        let Some((table, entry, pte)) = self.find_leaf(VirtAddr::from_usize(va.as_usize())) else {
-            return false;
-        };
-        if pte & (PTE_PLVL | PTE_PLVH) != (PTE_PLVL | PTE_PLVH) {
+        let raw = va.as_usize();
+        if raw >= USER_VA_LIMIT {
             return false;
         }
-        let Some(old_frame) = ({
+        let Some((table, entry)) = self.leaf_location(raw) else {
+            return false;
+        };
+        let (pte, old_frame) = {
             let page_table = &self.tables[table];
             let _guard = page_table.lock.read();
+            let pte = page_table.read_pte(entry);
+            if pte & PTE_V == 0 {
+                return false;
+            }
+            if pte & (PTE_PLVL | PTE_PLVH) != (PTE_PLVL | PTE_PLVH) {
+                return false;
+            }
             let Some(meta) = page_table.meta.as_ref().map(|meta| &meta[entry]) else {
                 return false;
             };
             if !meta.cow {
                 return pte & PTE_D != 0;
             }
-            meta.frame.clone()
-        }) else {
+            if !meta.writable {
+                return false;
+            }
+            (pte, meta.frame.clone())
+        };
+        let Some(old_frame) = old_frame else {
             return false;
         };
         let Some(new_frame) = FrameTracker::alloc_zeroed(1) else {
@@ -465,40 +496,38 @@ impl PageTable {
                         continue;
                     };
                     for i0 in 0..512 {
-                        let pte0 = self.read_entry(table0, i0);
-                        if pte0 & PTE_V == 0
-                            || pte0 & (PTE_PLVL | PTE_PLVH) != (PTE_PLVL | PTE_PLVH)
-                        {
-                            continue;
-                        }
-                        let (frame, cow) = {
+                        let (pte0, frame, cow, writable) = {
                             let page_table = &self.tables[table0];
                             let _guard = page_table.lock.read();
+                            let pte0 = page_table.read_pte(i0);
+                            if pte0 & PTE_V == 0
+                                || pte0 & (PTE_PLVL | PTE_PLVH) != (PTE_PLVL | PTE_PLVH)
+                            {
+                                continue;
+                            }
                             let Some(meta_vec) = page_table.meta.as_ref() else {
                                 continue;
                             };
                             let meta = &meta_vec[i0];
-                            (
-                                meta.frame.clone(),
-                                meta.cow || meta.writable || pte0 & PTE_D != 0,
-                            )
-                        };
-                        let Some(frame) = frame else {
-                            continue;
+                            let Some(frame) = meta.frame.clone() else {
+                                continue;
+                            };
+                            let writable = meta.writable || pte0 & PTE_D != 0;
+                            (pte0, frame, meta.cow || writable, writable)
                         };
                         let va =
                             UserAddr::from_usize((i3 << 39) | (i2 << 30) | (i1 << 21) | (i0 << 12));
-                        let perm = pte_to_perm(pte0);
+                        let mut perm = pte_to_perm(pte0);
+                        if writable {
+                            perm |= UserPerm::WRITE;
+                        } else {
+                            perm &= !UserPerm::WRITE;
+                        }
                         if cow {
-                            if !child.map_shared_page(
-                                va,
-                                perm & !UserPerm::WRITE,
-                                frame.clone(),
-                                true,
-                            ) {
+                            if !child.map_shared_page(va, perm, frame, true) {
                                 return None;
                             }
-                            self.mark_cow(table0, i0, pte0 & !PTE_D);
+                            self.mark_cow(table0, i0, pte0 & !PTE_D, writable);
                         } else if !child.map_shared_page(va, perm, frame, false) {
                             return None;
                         }

@@ -29,7 +29,7 @@ pub(crate) struct PciTransport {
 }
 
 impl PciTransport {
-    fn find_device(ecam: &MmioRegion) -> Option<usize> {
+    fn find_device(ecam: &MmioRegion, device_ids: &[u16]) -> Option<usize> {
         (0..32usize)
             .flat_map(|dev| (0..8usize).map(move |func| (dev << 15) | (func << 12)))
             .find(|&offset| {
@@ -39,16 +39,16 @@ impl PciTransport {
                 }
                 let vendor = (id & 0xffff) as u16;
                 let device = (id >> 16) as u16;
-                vendor == 0x1af4 && matches!(device, 0x1001 | 0x1042)
+                vendor == 0x1af4 && device_ids.contains(&device)
             })
     }
 
-    pub(crate) fn probe() -> Option<Self> {
+    pub(crate) fn probe(device_ids: &[u16]) -> Option<Self> {
         let (ecam_base, ecam_size) = pci_ecam()?;
         let (win_base, win_size) = pci_mmio_window()?;
         let ecam = MmioRegion::new(ecam_base, ecam_size);
 
-        let dev_off = Self::find_device(&ecam)?;
+        let dev_off = Self::find_device(&ecam, device_ids)?;
 
         let mut command = PciCommand::from_bits_retain(ecam.read16(dev_off + 0x04));
         let bar_lo = ecam.read32(dev_off + 0x20);
