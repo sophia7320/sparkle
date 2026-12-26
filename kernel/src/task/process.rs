@@ -51,6 +51,7 @@ pub enum ProcState {
     Runnable,
     WaitingChild,
     WaitingPipe,
+    Sleeping,
     Zombie,
 }
 
@@ -76,6 +77,7 @@ pub struct Process {
     pub wait_pid: i32,
     pub wait_addr: UserAddr,
     pub pending_pipe: Option<PipeWait>,
+    pub sleep_until_ms: u64,
     pub resched: bool,
     pub jump_to_user: bool,
     pub priority: i32,
@@ -111,6 +113,7 @@ impl Process {
             wait_pid: 0,
             wait_addr: UserAddr::default(),
             pending_pipe: None,
+            sleep_until_ms: 0,
             resched: false,
             jump_to_user: false,
             priority: 0,
@@ -367,6 +370,38 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                 state.current = pid;
                 Some(pid)
             } else {
+                let now = ostd::hal::current_time_ms();
+                let earliest = state
+                    .procs
+                    .values()
+                    .filter(|proc| proc.state == ProcState::Sleeping)
+                    .map(|proc| proc.sleep_until_ms)
+                    .min();
+                if let Some(deadline) = earliest {
+                    let wait_ms = deadline.saturating_sub(now).max(1);
+                    drop(guard);
+                    ostd::hal::busy_wait_ms(wait_ms);
+                    let mut guard = TASK_MANAGER.lock();
+                    if let Some(state) = guard.as_mut() {
+                        let now = ostd::hal::current_time_ms();
+                        let pids: Vec<usize> = state
+                            .procs
+                            .iter()
+                            .filter(|(_, proc)| {
+                                proc.state == ProcState::Sleeping && proc.sleep_until_ms <= now
+                            })
+                            .map(|(&pid, _)| pid)
+                            .collect();
+                        for pid in pids {
+                            if let Some(proc) = state.procs.get_mut(&pid) {
+                                proc.state = ProcState::Runnable;
+                                proc.sleep_until_ms = 0;
+                            }
+                            state.enqueue(pid);
+                        }
+                    }
+                    continue;
+                }
                 None
             }
         };
@@ -435,7 +470,7 @@ pub fn process_snapshot() -> Vec<ProcInfo> {
             ppid: proc.ppid,
             state: match proc.state {
                 ProcState::Runnable => 'R',
-                ProcState::WaitingChild | ProcState::WaitingPipe => 'S',
+                ProcState::WaitingChild | ProcState::WaitingPipe | ProcState::Sleeping => 'S',
                 ProcState::Zombie => 'Z',
             },
             comm: proc.comm.clone(),
@@ -491,6 +526,7 @@ pub fn fork_current(new_sp: Option<UserAddr>) -> SyscallResult {
         wait_pid: 0,
         wait_addr: UserAddr::default(),
         pending_pipe: None,
+        sleep_until_ms: 0,
         resched: false,
         jump_to_user: false,
         priority,
@@ -757,6 +793,26 @@ fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> Vec<usize> 
     closed_pipes
 }
 
+/// Blocks the current process until at least `ms` milliseconds elapse.
+pub fn sleep_current(ms: u64) {
+    if ms == 0 {
+        return;
+    }
+    let wake_at = ostd::hal::current_time_ms().saturating_add(ms);
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return;
+    };
+    let current = state.current;
+    if let Some(proc) = state.procs.get_mut(&current) {
+        proc.state = ProcState::Sleeping;
+        proc.sleep_until_ms = wake_at;
+        if let Some(ctx) = proc.ctx.as_mut() {
+            ctx.set_syscall_return(0);
+        }
+    }
+}
+
 pub fn yield_current() -> SyscallResult {
     with_current_process(|proc| {
         proc.resched = true;
@@ -764,7 +820,7 @@ pub fn yield_current() -> SyscallResult {
     Ok(0)
 }
 
-pub fn wait4_current(pid: i32, status_addr: UserAddr, _options: i32) -> SyscallResult {
+pub fn wait4_current(pid: i32, status_addr: UserAddr, options: i32) -> SyscallResult {
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
         return Err(Errno::ECHILD);
@@ -804,6 +860,9 @@ pub fn wait4_current(pid: i32, status_addr: UserAddr, _options: i32) -> SyscallR
     }
     if !has_child {
         return Err(Errno::ECHILD);
+    }
+    if options & 1 != 0 {
+        return Ok(0);
     }
     if let Some(proc) = state.procs.get_mut(&current) {
         proc.state = ProcState::WaitingChild;

@@ -212,6 +212,40 @@ mod handlers {
         Ok(0)
     }
 
+    #[syscall(ClockNanosleep, 115)]
+    pub fn sys_clock_nanosleep(args: &SyscallArgs) -> SyscallResult {
+        let clockid = args.args[0];
+        if clockid != 0 && clockid != 1 {
+            return Err(Errno::EINVAL);
+        }
+        let flags = args.args[1];
+        let mut buf = [0u8; 16];
+        crate::mm::copy_from_user(ostd::mm::UserAddr::from_usize(args.args[2]), &mut buf)?;
+        let sec = u64::from_le_bytes(
+            buf[..8]
+                .try_into()
+                .expect("clock_nanosleep timespec seconds are 8 bytes"),
+        );
+        let nsec = u64::from_le_bytes(
+            buf[8..]
+                .try_into()
+                .expect("clock_nanosleep timespec nanoseconds are 8 bytes"),
+        );
+        if nsec >= 1_000_000_000 {
+            return Err(Errno::EINVAL);
+        }
+        let requested_ms = sec
+            .saturating_mul(1000)
+            .saturating_add(nsec.div_ceil(1_000_000));
+        let ms = if flags & 1 != 0 {
+            requested_ms.saturating_sub(ostd::hal::current_time_ms())
+        } else {
+            requested_ms
+        };
+        crate::task::process::sleep_current(ms);
+        Ok(0)
+    }
+
     #[syscall(Prlimit64, 261)]
     pub fn sys_prlimit64(args: &SyscallArgs) -> SyscallResult {
         if args.args[3] != 0 {
@@ -337,16 +371,18 @@ mod handlers {
                     .try_into()
                     .expect("nanosleep timespec seconds are 8 bytes"),
             );
-            let usec = u64::from_le_bytes(
+            let nsec = u64::from_le_bytes(
                 buf[8..]
                     .try_into()
-                    .expect("nanosleep timespec microseconds are 8 bytes"),
+                    .expect("nanosleep timespec nanoseconds are 8 bytes"),
             );
-            if usec >= 1_000_000 {
+            if nsec >= 1_000_000_000 {
                 return Err(Errno::EINVAL);
             }
-            let ms = sec.saturating_mul(1000).saturating_add(usec / 1000);
-            ostd::hal::busy_wait_ms(ms);
+            let ms = sec
+                .saturating_mul(1000)
+                .saturating_add(nsec.div_ceil(1_000_000));
+            crate::task::process::sleep_current(ms);
             Ok(0)
         }
     }
