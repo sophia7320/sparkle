@@ -318,6 +318,9 @@ official-full-image:
 		debugfs -R "dump /$(OFFICIAL_SUITE)/$$f $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$f" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
 	done
 	debugfs -R "rdump /$(OFFICIAL_SUITE)/basic $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
+	debugfs -R "rdump /$(OFFICIAL_SUITE)/lib $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
+	ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_FULL_ROOT)/lib
+	ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_FULL_ROOT)/lib64
 	chmod +x $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/busybox
 	ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_FULL_ROOT)/busybox
 	for a in busybox sh sleep ls; do ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_FULL_ROOT)/bin/$$a; done
