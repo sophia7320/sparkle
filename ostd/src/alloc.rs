@@ -7,7 +7,11 @@ use buddy_system_allocator::LockedHeap;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
 
-pub const HEAP_SIZE: usize = 32 * 1024 * 1024;
+const HEAP_MB: usize = match option_env!("SPARKLE_HEAP_MB") {
+    Some(value) => crate::config::parse_usize(value.as_bytes(), 32),
+    None => 32,
+};
+pub const HEAP_SIZE: usize = HEAP_MB * 1024 * 1024;
 const HEAP_ORDER: usize = 32;
 
 #[repr(align(4096))]

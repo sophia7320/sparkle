@@ -2,6 +2,17 @@ TARGET_riscv64 := riscv64gc-unknown-none-elf
 TARGET_loongarch64 := loongarch64-unknown-none
 
 CARGO ?= cargo
+GDB ?= gdb-multiarch
+GDB_PORT ?= 1234
+DEBUG_EXTRA ?=
+FRAME_POOL_MB ?= 128
+HEAP_MB ?= 32
+FRAME_CACHE_PAGES ?= 256
+DMA_POOL_KB ?= 64
+export SPARKLE_FRAME_POOL_MB := $(FRAME_POOL_MB)
+export SPARKLE_HEAP_MB := $(HEAP_MB)
+export SPARKLE_FRAME_CACHE_PAGES := $(FRAME_CACHE_PAGES)
+export SPARKLE_DMA_POOL_KB := $(DMA_POOL_KB)
 QEMU_riscv64 ?= qemu-system-riscv64
 QEMU_loongarch64 ?= qemu-system-loongarch64
 USER_CC ?= riscv64-linux-gnu-gcc
@@ -113,6 +124,7 @@ CARGO_VENDOR_ARGS := --config 'source.crates-io.replace-with="vendored-sources"'
 
 .PHONY: all build kernel-rv kernel-la vendor-restore \
 	run-riscv64 run-loongarch64 \
+	debug-riscv64 debug-loongarch64 gdb-riscv64 gdb-loongarch64 \
 	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la \
 	user-smoke user-smoke-la basic-smoke official-test official-image official-full official-full-image basic-la-build basic-rv-build clean
 
@@ -137,6 +149,22 @@ run-riscv64: kernel-rv
 
 run-loongarch64: kernel-la
 	$(QEMU_loongarch64) -machine virt -nographic -kernel kernel-la
+
+debug-riscv64: kernel-rv
+	$(QEMU_riscv64) -machine virt -nographic -bios default -kernel kernel-rv \
+		-S -gdb tcp::$(GDB_PORT) $(DEBUG_EXTRA)
+
+debug-loongarch64: kernel-la
+	$(QEMU_loongarch64) -machine virt -nographic -kernel kernel-la \
+		-S -gdb tcp::$(GDB_PORT) $(DEBUG_EXTRA)
+
+gdb-riscv64:
+	$(GDB) target/$(TARGET_riscv64)/release/sparkle-kernel \
+		-ex 'target remote :$(GDB_PORT)'
+
+gdb-loongarch64:
+	$(GDB) target/$(TARGET_loongarch64)/release/sparkle-kernel \
+		-ex 'target remote :$(GDB_PORT)'
 
 # Correctness test tier (default development test): blank raw disk, read/write/error paths.
 check-block: check-block-rv check-block-la

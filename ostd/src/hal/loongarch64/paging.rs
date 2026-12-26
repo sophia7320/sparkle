@@ -1,5 +1,6 @@
 //! LoongArch64 four-level, 4 KiB page-table encoding and operations.
 
+use alloc_crate::sync::Arc;
 use alloc_crate::vec::Vec;
 
 use crate::mm::{FrameTracker, MemoryAddr, PAGE_SIZE, PhysAddr, UserAddr, UserPerm, VirtAddr};
@@ -44,8 +45,10 @@ pub struct PageTable {
 #[derive(Default)]
 #[allow(dead_code)]
 struct PteMeta {
-    frame: Option<FrameTracker>,
+    frame: Option<Arc<FrameTracker>>,
     writable: bool,
+    cow: bool,
+    dirty: bool,
 }
 
 /// Descriptor for one page-table page: its frame, per-PTE metadata, and lock.
@@ -253,11 +256,107 @@ impl PageTable {
         };
         let phys = frame.phys_addr();
         let meta = PteMeta {
-            frame: Some(frame),
+            frame: Some(Arc::new(frame)),
             writable: perm.contains(UserPerm::WRITE),
+            cow: false,
+            dirty: false,
         };
         let pte = ((phys.as_usize() as u64) & PTE_PHYS_MASK) | flags;
         self.write_entry_meta(table0, i0, pte, meta);
+        flush_tlb();
+        true
+    }
+
+    fn map_shared_page(
+        &mut self,
+        va: UserAddr,
+        perm: UserPerm,
+        frame: Arc<FrameTracker>,
+        cow: bool,
+    ) -> bool {
+        let va = va.align_down_4k();
+        let raw = va.as_usize();
+        if raw >= USER_VA_LIMIT || self.find_leaf(VirtAddr::from_usize(raw)).is_some() {
+            return false;
+        }
+        let (i3, i2, i1, i0) = Self::indices(raw);
+        let Some(table2) = self.ensure_child(0, i3) else {
+            return false;
+        };
+        let Some(table1) = self.ensure_child(table2, i2) else {
+            return false;
+        };
+        let Some(table0) = self.ensure_child(table1, i1) else {
+            return false;
+        };
+        let mut flags = user_flags(perm);
+        if cow {
+            flags &= !PTE_D;
+        }
+        let phys = frame.phys_addr();
+        let meta = PteMeta {
+            frame: Some(frame),
+            writable: !cow && perm.contains(UserPerm::WRITE),
+            cow,
+            dirty: false,
+        };
+        let pte = ((phys.as_usize() as u64) & PTE_PHYS_MASK) | flags;
+        self.write_entry_meta(table0, i0, pte, meta);
+        true
+    }
+
+    fn mark_cow(&mut self, table_index: usize, entry_index: usize, pte: u64) {
+        let table = &mut self.tables[table_index];
+        let _guard = table.lock.write();
+        let addr = table.phys_addr().add(entry_index * 8).as_usize();
+        // SAFETY: entry index is within the allocated page-table page.
+        unsafe { (addr as *mut u64).write_volatile(pte) }
+        table.meta[entry_index].writable = false;
+        table.meta[entry_index].cow = true;
+    }
+
+    pub fn resolve_cow(&mut self, va: UserAddr) -> bool {
+        let va = va.align_down_4k();
+        let Some((table, entry, pte)) = self.find_leaf(VirtAddr::from_usize(va.as_usize())) else {
+            return false;
+        };
+        if pte & (PTE_PLVL | PTE_PLVH) != (PTE_PLVL | PTE_PLVH) {
+            return false;
+        }
+        let Some(old_frame) = ({
+            let page_table = &self.tables[table];
+            let _guard = page_table.lock.read();
+            if !page_table.meta[entry].cow {
+                return pte & PTE_D != 0;
+            }
+            page_table.meta[entry].frame.clone()
+        }) else {
+            return false;
+        };
+        let Some(new_frame) = FrameTracker::alloc_zeroed(1) else {
+            return false;
+        };
+        let old_phys = old_frame.phys_addr();
+        let new_phys = new_frame.phys_addr();
+        // SAFETY: the old frame is read-only while COW-shared, and the new
+        // frame is private and not yet published.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                old_phys.as_usize() as *const u8,
+                new_phys.as_usize() as *mut u8,
+                PAGE_SIZE,
+            );
+        }
+        let perm = pte_to_perm(pte) | UserPerm::WRITE;
+        let flags = user_flags(perm);
+        let updated = ((new_phys.as_usize() as u64) & PTE_PHYS_MASK) | flags;
+        let meta = PteMeta {
+            frame: Some(Arc::new(new_frame)),
+            writable: true,
+            cow: false,
+            dirty: true,
+        };
+        self.write_entry_meta(table, entry, updated, meta);
         flush_tlb();
         true
     }
@@ -298,8 +397,8 @@ impl PageTable {
         true
     }
 
-    /// Creates an independent copy of all user mappings and their contents.
-    pub fn fork(&self) -> Option<Self> {
+    /// Creates a copy-on-write child address space.
+    pub fn fork(&mut self) -> Option<Self> {
         let mut child = Self::new()?;
         for i3 in 0..512 {
             let pte3 = self.read_entry(0, i3);
@@ -338,39 +437,44 @@ impl PageTable {
                         {
                             continue;
                         }
+                        let (frame, cow) = {
+                            let page_table = &self.tables[table0];
+                            let _guard = page_table.lock.read();
+                            let meta = &page_table.meta[i0];
+                            (
+                                meta.frame.clone(),
+                                meta.cow || meta.writable || pte0 & PTE_D != 0,
+                            )
+                        };
+                        let Some(frame) = frame else {
+                            continue;
+                        };
                         let va =
                             UserAddr::from_usize((i3 << 39) | (i2 << 30) | (i1 << 21) | (i0 << 12));
                         let perm = pte_to_perm(pte0);
-                        if !child.map_user_page(va, perm | UserPerm::WRITE) {
-                            return None;
-                        }
-                        let src = PhysAddr::from_usize((pte0 & PTE_PHYS_MASK) as usize);
-                        let mut page = [0u8; PAGE_SIZE];
-                        let guard = self.tables[table0].lock.read();
-                        // SAFETY: source page is mapped and protected by the table-page lock.
-                        unsafe {
-                            core::ptr::copy_nonoverlapping(
-                                src.as_usize() as *const u8,
-                                page.as_mut_ptr(),
-                                PAGE_SIZE,
-                            );
-                        }
-                        drop(guard);
-                        if !child.write_user(va, &page) {
-                            return None;
-                        }
-                        if !child.set_user_page_perm(va, perm) {
+                        if cow {
+                            if !child.map_shared_page(
+                                va,
+                                perm & !UserPerm::WRITE,
+                                frame.clone(),
+                                true,
+                            ) {
+                                return None;
+                            }
+                            self.mark_cow(table0, i0, pte0 & !PTE_D);
+                        } else if !child.map_shared_page(va, perm, frame, false) {
                             return None;
                         }
                     }
                 }
             }
         }
+        flush_tlb();
         Some(child)
     }
 
     pub fn with_user_write<R>(
-        &self,
+        &mut self,
         addr: UserAddr,
         len: usize,
         f: impl FnOnce(&mut [&mut [u8]]) -> R,
@@ -391,6 +495,9 @@ impl PageTable {
         while start < end {
             let page_off = start & (PAGE_SIZE - 1);
             let chunk = (end - start).min(PAGE_SIZE - page_off);
+            if !self.resolve_cow(UserAddr::from_usize(start)) {
+                return None;
+            }
             let (table, pa) = self.translate(VirtAddr::from_usize(start), true)?;
             entries.push((table, pa, chunk));
             start += chunk;
@@ -473,7 +580,7 @@ impl PageTable {
         .unwrap_or(false)
     }
 
-    pub fn write_user(&self, addr: UserAddr, data: &[u8]) -> bool {
+    pub fn write_user(&mut self, addr: UserAddr, data: &[u8]) -> bool {
         let len = data.len();
         self.with_user_write(addr, len, |buffers| {
             let mut src = data.iter();

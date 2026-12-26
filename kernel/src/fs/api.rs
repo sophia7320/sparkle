@@ -735,7 +735,7 @@ mod sys_impl {
         copy_to_user(buf, bytes)?;
         let nul = buf.checked_add(bytes.len()).ok_or(Errno::EFAULT)?;
         copy_to_user(nul, &[0])?;
-        Ok(buf.as_usize() as isize)
+        Ok((bytes.len() + 1) as isize)
     }
 
     pub fn chdir_impl(args: &SyscallArgs) -> SyscallResult {

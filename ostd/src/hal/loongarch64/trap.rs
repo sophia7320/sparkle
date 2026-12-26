@@ -37,6 +37,12 @@ impl TrapFrame {
         ((self.estat >> 16) & 0x3f) == CSR_ESTAT_ECODE_SYSCALL
     }
 
+    pub fn is_write_page_fault(&self) -> bool {
+        let ecode = (self.estat >> 16) & 0x3f;
+        // PIS (store page invalid) or PME (page modification exception).
+        ecode == 0x2 || ecode == 0x4
+    }
+
     pub fn syscall_number(&self) -> usize {
         self.regs[REG_A7]
     }

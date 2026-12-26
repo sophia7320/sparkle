@@ -55,12 +55,17 @@ impl AddressSpace {
         self.page_table.read_user(addr, data)
     }
 
-    pub fn write_user(&self, addr: UserAddr, data: &[u8]) -> bool {
+    pub fn write_user(&mut self, addr: UserAddr, data: &[u8]) -> bool {
         self.page_table.write_user(addr, data)
     }
 
-    /// Deep-copies this address space into a new independent address space.
-    pub fn fork(&self) -> Option<Self> {
+    /// Resolves a copy-on-write fault at `va` by installing a private page.
+    pub fn resolve_cow(&mut self, va: UserAddr) -> bool {
+        self.page_table.resolve_cow(va)
+    }
+
+    /// Creates a copy-on-write child address space.
+    pub fn fork(&mut self) -> Option<Self> {
         Some(Self {
             page_table: self.page_table.fork()?,
         })

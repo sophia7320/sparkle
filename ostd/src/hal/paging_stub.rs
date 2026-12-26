@@ -50,7 +50,11 @@ impl PageTable {
         false
     }
 
-    pub fn fork(&self) -> Option<Self> {
+    pub fn resolve_cow(&mut self, _va: UserAddr) -> bool {
+        false
+    }
+
+    pub fn fork(&mut self) -> Option<Self> {
         None
     }
 

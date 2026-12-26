@@ -2,7 +2,11 @@
 
 use crate::mm::PhysAddr;
 
-pub(crate) const POOL_SIZE: usize = 64 * 1024;
+const DMA_POOL_KB: usize = match option_env!("SPARKLE_DMA_POOL_KB") {
+    Some(value) => crate::config::parse_usize(value.as_bytes(), 64),
+    None => 64,
+};
+pub(crate) const POOL_SIZE: usize = DMA_POOL_KB * 1024;
 
 /// Computes `(aligned_offset, end_offset)` for a bump allocation.
 /// Returns `None` on overflow or when the allocation exceeds the pool.

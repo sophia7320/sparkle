@@ -235,47 +235,58 @@ pub fn load_elf(
     })
 }
 
+fn stack_write(space: &mut AddressSpace, addr: UserAddr, data: &[u8]) -> Option<()> {
+    space.write_user(addr, data).then_some(())
+}
+
+fn stack_write_string(
+    space: &mut AddressSpace,
+    cursor: &mut UserAddr,
+    text: &str,
+) -> Option<UserAddr> {
+    let bytes = text.as_bytes();
+    let end = cursor.checked_add(bytes.len() + 1)?;
+    if end >= USER_STACK_TOP {
+        return None;
+    }
+    if !space.write_user(*cursor, bytes) || !space.write_user(end.sub(1), &[0]) {
+        return None;
+    }
+    let pointer = *cursor;
+    *cursor = end;
+    Some(pointer)
+}
+
 /// Writes an initial `argc/argv/envp/auxv` frame onto the user stack.
-pub fn setup_user_stack(loaded: &LoadedElf, argv: &[&str]) -> Option<UserAddr> {
-    let space = &loaded.space;
+pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str]) -> Option<UserAddr> {
+    let space = &mut loaded.space;
     let base_usize = (USER_STACK_TOP
         .as_usize()
         .checked_sub(0x1000 + USER_STACK_INITIAL_OFFSET)?)
         & !0xf;
     let base = UserAddr::from_usize(base_usize);
     let mut string_cursor = base.checked_add(0x400)?;
-    let write =
-        |addr: UserAddr, data: &[u8]| -> Option<()> { space.write_user(addr, data).then_some(()) };
-    let mut write_string = |text: &str| -> Option<UserAddr> {
-        let bytes = text.as_bytes();
-        let end = string_cursor.checked_add(bytes.len() + 1)?;
-        if end >= USER_STACK_TOP {
-            return None;
-        }
-        if !space.write_user(string_cursor, bytes) || !space.write_user(end.sub(1), &[0]) {
-            return None;
-        }
-        let pointer = string_cursor;
-        string_cursor = end;
-        Some(pointer)
-    };
     let mut argv_pointers = Vec::new();
     for arg in argv {
-        argv_pointers.push(write_string(arg)?);
+        argv_pointers.push(stack_write_string(space, &mut string_cursor, arg)?);
     }
     let execfn = if let Some(pointer) = argv_pointers.first() {
         *pointer
     } else {
-        write_string("/init")?
+        stack_write_string(space, &mut string_cursor, "/init")?
     };
-    let path_pointer = write_string("PATH=/sbin:/usr/sbin:/bin:/usr/bin")?;
-    let platform_pointer = write_string(ARCH_NAME)?;
+    let path_pointer = stack_write_string(
+        space,
+        &mut string_cursor,
+        "PATH=/sbin:/usr/sbin:/bin:/usr/bin",
+    )?;
+    let platform_pointer = stack_write_string(space, &mut string_cursor, ARCH_NAME)?;
     let random_bytes = [0x5a; 16];
     let random_end = string_cursor.checked_add(random_bytes.len())?;
     if random_end >= USER_STACK_TOP {
         return None;
     }
-    write(string_cursor, &random_bytes)?;
+    stack_write(space, string_cursor, &random_bytes)?;
     let random_pointer = string_cursor;
     string_cursor = random_end;
 
@@ -284,14 +295,18 @@ pub fn setup_user_stack(loaded: &LoadedElf, argv: &[&str]) -> Option<UserAddr> {
     }
     let mut cursor = base.checked_add(8)?;
     for pointer in &argv_pointers {
-        write(cursor, &(pointer.as_usize() as u64).to_le_bytes())?;
+        stack_write(space, cursor, &(pointer.as_usize() as u64).to_le_bytes())?;
         cursor = cursor.checked_add(8)?;
     }
-    write(cursor, &0u64.to_le_bytes())?;
+    stack_write(space, cursor, &0u64.to_le_bytes())?;
     cursor = cursor.checked_add(8)?;
-    write(cursor, &(path_pointer.as_usize() as u64).to_le_bytes())?;
+    stack_write(
+        space,
+        cursor,
+        &(path_pointer.as_usize() as u64).to_le_bytes(),
+    )?;
     cursor = cursor.checked_add(8)?;
-    write(cursor, &0u64.to_le_bytes())?;
+    stack_write(space, cursor, &0u64.to_le_bytes())?;
     cursor = cursor.checked_add(8)?;
 
     let auxv = [
@@ -315,14 +330,14 @@ pub fn setup_user_stack(loaded: &LoadedElf, argv: &[&str]) -> Option<UserAddr> {
         (31, execfn.as_usize() as u64),
     ];
     for (key, value) in auxv {
-        write(cursor, &key.to_le_bytes())?;
+        stack_write(space, cursor, &key.to_le_bytes())?;
         cursor = cursor.checked_add(8)?;
-        write(cursor, &value.to_le_bytes())?;
+        stack_write(space, cursor, &value.to_le_bytes())?;
         cursor = cursor.checked_add(8)?;
     }
-    write(cursor, &0u64.to_le_bytes())?;
+    stack_write(space, cursor, &0u64.to_le_bytes())?;
     cursor = cursor.checked_add(8)?;
-    write(cursor, &0u64.to_le_bytes())?;
+    stack_write(space, cursor, &0u64.to_le_bytes())?;
     let _ = string_cursor;
     Some(base)
 }

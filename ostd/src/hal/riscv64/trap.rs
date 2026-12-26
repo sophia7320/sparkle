@@ -139,6 +139,10 @@ impl TrapFrame {
         self.scause == SCAUSE_ECALL_FROM_U
     }
 
+    pub fn is_write_page_fault(&self) -> bool {
+        self.scause == 15
+    }
+
     pub fn syscall_number(&self) -> usize {
         self.regs[REG_SYSCALL_NUM]
     }

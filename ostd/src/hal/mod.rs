@@ -6,6 +6,14 @@
 
 pub const PAGE_SIZE: usize = ax_memory_addr::PAGE_SIZE_4K;
 
+/// Physical frame pool size in MiB, configurable via `SPARKLE_FRAME_POOL_MB`.
+pub const FRAME_POOL_MB: usize = match option_env!("SPARKLE_FRAME_POOL_MB") {
+    Some(value) => crate::config::parse_usize(value.as_bytes(), 128),
+    None => 128,
+};
+/// Physical frame pool size in bytes.
+pub const FRAME_POOL_BYTES: usize = FRAME_POOL_MB * 1024 * 1024;
+
 #[cfg(target_arch = "riscv64")]
 pub(crate) mod riscv64;
 #[cfg(target_arch = "riscv64")]

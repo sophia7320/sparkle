@@ -32,7 +32,8 @@ impl SharedSpace {
     }
 
     pub fn fork(&self) -> Option<Self> {
-        let space = self.0.lock().fork()?;
+        let mut guard = self.0.lock();
+        let space = guard.fork()?;
         Some(Self::new(space))
     }
 
@@ -61,7 +62,13 @@ impl SharedSpace {
     }
 
     pub fn write_user(&self, addr: UserAddr, data: &[u8]) -> bool {
-        self.0.lock().write_user(addr, data)
+        let mut guard = self.0.lock();
+        guard.write_user(addr, data)
+    }
+
+    pub fn resolve_cow(&self, va: UserAddr) -> bool {
+        let mut guard = self.0.lock();
+        guard.resolve_cow(va)
     }
 
     pub fn with_user_read<R>(
@@ -296,8 +303,8 @@ static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>> = spin::Lazy::new(||
 fn load_init() -> Option<(LoadedElf, UserAddr)> {
     let bytes = with_vfs(|vfs| vfs.read_file("/init"))??;
     let mut read_file = |path: &str| with_vfs(|vfs| vfs.read_file(path)).flatten();
-    let loaded = load_elf(&bytes, &mut read_file)?;
-    let sp = setup_user_stack(&loaded, &["/init"])?;
+    let mut loaded = load_elf(&bytes, &mut read_file)?;
+    let sp = setup_user_stack(&mut loaded, &["/init"])?;
     Some((loaded, sp))
 }
 
@@ -520,6 +527,12 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
         }
         crate::hal::exit(0)
     }
+}
+
+/// Resolves a user copy-on-write fault for the current process.
+pub fn handle_page_fault(va: UserAddr) -> bool {
+    let space = with_current_process(|proc| proc.space.as_ref().map(SharedSpace::share)).flatten();
+    space.is_some_and(|space| space.resolve_cow(va))
 }
 
 pub fn with_current_process<R>(f: impl FnOnce(&mut Process) -> R) -> Option<R> {
@@ -1358,13 +1371,13 @@ fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
             .ok_or(Errno::ENOENT)?;
     }
     let mut read_file = |path: &str| with_vfs(|vfs| vfs.read_file(path)).flatten();
-    let loaded = load_elf(&bytes, &mut read_file).ok_or(Errno::EINVAL)?;
+    let mut loaded = load_elf(&bytes, &mut read_file).ok_or(Errno::EINVAL)?;
     let fallback = load_path.rsplit('/').next().unwrap_or(&load_path);
     let sp = if args.is_empty() {
-        setup_user_stack(&loaded, &[fallback]).ok_or(Errno::ENOMEM)?
+        setup_user_stack(&mut loaded, &[fallback]).ok_or(Errno::ENOMEM)?
     } else {
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        setup_user_stack(&loaded, &arg_refs).ok_or(Errno::ENOMEM)?
+        setup_user_stack(&mut loaded, &arg_refs).ok_or(Errno::ENOMEM)?
     };
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;

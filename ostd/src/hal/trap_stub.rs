@@ -14,6 +14,10 @@ impl TrapFrame {
         false
     }
 
+    pub fn is_write_page_fault(&self) -> bool {
+        false
+    }
+
     pub fn syscall_number(&self) -> usize {
         0
     }

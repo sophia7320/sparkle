@@ -3,7 +3,10 @@
 use super::{MemoryAddr, PAGE_SIZE, PhysAddr, alloc_pages, free_pages};
 use crate::sync::Mutex;
 
-const FRAME_CACHE_CAPACITY: usize = 256;
+const FRAME_CACHE_CAPACITY: usize = match option_env!("SPARKLE_FRAME_CACHE_PAGES") {
+    Some(value) => crate::config::parse_usize(value.as_bytes(), 256),
+    None => 256,
+};
 
 struct FrameCache {
     pages: [usize; FRAME_CACHE_CAPACITY],
