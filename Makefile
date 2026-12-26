@@ -15,6 +15,7 @@ USER_ELF_la := target/user-hello-la
 USER_ROOT_la := target/user-la-root
 USER_IMG_la := target/user-smoke-la.img
 BASIC_DIR := testsuite/basic/user/build/riscv64
+RELEASE_DIR ?= $(abspath $(CURDIR)/../release-pre-20250615)
 BASIC_ROOT := target/basic-root
 BASIC_IMG := target/basic-smoke-rv.img
 
@@ -26,6 +27,7 @@ OFFICIAL_QEMU := $(QEMU_riscv64)
 OFFICIAL_BASIC_DIR := testsuite/basic/user/build/riscv64
 OFFICIAL_ROOT := target/official-rv-root
 OFFICIAL_IMG := target/official-rv.img
+OFFICIAL_RELEASE_IMG ?= $(RELEASE_DIR)/sdcard-rv.img
 OFFICIAL_MACHINE := -machine virt
 OFFICIAL_BIOS := -bios default
 OFFICIAL_BLK := -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
@@ -40,6 +42,7 @@ OFFICIAL_QEMU := $(QEMU_loongarch64)
 OFFICIAL_BASIC_DIR := testsuite/basic/user/build/loongarch64
 OFFICIAL_ROOT := target/official-la-root
 OFFICIAL_IMG := target/official-la.img
+OFFICIAL_RELEASE_IMG ?= $(RELEASE_DIR)/sdcard-la.img
 OFFICIAL_MACHINE :=
 OFFICIAL_BIOS :=
 ifeq ($(shell $(QEMU_loongarch64) -device help 2>/dev/null | grep -c '"virtio-mmio'),0)
@@ -60,6 +63,9 @@ else
 $(error OFFICIAL_ARCH must be riscv64 or loongarch64)
 endif
 
+OFFICIAL_SUITE ?= glibc
+OFFICIAL_BASIC_GROUPS ?= basic busybox lua
+OFFICIAL_IMG_SOURCE ?= $(if $(wildcard $(OFFICIAL_RELEASE_IMG) $(OFFICIAL_RELEASE_IMG).xz),release,rootfs)
 OFFICIAL_MEM ?= 256M
 OFFICIAL_SMP ?= 1
 OFFICIAL_TIMEOUT ?= 60
@@ -82,8 +88,11 @@ OFFICIAL_FULL_ROOT := target/official-full-$(OFFICIAL_ARCH)-root
 OFFICIAL_FULL_IMG := target/official-full-$(OFFICIAL_ARCH).img
 OFFICIAL_FULL_LOG := target/official-full-$(OFFICIAL_ARCH).log
 OFFICIAL_FULL_TIMEOUT ?= 300
+OFFICIAL_FULL_EXCLUDE ?= ltp
 ifeq ($(OFFICIAL_ARCH),loongarch64)
+ifneq ($(OFFICIAL_IMG_SOURCE),release)
 official-image: basic-la-build
+endif
 endif
 
 BLOCK_TEST_IMG_rv := target/block-test-rv.img
@@ -214,7 +223,35 @@ basic-smoke: vendor-restore
 		test $$(echo "$$out" | grep -c '^Testing ') -eq 32
 
 # Official test disk layout and exact QEMU command line from the contest instructions.
-# When testsuite/root exists it is copied as-is (all groups); otherwise basic-only fallback.
+# Release mode extracts the selected suite from the matching pre-2025 SD card image into a
+# small ext4 image with the root wrappers and /bin applets needed by the kernel init.
+# Rootfs mode keeps the old layout; testsuite/root is copied as-is or basic-only fallback.
+ifeq ($(OFFICIAL_IMG_SOURCE),release)
+official-image:
+	@if [ ! -f "$(OFFICIAL_RELEASE_IMG)" ] && [ -f "$(OFFICIAL_RELEASE_IMG).xz" ]; then xz -dk "$(OFFICIAL_RELEASE_IMG).xz"; fi
+	@test -f "$(OFFICIAL_RELEASE_IMG)" || { echo "missing release image: $(OFFICIAL_RELEASE_IMG)" >&2; exit 1; }
+	rm -rf $(OFFICIAL_ROOT)
+	mkdir -p $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE) $(OFFICIAL_ROOT)/bin
+	debugfs -R "dump /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/busybox" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
+	for g in $(OFFICIAL_BASIC_GROUPS); do \
+		case $$g in \
+		basic) f="basic_testcode.sh"; d="basic";; \
+		busybox) f="busybox busybox_cmd.txt busybox_testcode.sh"; d="";; \
+		lua) f="lua test.sh lua_testcode.sh $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/100' | cut -d/ -f6 | grep '\.lua$$' | tr '\n' ' ')"; d="";; \
+		*) f="$${g}_testcode.sh"; d="";; \
+		esac; \
+		for x in $$f; do debugfs -R "dump /$(OFFICIAL_SUITE)/$$x $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$x" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; done; \
+		if [ -n "$$d" ]; then debugfs -R "rdump /$(OFFICIAL_SUITE)/$$d $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; fi; \
+	done
+	chmod +x $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/busybox
+	ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/busybox
+	for a in busybox sh sleep ls; do ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/bin/$$a; done
+	for g in $(OFFICIAL_BASIC_GROUPS); do \
+		printf 'cd /%s\n./busybox sh ./%s_testcode.sh\n' "$(OFFICIAL_SUITE)" $$g > $(OFFICIAL_ROOT)/$$g-$(OFFICIAL_SUITE)_testcode.sh; \
+	done
+	truncate -s $(OFFICIAL_IMG_SIZE) $(OFFICIAL_IMG)
+	mkfs.ext4 -q -F -d $(OFFICIAL_ROOT) $(OFFICIAL_IMG)
+else
 official-image:
 	rm -rf $(OFFICIAL_ROOT)
 	mkdir -p $(OFFICIAL_ROOT)
@@ -231,8 +268,13 @@ official-image:
 			'./busybox echo "#### OS COMP TEST GROUP END basic ####"' \
 			> $(OFFICIAL_ROOT)/basic_testcode.sh; \
 	fi
+	if [ -x "$(OFFICIAL_ROOT)/busybox" ]; then \
+		mkdir -p $(OFFICIAL_ROOT)/bin; \
+		for a in busybox sh sleep ls; do cp $(OFFICIAL_ROOT)/busybox $(OFFICIAL_ROOT)/bin/$$a; done; \
+	fi
 	truncate -s $(OFFICIAL_IMG_SIZE) $(OFFICIAL_IMG)
 	mkfs.ext4 -q -F -d $(OFFICIAL_ROOT) $(OFFICIAL_IMG)
+endif
 
 # Build the LoongArch basic test binaries from testsuite sources when available.
 BASIC_LA_WORK := target/basic-la-work
@@ -255,19 +297,45 @@ official-test: all official-image
 		$(OFFICIAL_X1) </dev/null 2>&1; echo $$? > $(OFFICIAL_LOG).status ) | tee $(OFFICIAL_LOG); \
 	status=$$(cat $(OFFICIAL_LOG).status); rm -f $(OFFICIAL_LOG).status; \
 	test $$status -eq 0
-	@python3 -c 'import re,sys; s=open(sys.argv[1]).read(); st=re.findall(r"#### OS COMP TEST GROUP START (\S+) ####", s); en=re.findall(r"#### OS COMP TEST GROUP END (\S+) ####", s); assert st, "no test groups executed"; assert st == en, f"group markers mismatch: {st} vs {en}"; print("official groups:", ", ".join(st))' $(OFFICIAL_LOG)
+	@python3 -c 'import glob,os,re,sys; s=open(sys.argv[1]).read(); st=re.findall(r"#### OS COMP TEST GROUP START (\S+) ####", s); en=re.findall(r"#### OS COMP TEST GROUP END (\S+) ####", s); exp=[os.path.basename(p)[:-len("_testcode.sh")] for p in glob.glob(os.path.join(sys.argv[2], "*_testcode.sh"))]; assert st, "no test groups executed"; assert st == en, f"group markers mismatch: {st} vs {en}"; missing=[g for g in exp if g not in st]; assert not missing, f"missing groups: {missing} (ran {st})"; print("official groups:", ", ".join(st))' $(OFFICIAL_LOG) $(OFFICIAL_ROOT)
 	@if grep -q "GROUP START basic" $(OFFICIAL_LOG); then \
 		python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_LOG) | tee $(OFFICIAL_LOG).json; \
 		python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_LOG).json; \
 	fi
 
+ifeq ($(OFFICIAL_IMG_SOURCE),release)
+official-full-image:
+	@if [ ! -f "$(OFFICIAL_RELEASE_IMG)" ] && [ -f "$(OFFICIAL_RELEASE_IMG).xz" ]; then xz -dk "$(OFFICIAL_RELEASE_IMG).xz"; fi
+	@test -f "$(OFFICIAL_RELEASE_IMG)" || { echo "missing release image: $(OFFICIAL_RELEASE_IMG)" >&2; exit 1; }
+	rm -rf $(OFFICIAL_FULL_ROOT)
+	mkdir -p $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE) $(OFFICIAL_FULL_ROOT)/bin
+	for f in $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/100' | cut -d/ -f6); do \
+		debugfs -R "dump /$(OFFICIAL_SUITE)/$$f $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$f" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
+	done
+	debugfs -R "rdump /$(OFFICIAL_SUITE)/basic $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
+	chmod +x $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/busybox
+	ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_FULL_ROOT)/busybox
+	for a in busybox sh sleep ls; do ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_FULL_ROOT)/bin/$$a; done
+	for s in $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/*_testcode.sh; do \
+		g=$$(basename "$$s" _testcode.sh); \
+		case " $(OFFICIAL_FULL_EXCLUDE) " in *" $$g "*) continue;; esac; \
+		printf 'cd /%s\n./busybox sh ./%s_testcode.sh\n' "$(OFFICIAL_SUITE)" "$$g" > $(OFFICIAL_FULL_ROOT)/$$g-$(OFFICIAL_SUITE)_testcode.sh; \
+	done
+	truncate -s $(OFFICIAL_IMG_SIZE) $(OFFICIAL_FULL_IMG)
+	mkfs.ext4 -q -F -d $(OFFICIAL_FULL_ROOT) $(OFFICIAL_FULL_IMG)
+else
 official-full-image:
 	@test -d "$(OFFICIAL_FULL_SRC)" || { echo "missing $(OFFICIAL_FULL_SRC)"; exit 1; }
 	rm -rf $(OFFICIAL_FULL_ROOT)
 	mkdir -p $(OFFICIAL_FULL_ROOT)
 	cp -a "$(OFFICIAL_FULL_SRC)/." $(OFFICIAL_FULL_ROOT)/
+	if [ -x "$(OFFICIAL_FULL_ROOT)/busybox" ]; then \
+		mkdir -p $(OFFICIAL_FULL_ROOT)/bin; \
+		for a in busybox sh sleep ls; do cp $(OFFICIAL_FULL_ROOT)/busybox $(OFFICIAL_FULL_ROOT)/bin/$$a; done; \
+	fi
 	truncate -s $(OFFICIAL_IMG_SIZE) $(OFFICIAL_FULL_IMG)
 	mkfs.ext4 -q -F -d $(OFFICIAL_FULL_ROOT) $(OFFICIAL_FULL_IMG)
+endif
 
 official-full: all official-full-image
 	@rm -f $(OFFICIAL_FULL_LOG).status; \

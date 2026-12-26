@@ -29,6 +29,46 @@ mod handlers {
         super::unlinkat_impl(args)
     }
 
+    #[syscall(RenameAt, 38)]
+    pub fn sys_renameat(args: &SyscallArgs) -> SyscallResult {
+        super::renameat_impl(args)
+    }
+
+    #[syscall(RenameAt2, 276)]
+    pub fn sys_renameat2(args: &SyscallArgs) -> SyscallResult {
+        super::renameat2_impl(args)
+    }
+
+    #[syscall(UtimensAt, 88)]
+    pub fn sys_utimensat(args: &SyscallArgs) -> SyscallResult {
+        super::utimensat_impl(args)
+    }
+
+    #[syscall(FaccessAt, 48)]
+    pub fn sys_faccessat(args: &SyscallArgs) -> SyscallResult {
+        super::faccessat_impl(args)
+    }
+
+    #[syscall(FaccessAt2, 439)]
+    pub fn sys_faccessat2(args: &SyscallArgs) -> SyscallResult {
+        super::faccessat_impl(args)
+    }
+
+    #[syscall(Ioctl, 29)]
+    pub fn sys_ioctl(args: &SyscallArgs) -> SyscallResult {
+        super::ioctl_impl(args)
+    }
+
+    #[syscall(Statfs, 43)]
+    pub fn sys_statfs(args: &SyscallArgs) -> SyscallResult {
+        super::statfs_impl(args)
+    }
+
+    #[syscall(Fstatfs, 44)]
+    pub fn sys_fstatfs(args: &SyscallArgs) -> SyscallResult {
+        super::fstatfs_impl(args)
+    }
+
     #[syscall(Umount2, 39)]
     pub fn sys_umount2(args: &SyscallArgs) -> SyscallResult {
         super::umount2_impl(args)
@@ -148,7 +188,7 @@ mod sys_impl {
     use crate::task::process::{FdKind, with_current_process};
     use alloc::string::{String, ToString};
     use alloc::vec;
-    use ostd::mm::{MemoryAddr, UserAddr};
+    use ostd::mm::{MemoryAddr, PAGE_SIZE, UserAddr};
 
     const AT_FDCWD: isize = -100;
 
@@ -679,8 +719,129 @@ mod sys_impl {
     pub fn unlinkat_impl(args: &SyscallArgs) -> SyscallResult {
         let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
         let canonical = resolve_at(args.args[0] as isize, &path)?;
-        let removed = with_vfs(|vfs| vfs.unlink(&canonical)).ok_or(Errno::ENOENT)?;
+        let flags = args.args[2];
+        let removed = with_vfs(|vfs| {
+            if flags & 0x200 != 0 {
+                vfs.remove_dir(&canonical)
+            } else {
+                vfs.unlink(&canonical)
+            }
+        })
+        .ok_or(Errno::ENOENT)?;
         if removed { Ok(0) } else { Err(Errno::ENOENT) }
+    }
+
+    pub fn renameat_impl(args: &SyscallArgs) -> SyscallResult {
+        let old_path =
+            read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
+        let new_path =
+            read_user_cstring(UserAddr::from_usize(args.args[3])).ok_or(Errno::EFAULT)?;
+        let old_canonical = resolve_at(args.args[0] as isize, &old_path)?;
+        let new_canonical = resolve_at(args.args[2] as isize, &new_path)?;
+        let renamed =
+            with_vfs(|vfs| vfs.rename(&old_canonical, &new_canonical)).ok_or(Errno::ENOENT)?;
+        if renamed { Ok(0) } else { Err(Errno::ENOENT) }
+    }
+
+    pub fn renameat2_impl(args: &SyscallArgs) -> SyscallResult {
+        if args.args[4] != 0 {
+            return Err(Errno::EINVAL);
+        }
+        renameat_impl(args)
+    }
+
+    pub fn utimensat_impl(args: &SyscallArgs) -> SyscallResult {
+        let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
+        if path.is_empty() && args.args[3] & 0x1000 != 0 {
+            let _ = get_fd_kind(args.args[0] as usize)?;
+            return Ok(0);
+        }
+        let canonical = resolve_at(args.args[0] as isize, &path)?;
+        let exists = with_vfs(|vfs| vfs.exists(&canonical)).ok_or(Errno::ENOENT)?;
+        if exists { Ok(0) } else { Err(Errno::ENOENT) }
+    }
+
+    pub fn faccessat_impl(args: &SyscallArgs) -> SyscallResult {
+        let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
+        let canonical = resolve_at(args.args[0] as isize, &path)?;
+        let exists = with_vfs(|vfs| vfs.exists(&canonical)).ok_or(Errno::ENOENT)?;
+        if exists { Ok(0) } else { Err(Errno::ENOENT) }
+    }
+
+    pub fn ioctl_impl(args: &SyscallArgs) -> SyscallResult {
+        let fd = args.args[0];
+        let request = args.args[1];
+        let user_arg = UserAddr::from_usize(args.args[2]);
+        let kind = get_fd_kind(fd)?;
+        let FdKind::File { path, .. } = kind else {
+            return Err(Errno::ENOTTY);
+        };
+        let is_rtc = matches!(path.as_str(), "/dev/rtc" | "/dev/rtc0" | "/dev/misc/rtc");
+        if !is_rtc {
+            return Err(Errno::ENOTTY);
+        }
+        const RTC_RD_TIME: usize = 0x8024_7009;
+        const RTC_SET_TIME: usize = 0x4024_700a;
+        if request == RTC_SET_TIME {
+            return Ok(0);
+        }
+        if request != RTC_RD_TIME {
+            return Ok(0);
+        }
+        if user_arg.as_usize() == 0 {
+            return Err(Errno::EFAULT);
+        }
+        let seconds = (ostd::hal::current_time_us() / 1_000_000) as i32;
+        let mut time = [0u8; 36];
+        let fields = [
+            seconds % 60,
+            (seconds / 60) % 60,
+            (seconds / 3600) % 24,
+            seconds / 86400 + 1,
+            0,
+            70,
+            4,
+            0,
+            0,
+        ];
+        for (index, value) in fields.iter().enumerate() {
+            time[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        copy_to_user(user_arg, &time)?;
+        Ok(0)
+    }
+
+    fn write_statfs(addr: UserAddr) -> SyscallResult {
+        let mut buf = [0u8; 120];
+        write_u64(&mut buf, 0, 0xef53);
+        write_u64(&mut buf, 8, PAGE_SIZE as u64);
+        write_u64(&mut buf, 16, 8192);
+        write_u64(&mut buf, 24, 4096);
+        write_u64(&mut buf, 32, 4096);
+        write_u64(&mut buf, 40, 1024);
+        write_u64(&mut buf, 48, 1024);
+        write_u64(&mut buf, 64, 255);
+        write_u64(&mut buf, 72, PAGE_SIZE as u64);
+        copy_to_user(addr, &buf)?;
+        Ok(0)
+    }
+
+    pub fn statfs_impl(args: &SyscallArgs) -> SyscallResult {
+        let path = read_user_cstring(UserAddr::from_usize(args.args[0])).ok_or(Errno::EFAULT)?;
+        let addr = UserAddr::from_usize(args.args[1]);
+        let cwd = with_current_process(|proc| proc.cwd.clone()).ok_or(Errno::EBADF)?;
+        let canonical = crate::fs::vfs::normalize(&cwd, &path);
+        if !with_vfs(|vfs| vfs.exists(&canonical)).ok_or(Errno::ENOENT)? {
+            return Err(Errno::ENOENT);
+        }
+        write_statfs(addr)
+    }
+
+    pub fn fstatfs_impl(args: &SyscallArgs) -> SyscallResult {
+        let fd = args.args[0];
+        let addr = UserAddr::from_usize(args.args[1]);
+        let _ = get_fd_kind(fd)?;
+        write_statfs(addr)
     }
 
     fn write_user_bytes(buffers: &mut [&mut [u8]], pos: usize, data: &[u8]) -> bool {

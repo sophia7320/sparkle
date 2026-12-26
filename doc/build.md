@@ -20,15 +20,32 @@
 | `make run-riscv64` | 在 QEMU 中运行 `kernel-rv` |
 | `make run-loongarch64` | 在 QEMU 中运行 `kernel-la` |
 | `make user-smoke` | 构建 riscv64 正常内核 `sparkle-kernel` 与 EXT4 镜像，运行 U-mode `write`/`getpid`/`exit` 测试 |
-| `make official-test` | 复现官方评测流程：依赖 `all`，按官方磁盘布局生成测试镜像，用截图给出的 QEMU 参数运行并校验输出；`ARCH=riscv64`（默认）或 `ARCH=loongarch64` 选择架构 |
-| `make official-image` | 仅生成官方布局测试镜像（根目录 `*_testcode.sh`，测试位于 `/basic`） |
+| `make official-test` | 复现官方评测流程：依赖 `all`，准备官方磁盘镜像（默认使用 `../release-pre-20250615/sdcard-{rv,la}.img`，缺失时回退到 `testsuite/root`），用官方 QEMU 参数运行并校验输出；`ARCH=riscv64`（默认）或 `ARCH=loongarch64` 选择架构 |
+| `make official-image` | 仅准备官方测试镜像（release 模式从对应架构 SD 卡镜像提取所选测试并生成根目录包装脚本及 `/bin/{busybox,sh,sleep,ls}`；`OFFICIAL_IMG_SOURCE=rootfs` 回退到原有根目录布局镜像） |
+| `make official-full` | 在所选套件上运行除 `OFFICIAL_FULL_EXCLUDE` 外的全部测试组 |
+| `make official-full-image` | 仅准备 `official-full` 使用的测试镜像 |
 | `make clean` | 清理构建产物与 `kernel-rv`、`kernel-la` |
 
 `check-block` 与 `smoke-block` 各有 `-rv` / `-la` 子目标，均构建 `sparkle-tests` 的 `sparkle-test-kernel` 并链接 `sparkle_kernel` 与 `sparkle_tests`；测试内核的 `run_disk_tests` 根据磁盘内容自动选择 EXT4 smoke 或块设备正确性测试。两者均断言内核输出包含 `page allocator: OK`，`check-block` 另断言 `block correctness: OK`，`smoke-block` 另断言 `ext4 mount: OK` 与 `ext4 read: OK`。构建目标均依赖 `vendor-restore`，并传入 `source.crates-io` 替换为 `source.vendored-sources` 的 Cargo 配置以使用 `vendor/`。
 
 可使用 `CARGO="cargo +nightly-2025-01-18" make all` 以评测工具链构建。
 
-`official-test` 与官方命令保持一致：riscv64 使用 `-machine virt`、`-bios default`、`virtio-blk-device`、`virtio-net-device`；loongarch64 使用 `virtio-blk-pci`、`virtio-net-pci`、`hostfwd`；两者均带 `-no-reboot`、`-icount shift=3,align=off,sleep=off`、`-rtc base=utc,clock=vm`。若仓库根目录存在 `disk.img`（riscv64）或 `disk-la.img`（loongarch64），会自动追加为 `x1` 块设备。可通过 `OFFICIAL_MEM`、`OFFICIAL_SMP`、`OFFICIAL_TIMEOUT` 调整 `-m`、`-smp` 和超时时间。QEMU 的完整输出实时显示并保存到 `target/official-<arch>.log`；`test_runner.py` 的 JSON 结果打印到终端并保存到 `target/official-<arch>.log.json`，同时校验所有测例结果。
+## 官方测试镜像
+
+- 镜像来源为 `oscomp/testsuits-for-oskernel` 的 `pre-20250615` release，包含 `sdcard-rv.img` 与 `sdcard-la.img`；本地目录由 `RELEASE_DIR`（默认 `../release-pre-20250615`）指定，单个镜像路径可用 `OFFICIAL_RELEASE_IMG` 覆盖。
+- 下载与解压：
+
+  ```bash
+  gh release download pre-20250615 -R oscomp/testsuits-for-oskernel -p 'sdcard-*.img.xz'
+  xz -dk sdcard-rv.img.xz sdcard-la.img.xz
+  ```
+
+  镜像准备目标在对应 `.img` 缺失且 `.xz` 存在时自动解压；镜像缺失时自动回退到 `testsuite/root` 布局，也可通过 `OFFICIAL_IMG_SOURCE=rootfs` 显式选择回退模式。
+- 镜像根目录为 `/glibc` 与 `/musl`，各自包含 `basic`、`busybox`、`lua`、`ltp`、`lmbench` 等测试组及 `*_testcode.sh` 脚本；组标记带 `-glibc` / `-musl` 后缀。
+- 架构选择：`ARCH=riscv64`（默认）使用 `kernel-rv`、`sdcard-rv.img` 与 `qemu-system-riscv64`；`ARCH=loongarch64` 使用 `kernel-la`、`sdcard-la.img` 与 `qemu-system-loongarch64`。
+- 镜像准备：`official-image` 与 `official-full-image` 从所选套件（`OFFICIAL_SUITE=glibc|musl`，默认 `glibc`）提取顶层文件与 `basic` 目录到新的 ext4 镜像，跳过 1.6 GB 的 `ltp` 目录以避免整盘导入超出内核内存；生成根目录 `*_testcode.sh` 包装脚本，将套件 busybox 链接为 `/busybox`，并以符号链接提供 `/bin/{busybox,sh,sleep,ls}`。原始 release 镜像内容不变。
+- 测试组选择：`OFFICIAL_BASIC_GROUPS`（默认 `basic busybox lua`）控制 `official-test` 的组；`official-full` 运行所选套件内除 `OFFICIAL_FULL_EXCLUDE`（默认 `ltp`）外的全部组。
+- 运行与校验：`official-test` 与 `official-full` 依赖 `all`，保留官方 QEMU 命令行：riscv64 使用 `-machine virt`、`-bios default`、`virtio-blk-device`、`virtio-net-device`；loongarch64 使用 `virtio-blk-pci`、`virtio-net-pci`、`hostfwd`；两者均带 `-no-reboot`、`-icount shift=3,align=off,sleep=off`、`-rtc base=utc,clock=vm`，仓库根目录存在 `disk.img`（riscv64）或 `disk-la.img`（loongarch64）时追加为 `x1` 块设备。`OFFICIAL_MEM`、`OFFICIAL_SMP`、`OFFICIAL_TIMEOUT`、`OFFICIAL_FULL_TIMEOUT` 分别控制 `-m`、`-smp` 与超时时间。QEMU 输出实时显示并保存到 `target/official-<arch>.log`；执行结果校验测试组 START/END 标记一致且无缺组，`basic` 组另由 `test_runner.py` 校验全部测例通过，JSON 保存到 `target/official-<arch>.log.json`。
 
 ## 构建流程
 

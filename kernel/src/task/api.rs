@@ -245,6 +245,38 @@ mod handlers {
         Ok(len as isize)
     }
 
+    #[syscall(Kill, 129)]
+    pub fn sys_kill(args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::kill_pid(args.args[0] as i32, args.args[1] as i32)
+    }
+
+    #[syscall(Tkill, 130)]
+    pub fn sys_tkill(args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::kill_pid(args.args[0] as i32, args.args[1] as i32)
+    }
+
+    #[syscall(Tgkill, 131)]
+    pub fn sys_tgkill(args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::kill_pid(args.args[1] as i32, args.args[2] as i32)
+    }
+
+    #[syscall(Sysinfo, 179)]
+    pub fn sys_sysinfo(args: &SyscallArgs) -> SyscallResult {
+        let addr = ostd::mm::UserAddr::from_usize(args.args[0]);
+        let mut buf = [0u8; 112];
+        let uptime = ostd::hal::current_time_ms() / 1000;
+        buf[0..8].copy_from_slice(&(uptime as u64).to_le_bytes());
+        let total = 256u64 * 1024 * 1024;
+        let free = 128u64 * 1024 * 1024;
+        buf[32..40].copy_from_slice(&total.to_le_bytes());
+        buf[40..48].copy_from_slice(&free.to_le_bytes());
+        let procs = crate::task::process::process_snapshot().len() as u16;
+        buf[80..82].copy_from_slice(&procs.to_le_bytes());
+        buf[104..108].copy_from_slice(&1u32.to_le_bytes());
+        crate::mm::copy_to_user(addr, &buf)?;
+        Ok(0)
+    }
+
     #[syscall(Nanosleep, 101)]
     pub fn sys_nanosleep(args: &SyscallArgs) -> SyscallResult {
         {

@@ -214,3 +214,35 @@ impl<T: ?Sized> Drop for RwLockWriteGuard<'_, T> {
         self.lock.state.store(0, Ordering::Release);
     }
 }
+
+/// Container for a value owned by a single-hart kernel execution stream.
+///
+/// The kernel executes user processes cooperatively on one hart and
+/// serializes filesystem state through [`Mutex`]. This wrapper records that
+/// invariant for values whose internal representations are not `Send` (for
+/// example reader-backed filesystem caches). The wrapped value must never be
+/// accessed concurrently or moved to another hart while another reference
+/// exists.
+pub struct SingleHart<T>(T);
+
+// SAFETY: the kernel runner is single-hart and all access to wrapped values
+// is serialized by the owning lock.
+unsafe impl<T> Send for SingleHart<T> {}
+
+impl<T> SingleHart<T> {
+    pub const fn new(value: T) -> Self {
+        Self(value)
+    }
+
+    pub fn get(&self) -> &T {
+        &self.0
+    }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}

@@ -1,6 +1,7 @@
 use alloc::vec::Vec;
 use ostd::hal::{
-    ELF_MACHINE, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT,
+    ARCH_NAME, ELF_MACHINE, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP,
+    USER_VA_LIMIT,
 };
 use ostd::mm::{AddressSpace, MemoryAddr, PAGE_SIZE, UserAddr, UserPerm};
 
@@ -9,6 +10,7 @@ const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;
 const ET_EXEC: u16 = 2;
 const PT_LOAD: u32 = 1;
+const PT_PHDR: u32 = 6;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 const PF_R: u32 = 4;
@@ -52,6 +54,9 @@ pub struct LoadedElf {
     pub space: AddressSpace,
     pub entry: UserAddr,
     pub brk_start: UserAddr,
+    pub phdr: UserAddr,
+    pub phentsize: u16,
+    pub phnum: u16,
 }
 
 pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
@@ -77,14 +82,24 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
     let mut space = AddressSpace::new()?;
     let mut brk_start = UserAddr::default();
     let mut page_perms: Vec<(usize, UserPerm)> = Vec::new();
+    let mut phdr_addr = None;
+    let mut first_load = None;
     for index in 0..phnum {
         let ph = phoff.checked_add(index.checked_mul(phentsize)?)?;
-        if read_u32(elf, ph)? != PT_LOAD {
+        let p_type = read_u32(elf, ph)?;
+        if p_type == PT_PHDR {
+            phdr_addr = Some(read_u64(elf, ph + 16)? as usize);
+            continue;
+        }
+        if p_type != PT_LOAD {
             continue;
         }
         let flags = read_u32(elf, ph + 4)?;
         let offset = read_u64(elf, ph + 8)? as usize;
         let vaddr = read_u64(elf, ph + 16)? as usize;
+        if first_load.is_none() {
+            first_load = Some((offset, vaddr));
+        }
         let filesz = read_u64(elf, ph + 32)? as usize;
         let memsz = read_u64(elf, ph + 40)? as usize;
         if filesz > memsz {
@@ -120,6 +135,14 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
             return None;
         }
     }
+    let phdr_addr = match phdr_addr {
+        Some(addr) => addr,
+        None => {
+            let (offset, vaddr) = first_load?;
+            let delta = phoff.saturating_sub(offset);
+            vaddr.checked_add(delta)?
+        }
+    };
     for (page, perm) in page_perms {
         if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
             return None;
@@ -139,18 +162,25 @@ pub fn load_elf(elf: &[u8]) -> Option<LoadedElf> {
         space,
         entry,
         brk_start,
+        phdr: UserAddr::from_usize(phdr_addr),
+        phentsize: phentsize as u16,
+        phnum: phnum as u16,
     })
 }
 
 /// Writes an initial `argc/argv/envp` frame onto the user stack.
-pub fn setup_user_stack(space: &AddressSpace, argv: &[&str]) -> Option<UserAddr> {
-    let base = UserAddr::from_usize(
-        (USER_STACK_TOP.as_usize() - 0x100 - USER_STACK_INITIAL_OFFSET) & !0xf,
-    );
-    let mut string_cursor = base.checked_add(0x40)?;
-    let mut pointers = Vec::new();
-    for arg in argv {
-        let bytes = arg.as_bytes();
+pub fn setup_user_stack(loaded: &LoadedElf, argv: &[&str]) -> Option<UserAddr> {
+    let space = &loaded.space;
+    let base_usize = (USER_STACK_TOP
+        .as_usize()
+        .checked_sub(0x1000 + USER_STACK_INITIAL_OFFSET)?)
+        & !0xf;
+    let base = UserAddr::from_usize(base_usize);
+    let mut string_cursor = base.checked_add(0x400)?;
+    let write =
+        |addr: UserAddr, data: &[u8]| -> Option<()> { space.write_user(addr, data).then_some(()) };
+    let mut write_string = |text: &str| -> Option<UserAddr> {
+        let bytes = text.as_bytes();
         let end = string_cursor.checked_add(bytes.len() + 1)?;
         if end >= USER_STACK_TOP {
             return None;
@@ -158,25 +188,74 @@ pub fn setup_user_stack(space: &AddressSpace, argv: &[&str]) -> Option<UserAddr>
         if !space.write_user(string_cursor, bytes) || !space.write_user(end.sub(1), &[0]) {
             return None;
         }
-        pointers.push(string_cursor);
+        let pointer = string_cursor;
         string_cursor = end;
+        Some(pointer)
+    };
+    let mut argv_pointers = Vec::new();
+    for arg in argv {
+        argv_pointers.push(write_string(arg)?);
     }
+    let execfn = if let Some(pointer) = argv_pointers.first() {
+        *pointer
+    } else {
+        write_string("/init")?
+    };
+    let path_pointer = write_string("PATH=/sbin:/usr/sbin:/bin:/usr/bin")?;
+    let platform_pointer = write_string(ARCH_NAME)?;
+    let random_bytes = [0x5a; 16];
+    let random_end = string_cursor.checked_add(random_bytes.len())?;
+    if random_end >= USER_STACK_TOP {
+        return None;
+    }
+    write(string_cursor, &random_bytes)?;
+    let random_pointer = string_cursor;
+    string_cursor = random_end;
+
     if !space.write_user(base, &(argv.len() as u64).to_le_bytes()) {
         return None;
     }
     let mut cursor = base.checked_add(8)?;
-    for pointer in pointers {
-        if !space.write_user(cursor, &(pointer.as_usize() as u64).to_le_bytes()) {
-            return None;
-        }
+    for pointer in &argv_pointers {
+        write(cursor, &(pointer.as_usize() as u64).to_le_bytes())?;
         cursor = cursor.checked_add(8)?;
     }
-    if !space.write_user(cursor, &0u64.to_le_bytes()) {
-        return None;
-    }
+    write(cursor, &0u64.to_le_bytes())?;
     cursor = cursor.checked_add(8)?;
-    if !space.write_user(cursor, &0u64.to_le_bytes()) {
-        return None;
+    write(cursor, &(path_pointer.as_usize() as u64).to_le_bytes())?;
+    cursor = cursor.checked_add(8)?;
+    write(cursor, &0u64.to_le_bytes())?;
+    cursor = cursor.checked_add(8)?;
+
+    let auxv: [(u64, u64); 18] = [
+        (3, loaded.phdr.as_usize() as u64),
+        (4, u64::from(loaded.phentsize)),
+        (5, u64::from(loaded.phnum)),
+        (6, PAGE_SIZE as u64),
+        (7, 0),
+        (8, 0),
+        (9, loaded.entry.as_usize() as u64),
+        (11, 0),
+        (12, 0),
+        (13, 0),
+        (14, 0),
+        (15, platform_pointer.as_usize() as u64),
+        (16, 0),
+        (17, 100),
+        (23, 0),
+        (25, random_pointer.as_usize() as u64),
+        (26, 0),
+        (31, execfn.as_usize() as u64),
+    ];
+    for (key, value) in auxv {
+        write(cursor, &key.to_le_bytes())?;
+        cursor = cursor.checked_add(8)?;
+        write(cursor, &value.to_le_bytes())?;
+        cursor = cursor.checked_add(8)?;
     }
+    write(cursor, &0u64.to_le_bytes())?;
+    cursor = cursor.checked_add(8)?;
+    write(cursor, &0u64.to_le_bytes())?;
+    let _ = string_cursor;
     Some(base)
 }

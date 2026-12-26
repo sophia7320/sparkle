@@ -64,6 +64,7 @@ pub struct Process {
     pub space: Option<AddressSpace>,
     pub ctx: Option<TrapFrame>,
     pub cwd: String,
+    pub comm: String,
     pub fds: Vec<Option<FdKind>>,
     pub brk_start: UserAddr,
     pub brk: UserAddr,
@@ -94,6 +95,7 @@ impl Process {
             space: Some(space),
             ctx,
             cwd: cwd.to_string(),
+            comm: String::from("init"),
             fds: alloc::vec![
                 Some(FdKind::Stdin),
                 Some(FdKind::Stdout),
@@ -213,7 +215,7 @@ static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>> = spin::Lazy::new(||
 fn load_init() -> Option<(LoadedElf, UserAddr)> {
     let bytes = with_vfs(|vfs| vfs.read_file("/init"))??;
     let loaded = load_elf(&bytes)?;
-    let sp = setup_user_stack(&loaded.space, &["/init"])?;
+    let sp = setup_user_stack(&loaded, &["/init"])?;
     Some((loaded, sp))
 }
 
@@ -403,12 +405,52 @@ pub fn current_ppid() -> SyscallResult {
     with_current_process(|proc| proc.ppid as isize).ok_or(Errno::EINVAL)
 }
 
+pub struct ProcInfo {
+    pub pid: usize,
+    pub ppid: usize,
+    pub state: char,
+    pub comm: String,
+}
+
+pub fn current_pid_value() -> Option<usize> {
+    let guard = TASK_MANAGER.lock();
+    guard.as_ref().map(|state| state.current)
+}
+
+pub fn process_snapshot() -> Vec<ProcInfo> {
+    let guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_ref() else {
+        return Vec::new();
+    };
+    state
+        .procs
+        .values()
+        .map(|proc| ProcInfo {
+            pid: proc.pid,
+            ppid: proc.ppid,
+            state: match proc.state {
+                ProcState::Runnable => 'R',
+                ProcState::WaitingChild | ProcState::WaitingPipe => 'S',
+                ProcState::Zombie => 'Z',
+            },
+            comm: proc.comm.clone(),
+        })
+        .collect()
+}
+
+pub fn process_exists(pid: usize) -> bool {
+    let guard = TASK_MANAGER.lock();
+    guard
+        .as_ref()
+        .is_some_and(|state| state.procs.contains_key(&pid))
+}
+
 pub fn fork_current(new_sp: Option<UserAddr>) -> SyscallResult {
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
     let child_pid = state.next_pid;
-    let (parent_pid, child_space, child_ctx, cwd, fds, brk_start, brk, mmap_next, priority) = {
+    let (parent_pid, child_space, child_ctx, cwd, comm, fds, brk_start, brk, mmap_next, priority) = {
         let parent = state.procs.get(&current).ok_or(Errno::EINVAL)?;
         let parent_ctx = parent.ctx.ok_or(Errno::EINVAL)?;
         let parent_space = parent.space.as_ref().ok_or(Errno::EINVAL)?;
@@ -419,6 +461,7 @@ pub fn fork_current(new_sp: Option<UserAddr>) -> SyscallResult {
             child_space,
             child_ctx,
             parent.cwd.clone(),
+            parent.comm.clone(),
             parent.fds.clone(),
             parent.brk_start,
             parent.brk,
@@ -435,6 +478,7 @@ pub fn fork_current(new_sp: Option<UserAddr>) -> SyscallResult {
         space: Some(child_space),
         ctx: Some(child_ctx),
         cwd,
+        comm,
         fds,
         brk_start,
         brk,
@@ -609,6 +653,99 @@ pub fn exit_current(code: i32) -> SyscallResult {
         wake_pipe_readers(id);
     }
     Ok(0)
+}
+
+pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult {
+    if !(0..=64).contains(&sig) {
+        return Err(Errno::EINVAL);
+    }
+    let mut closed_pipes = Vec::new();
+    {
+        let mut guard = TASK_MANAGER.lock();
+        let Some(state) = guard.as_mut() else {
+            return Err(Errno::ESRCH);
+        };
+        let target = match pid {
+            0 => state.current,
+            value if value > 0 => value as usize,
+            value if value == -1 => {
+                let current = state.current;
+                let mut candidates = Vec::new();
+                for (&id, proc) in state.procs.iter() {
+                    if id != current && proc.state != ProcState::Zombie {
+                        candidates.push(id);
+                    }
+                }
+                for id in candidates {
+                    closed_pipes.extend(kill_pid_locked(state, id, sig));
+                }
+                drop(guard);
+                for id in closed_pipes {
+                    wake_pipe_readers(id);
+                }
+                return Ok(0);
+            }
+            _ => return Err(Errno::ESRCH),
+        };
+        if !state.procs.contains_key(&target) {
+            return Err(Errno::ESRCH);
+        }
+        if sig == 0 {
+            return Ok(0);
+        }
+        closed_pipes = kill_pid_locked(state, target, sig);
+    }
+    for id in closed_pipes {
+        wake_pipe_readers(id);
+    }
+    Ok(0)
+}
+
+fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> Vec<usize> {
+    let mut closed_pipes = Vec::new();
+    let Some(proc) = state.procs.get_mut(&pid) else {
+        return closed_pipes;
+    };
+    if proc.state == ProcState::Zombie {
+        return closed_pipes;
+    }
+    proc.state = ProcState::Zombie;
+    proc.exit_code = 128 + (sig & 0x7f);
+    proc.in_queue = false;
+    proc.pending_pipe = None;
+    for kind in proc.fds.drain(..).flatten() {
+        if let FdKind::PipeWrite(id) = kind {
+            closed_pipes.push(id);
+        }
+    }
+    let parent_pid = proc.ppid;
+    if parent_pid != 0 {
+        let status = wait_status(proc.exit_code);
+        let mut woke_parent = false;
+        if let Some(parent) = state.procs.get_mut(&parent_pid) {
+            if parent.state == ProcState::WaitingChild
+                && (parent.wait_pid == -1 || parent.wait_pid == pid as i32)
+            {
+                if let Some(space) = parent.space.as_ref() {
+                    if parent.wait_addr.as_usize() != 0 {
+                        let _ = space.write_user(parent.wait_addr, &status);
+                    }
+                }
+                if let Some(ctx) = parent.ctx.as_mut() {
+                    ctx.set_syscall_return(pid as isize);
+                }
+                parent.state = ProcState::Runnable;
+                parent.wait_pid = 0;
+                parent.wait_addr = UserAddr::default();
+                woke_parent = true;
+            }
+        }
+        if woke_parent {
+            state.procs.remove(&pid);
+            state.enqueue(parent_pid);
+        }
+    }
+    closed_pipes
 }
 
 pub fn yield_current() -> SyscallResult {
@@ -811,16 +948,52 @@ pub fn mprotect_current(addr: UserAddr, len: usize, prot: usize) -> SyscallResul
 pub fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
     let cwd = with_current_process(|proc| proc.cwd.clone()).unwrap_or_else(|| "/".to_string());
     let canonical = normalize(&cwd, path);
-    let bytes = with_vfs(|vfs| vfs.read_file(&canonical))
+    let mut load_path = canonical.clone();
+    let mut args: Vec<String> = argv.to_vec();
+    let mut bytes = with_vfs(|vfs| vfs.read_file(&load_path))
         .flatten()
         .ok_or(Errno::ENOENT)?;
+    let mut depth = 0usize;
+    while bytes.starts_with(b"#!") {
+        if depth >= 4 {
+            return Err(Errno::EINVAL);
+        }
+        depth += 1;
+        let line_end = bytes
+            .iter()
+            .position(|&byte| byte == b'\n' || byte == b'\r')
+            .unwrap_or(bytes.len());
+        let line = core::str::from_utf8(&bytes[2..line_end]).map_err(|_| Errno::EINVAL)?;
+        let line = line.trim();
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let interpreter = parts.next().unwrap_or("");
+        if interpreter.is_empty() {
+            return Err(Errno::EINVAL);
+        }
+        let optional_arg = parts.next().map(str::trim).filter(|arg| !arg.is_empty());
+        let interpreter_path = normalize("/", interpreter);
+        let mut next_args = Vec::with_capacity(args.len() + 3);
+        next_args.push(interpreter_path.clone());
+        if let Some(arg) = optional_arg {
+            next_args.push(String::from(arg));
+        }
+        next_args.push(load_path.clone());
+        if args.len() > 1 {
+            next_args.extend(args.iter().skip(1).cloned());
+        }
+        args = next_args;
+        load_path = interpreter_path;
+        bytes = with_vfs(|vfs| vfs.read_file(&load_path))
+            .flatten()
+            .ok_or(Errno::ENOENT)?;
+    }
     let loaded = load_elf(&bytes).ok_or(Errno::EINVAL)?;
-    let fallback = canonical.rsplit('/').next().unwrap_or(&canonical);
-    let sp = if argv.is_empty() {
-        setup_user_stack(&loaded.space, &[fallback]).ok_or(Errno::ENOMEM)?
+    let fallback = load_path.rsplit('/').next().unwrap_or(&load_path);
+    let sp = if args.is_empty() {
+        setup_user_stack(&loaded, &[fallback]).ok_or(Errno::ENOMEM)?
     } else {
-        let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-        setup_user_stack(&loaded.space, &args).ok_or(Errno::ENOMEM)?
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        setup_user_stack(&loaded, &arg_refs).ok_or(Errno::ENOMEM)?
     };
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
@@ -840,5 +1013,13 @@ pub fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
     proc.brk = loaded.brk_start;
     proc.mmap_next = MMAP_BASE;
     proc.jump_to_user = true;
+    proc.comm = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| load_path.clone())
+        .rsplit('/')
+        .next()
+        .unwrap_or("process")
+        .to_string();
     Ok(0)
 }

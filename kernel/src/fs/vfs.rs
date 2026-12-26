@@ -25,6 +25,12 @@ pub trait Vfs: Send {
     fn create_file(&mut self, path: &str) -> bool;
     fn mkdir(&mut self, path: &str) -> bool;
     fn unlink(&mut self, path: &str) -> bool;
+    fn rename(&mut self, _old: &str, _new: &str) -> bool {
+        false
+    }
+    fn remove_dir(&mut self, _path: &str) -> bool {
+        false
+    }
     fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Option<usize>;
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize>;
     fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>>;

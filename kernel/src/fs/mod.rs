@@ -8,7 +8,7 @@ pub use ext4::mount;
 
 pub mod api;
 
-pub mod mem;
+pub mod fs_impls;
 pub mod vfs;
 
 const EMBEDDED_INIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sparkle-init"));
@@ -26,11 +26,7 @@ pub fn init() {
             return;
         }
     };
-    if let Err(err) = mem::install_from_ext4(&filesystem) {
-        log::error!("fs: failed to import ext4 tree: {err}");
-        return;
-    }
-    drop(filesystem);
+    fs_impls::root::install_from_ext4(filesystem);
     if !vfs::with_vfs(|vfs| {
         vfs.exists("/init")
             || (vfs.create_file("/init") && vfs.write_at("/init", 0, EMBEDDED_INIT).is_some())

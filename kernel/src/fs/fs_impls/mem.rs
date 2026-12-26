@@ -4,20 +4,20 @@
 //! kernel block layer is still read-only. The root is snapshotted into kernel
 //! memory at boot, and all subsequent mutation stays in this tree.
 
-use super::vfs::{FileMeta, Vfs, install};
-use alloc::boxed::Box;
+use crate::fs::vfs::{FileMeta, Vfs};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use ext4_view::{Ext4, Ext4Error};
 
+#[derive(Clone)]
 struct VNode {
     is_dir: bool,
     data: Vec<u8>,
     inode: u64,
     mode: u32,
     nlink: u32,
+    target: Option<String>,
 }
 
 struct Pipe {
@@ -51,62 +51,87 @@ fn parent_path(path: &str) -> &str {
 }
 
 impl MemVfs {
-    fn import_dir(
-        ext4: &Ext4,
-        path: &str,
-        nodes: &mut BTreeMap<String, VNode>,
-        next_inode: &mut u64,
-    ) -> Result<(), Ext4Error> {
-        let meta = ext4.metadata(path)?;
-        let inode = *next_inode;
-        *next_inode += 1;
-        nodes.insert(path.to_string(), VNode {
+    pub(crate) fn new() -> Self {
+        let mut nodes = BTreeMap::new();
+        nodes.insert("/".to_string(), VNode {
             is_dir: true,
             data: Vec::new(),
-            inode,
-            mode: 0o040755 | (meta.mode() as u32 & 0o777),
-            nlink: 1,
+            inode: 1,
+            mode: 0o040755,
+            nlink: 2,
+            target: None,
         });
-        for entry in ext4.read_dir(path)? {
-            let entry = entry?;
-            let Ok(name) = entry.file_name().as_str() else {
-                continue;
-            };
-            if name == "." || name == ".." {
-                continue;
-            }
-            let child = join_path(path, name);
-            let child_meta = entry.metadata()?;
-            if child_meta.is_dir() {
-                Self::import_dir(ext4, &child, nodes, next_inode)?;
-            } else if child_meta.is_symlink() {
-                continue;
-            } else {
-                let data = ext4.read(&child)?;
-                let inode = *next_inode;
-                *next_inode += 1;
-                nodes.insert(child, VNode {
-                    is_dir: false,
-                    data,
-                    inode,
-                    mode: 0o100644 | (child_meta.mode() as u32 & 0o777),
-                    nlink: 1,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    pub fn from_ext4(ext4: &Ext4) -> Result<Self, Ext4Error> {
-        let mut nodes = BTreeMap::new();
-        let mut next_inode = 1;
-        Self::import_dir(ext4, "/", &mut nodes, &mut next_inode)?;
-        Ok(Self {
+        Self {
             nodes,
             pipes: BTreeMap::new(),
             next_pipe: 1,
-            next_inode,
-        })
+            next_inode: 2,
+        }
+    }
+
+    pub(crate) fn resolve_parent_path(&self, path: &str) -> String {
+        if path == "/" {
+            return "/".to_string();
+        }
+        let parent = parent_path(path);
+        let name = path.rsplit('/').next().unwrap_or("");
+        let resolved_parent = self.resolve_path(parent);
+        join_path(&resolved_parent, name)
+    }
+
+    pub(crate) fn resolve_path(&self, path: &str) -> String {
+        let mut work = crate::fs::vfs::normalize("/", path);
+        for _ in 0..8 {
+            let parts: Vec<&str> = work.split('/').filter(|part| !part.is_empty()).collect();
+            let mut resolved: Vec<&str> = Vec::new();
+            let mut restarted = None;
+            for (index, part) in parts.iter().copied().enumerate() {
+                if part == "." {
+                    continue;
+                }
+                if part == ".." {
+                    resolved.pop();
+                    continue;
+                }
+                resolved.push(part);
+                let candidate = if resolved.len() == 1 {
+                    format!("/{}", resolved[0])
+                } else {
+                    format!("/{}", resolved.join("/"))
+                };
+                if let Some(target) = self
+                    .nodes
+                    .get(&candidate)
+                    .and_then(|node| node.target.as_ref())
+                {
+                    let parent = if resolved.len() <= 1 {
+                        String::from("/")
+                    } else {
+                        format!("/{}", resolved[..resolved.len() - 1].join("/"))
+                    };
+                    let base = if target.starts_with('/') {
+                        target.clone()
+                    } else if parent == "/" {
+                        format!("/{target}")
+                    } else {
+                        format!("{parent}/{target}")
+                    };
+                    let remainder = parts[index + 1..].join("/");
+                    let full = if remainder.is_empty() {
+                        base
+                    } else {
+                        format!("{base}/{remainder}")
+                    };
+                    restarted = Some(crate::fs::vfs::normalize("/", &full));
+                    break;
+                }
+            }
+            match restarted {
+                Some(next) => work = next,
+                None => return work,
+            }
+        }
+        work
     }
 
     fn parent_is_dir(&self, path: &str) -> bool {
@@ -161,6 +186,7 @@ impl Vfs for MemVfs {
             inode,
             mode: 0o100644,
             nlink: 1,
+            target: None,
         });
         true
     }
@@ -177,6 +203,7 @@ impl Vfs for MemVfs {
             inode,
             mode: 0o040755,
             nlink: 1,
+            target: None,
         });
         true
     }
@@ -189,6 +216,44 @@ impl Vfs for MemVfs {
             }
             _ => false,
         }
+    }
+
+    fn remove_dir(&mut self, path: &str) -> bool {
+        if !self.is_dir(path) || path == "/" {
+            return false;
+        }
+        let prefix = format!("{path}/");
+        if self.nodes.keys().any(|key| key.starts_with(&prefix)) {
+            return false;
+        }
+        self.nodes.remove(path);
+        true
+    }
+
+    fn rename(&mut self, old: &str, new: &str) -> bool {
+        if old == new {
+            return self.nodes.contains_key(old);
+        }
+        if !self.parent_is_dir(new) || self.nodes.contains_key(new) {
+            return false;
+        }
+        let Some(node) = self.nodes.remove(old) else {
+            return false;
+        };
+        let prefix = format!("{old}/");
+        let children: Vec<(String, VNode)> = self
+            .nodes
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .map(|(key, node)| (key.clone(), node.clone()))
+            .collect();
+        for (key, child) in children {
+            self.nodes.remove(&key);
+            let suffix = &key[old.len()..];
+            self.nodes.insert(format!("{new}{suffix}"), child);
+        }
+        self.nodes.insert(new.to_string(), node);
+        true
     }
 
     fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Option<usize> {
@@ -258,11 +323,4 @@ impl Vfs for MemVfs {
         pipe.data.drain(..count);
         Some(count)
     }
-}
-
-/// Snapshots the mounted ext4 root into the global in-memory VFS.
-pub fn install_from_ext4(ext4: &Ext4) -> Result<(), Ext4Error> {
-    let vfs = MemVfs::from_ext4(ext4)?;
-    install(Box::new(vfs));
-    Ok(())
 }

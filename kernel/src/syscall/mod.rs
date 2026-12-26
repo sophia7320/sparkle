@@ -18,7 +18,9 @@ pub struct SyscallArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(isize)]
 pub enum Errno {
+    EPERM = 1,
     ENOENT = 2,
+    ESRCH = 3,
     EBADF = 9,
     ECHILD = 10,
     ENOMEM = 12,
@@ -27,8 +29,10 @@ pub enum Errno {
     ENOTDIR = 20,
     EINVAL = 22,
     EMFILE = 24,
+    ENOTTY = 25,
     ERANGE = 34,
     ENOSYS = 38,
+    EOPNOTSUPP = 95,
 }
 
 impl Errno {
