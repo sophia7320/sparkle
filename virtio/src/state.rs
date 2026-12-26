@@ -11,8 +11,6 @@ pub(crate) enum BlkState {
 pub(crate) enum Outcome {
     /// Used ring valid and status == 0.
     Completed,
-    /// Used ring valid and status != 0 (normal completion with device error).
-    Io,
     /// Used ring index jump or used entry id mismatch.
     ProtocolViolation,
     /// Polling timed out; device may still own the buffers.
@@ -35,7 +33,7 @@ pub(crate) fn begin(state: BlkState) -> Option<BlkState> {
 /// Applies a request outcome; protocol violations and timeouts poison the queue.
 pub(crate) fn finish(state: BlkState, outcome: Outcome) -> BlkState {
     match (state, outcome) {
-        (BlkState::InFlight, Outcome::Completed | Outcome::Io) => BlkState::Idle,
+        (BlkState::InFlight, Outcome::Completed) => BlkState::Idle,
         _ => BlkState::Poisoned,
     }
 }

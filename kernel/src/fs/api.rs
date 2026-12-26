@@ -6,72 +6,72 @@ mod handlers {
 
     #[syscall(GetCwd, 17)]
     pub fn sys_getcwd(args: &SyscallArgs) -> SyscallResult {
-        { super::getcwd_impl(args) }
+        super::getcwd_impl(args)
     }
 
     #[syscall(Dup, 23)]
     pub fn sys_dup(args: &SyscallArgs) -> SyscallResult {
-        { super::dup_impl(args) }
+        super::dup_impl(args)
     }
 
     #[syscall(Dup3, 24)]
     pub fn sys_dup3(args: &SyscallArgs) -> SyscallResult {
-        { super::dup3_impl(args) }
+        super::dup3_impl(args)
     }
 
     #[syscall(MkdirAt, 34)]
     pub fn sys_mkdirat(args: &SyscallArgs) -> SyscallResult {
-        { super::mkdirat_impl(args) }
+        super::mkdirat_impl(args)
     }
 
     #[syscall(UnlinkAt, 35)]
     pub fn sys_unlinkat(args: &SyscallArgs) -> SyscallResult {
-        { super::unlinkat_impl(args) }
+        super::unlinkat_impl(args)
     }
 
     #[syscall(Umount2, 39)]
     pub fn sys_umount2(args: &SyscallArgs) -> SyscallResult {
-        { super::umount2_impl(args) }
+        super::umount2_impl(args)
     }
 
     #[syscall(Mount, 40)]
     pub fn sys_mount(args: &SyscallArgs) -> SyscallResult {
-        { super::mount_impl(args) }
+        super::mount_impl(args)
     }
 
     #[syscall(Chdir, 49)]
     pub fn sys_chdir(args: &SyscallArgs) -> SyscallResult {
-        { super::chdir_impl(args) }
+        super::chdir_impl(args)
     }
 
     #[syscall(OpenAt, 56)]
     pub fn sys_openat(args: &SyscallArgs) -> SyscallResult {
-        { super::openat_impl(args) }
+        super::openat_impl(args)
     }
 
     #[syscall(Close, 57)]
     pub fn sys_close(args: &SyscallArgs) -> SyscallResult {
-        { super::close_impl(args) }
+        super::close_impl(args)
     }
 
     #[syscall(Pipe2, 59)]
     pub fn sys_pipe2(args: &SyscallArgs) -> SyscallResult {
-        { super::pipe2_impl(args) }
+        super::pipe2_impl(args)
     }
 
     #[syscall(GetDents64, 61)]
     pub fn sys_getdents64(args: &SyscallArgs) -> SyscallResult {
-        { super::getdents64_impl(args) }
+        super::getdents64_impl(args)
     }
 
     #[syscall(Read, 63)]
     pub fn sys_read(args: &SyscallArgs) -> SyscallResult {
-        { super::read_impl(args) }
+        super::read_impl(args)
     }
 
     #[syscall(Write, 64)]
     pub fn sys_write(args: &SyscallArgs) -> SyscallResult {
-        { super::write_impl(args) }
+        super::write_impl(args)
     }
 
     #[syscall(Writev, 66)]
@@ -106,7 +106,7 @@ mod handlers {
 
     #[syscall(Fstat, 80)]
     pub fn sys_fstat(args: &SyscallArgs) -> SyscallResult {
-        { super::fstat_impl(args) }
+        super::fstat_impl(args)
     }
 
     #[syscall(Fcntl, 25)]

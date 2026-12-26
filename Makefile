@@ -42,11 +42,19 @@ OFFICIAL_ROOT := target/official-la-root
 OFFICIAL_IMG := target/official-la.img
 OFFICIAL_MACHINE :=
 OFFICIAL_BIOS :=
+ifeq ($(shell $(QEMU_loongarch64) -device help 2>/dev/null | grep -c '"virtio-mmio'),0)
+OFFICIAL_BLK := -device virtio-blk-pci,drive=x0
+else
 OFFICIAL_BLK := -device virtio-blk-pci,drive=x0,bus=virtio-mmio-bus.0
+endif
 OFFICIAL_NET := -device virtio-net-pci,netdev=net0 -netdev user,id=net0,hostfwd=tcp::5555-:5555,hostfwd=udp::5555-:5555
 OFFICIAL_X1 :=
 ifneq ($(wildcard disk-la.img),)
+ifeq ($(shell $(QEMU_loongarch64) -device help 2>/dev/null | grep -c '"virtio-mmio'),0)
+OFFICIAL_X1 := -drive file=disk-la.img,if=none,format=raw,id=x1 -device virtio-blk-pci,drive=x1
+else
 OFFICIAL_X1 := -drive file=disk-la.img,if=none,format=raw,id=x1 -device virtio-blk-pci,drive=x1,bus=virtio-mmio-bus.1
+endif
 endif
 else
 $(error OFFICIAL_ARCH must be riscv64 or loongarch64)
@@ -63,6 +71,9 @@ else
 OFFICIAL_ROOT_SRC ?= testsuite/root-$(OFFICIAL_ARCH)
 endif
 OFFICIAL_TEST_RUNNER ?= testsuite/basic/user/src/oscomp/test_runner.py
+ifeq ($(OFFICIAL_ARCH),loongarch64)
+official-image: basic-la-build
+endif
 
 BLOCK_TEST_IMG_rv := target/block-test-rv.img
 BLOCK_TEST_IMG_la := target/block-test-la.img
@@ -212,6 +223,17 @@ official-image:
 	truncate -s $(OFFICIAL_IMG_SIZE) $(OFFICIAL_IMG)
 	mkfs.ext4 -q -F -d $(OFFICIAL_ROOT) $(OFFICIAL_IMG)
 
+# Build the LoongArch basic test binaries from testsuite sources when available.
+BASIC_LA_WORK := target/basic-la-work
+BASIC_LA_DIR := testsuite/basic/user/build/loongarch64
+basic-la-build:
+	@test -d testsuite/basic/user/src/oscomp || { echo "missing testsuite/basic sources"; exit 1; }
+	rm -rf $(BASIC_LA_WORK) $(BASIC_LA_DIR)
+	mkdir -p $(BASIC_LA_WORK)/obj $(BASIC_LA_DIR)/mnt
+	cp -r testsuite/basic/user/include testsuite/basic/user/lib testsuite/basic/user/src $(BASIC_LA_WORK)/
+	{ cat $(BASIC_LA_WORK)/lib/arch/loongarch64/syscall_ids.h.in; sed -n -e 's/__NR_/SYS_/p' $(BASIC_LA_WORK)/lib/arch/loongarch64/syscall_ids.h.in; } > $(BASIC_LA_WORK)/lib/syscall_ids.h
+	@set -e; CC=$(USER_CC_la); FLAGS="-march=loongarch64 -mabi=lp64d -fPIC -mno-relax -nostdinc -fno-builtin -nostdlib -fno-stack-protector -O2 -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-deprecated-non-prototype -Wno-return-type -I$(BASIC_LA_WORK)/include -I$(BASIC_LA_WORK)/lib/arch/loongarch64 -I$(BASIC_LA_WORK)/lib"; 	for f in $(BASIC_LA_WORK)/lib/*.c; do $$CC $$FLAGS -c "$$f" -o "$(BASIC_LA_WORK)/obj/$$(basename "$$f" .c).o"; done; 	$$CC $$FLAGS -c $(BASIC_LA_WORK)/lib/arch/loongarch64/crt.S -o $(BASIC_LA_WORK)/obj/crt.o; 	$$CC $$FLAGS -c $(BASIC_LA_WORK)/lib/arch/loongarch64/clone.s -o $(BASIC_LA_WORK)/obj/clone.o; 	ar rcs $(BASIC_LA_WORK)/libulib.a $(BASIC_LA_WORK)/obj/*.o; 	LDFLAGS="-static -fuse-ld=lld -Wl,--image-base=0 -Wl,-Ttext=0x1000 -Wl,-e,_start -Wl,-T,$(BASIC_LA_WORK)/lib/arch/loongarch64/user.ld"; 	for t in $$(sed -n '/^tests="/,/^"/p' $(BASIC_LA_WORK)/src/oscomp/run-all.sh | grep -v '^tests=' | tr -d '"' ) test_echo; do 		$$CC $$FLAGS $$LDFLAGS $(BASIC_LA_WORK)/src/oscomp/$$t.c $(BASIC_LA_WORK)/libulib.a -o $(BASIC_LA_DIR)/$$t; 	done; 	cp $(BASIC_LA_WORK)/src/oscomp/run-all.sh $(BASIC_LA_WORK)/src/oscomp/text.txt $(BASIC_LA_DIR)/
+
 official-test: all official-image
 	@rm -f $(OFFICIAL_LOG).status; \
 	( timeout --foreground $(OFFICIAL_TIMEOUT) $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m $(OFFICIAL_MEM) -nographic -smp $(OFFICIAL_SMP) $(OFFICIAL_BIOS) \
@@ -230,4 +252,5 @@ official-test: all official-image
 
 clean:
 	$(CARGO) clean
+	rm -rf $(BASIC_LA_WORK)
 	rm -f kernel-rv kernel-la

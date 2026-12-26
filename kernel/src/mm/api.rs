@@ -6,7 +6,7 @@ mod handlers {
 
     #[syscall(Brk, 214)]
     pub fn sys_brk(args: &SyscallArgs) -> SyscallResult {
-        { crate::task::process::brk_current(ostd::mm::UserAddr::from_usize(args.args[0])) }
+        crate::task::process::brk_current(ostd::mm::UserAddr::from_usize(args.args[0]))
     }
 
     #[syscall(Munmap, 215)]

@@ -22,12 +22,12 @@ mod handlers {
 
     #[syscall(Exit, 93)]
     pub fn sys_exit(args: &SyscallArgs) -> SyscallResult {
-        { crate::task::process::exit_current(args.args[0] as i32) }
+        crate::task::process::exit_current(args.args[0] as i32)
     }
 
     #[syscall(ExitGroup, 94)]
     pub fn sys_exit_group(args: &SyscallArgs) -> SyscallResult {
-        { crate::task::process::exit_current(args.args[0] as i32) }
+        crate::task::process::exit_current(args.args[0] as i32)
     }
 
     #[syscall(SchedYield, 124)]
