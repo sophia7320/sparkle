@@ -110,6 +110,7 @@ const SCAUSE_ECALL_FROM_U: usize = 8;
 /// `sstatus` bits cleared before entering U-mode: SIE, SPIE, SPP, and SUM.
 const SSTATUS_USER_CLEAR: usize = (1 << 1) | (1 << 5) | (1 << 8) | (1 << 18);
 const REG_SP: usize = 2;
+const REG_TP: usize = 4;
 const REG_A0: usize = 10;
 const REG_A1: usize = 11;
 const REG_A2: usize = 12;
@@ -159,6 +160,10 @@ impl TrapFrame {
 
     pub fn advance_sepc(&mut self, bytes: usize) {
         self.sepc = self.sepc.wrapping_add(bytes);
+    }
+
+    pub fn set_tls(&mut self, tls: usize) {
+        self.regs[REG_TP] = tls;
     }
 
     /// Creates the child trap frame for `fork`/`clone`.

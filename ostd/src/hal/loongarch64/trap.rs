@@ -7,6 +7,7 @@ use crate::mm::{PhysAddr, UserAddr};
 use super::flush_tlb;
 
 const CSR_ESTAT_ECODE_SYSCALL: usize = 0x0b;
+const REG_TP: usize = 2;
 const REG_SP: usize = 3;
 const REG_A0: usize = 4;
 const REG_A1: usize = 5;
@@ -57,6 +58,10 @@ impl TrapFrame {
 
     pub fn advance_sepc(&mut self, bytes: usize) {
         self.era = self.era.wrapping_add(bytes);
+    }
+
+    pub fn set_tls(&mut self, tls: usize) {
+        self.regs[REG_TP] = tls;
     }
 
     /// Creates the child trap frame for `fork`/`clone`.

@@ -3,11 +3,12 @@
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BinaryHeap};
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use ostd::hal::TrapFrame;
-use ostd::mm::{AddressSpace, MemoryAddr, PAGE_SIZE, UserAddr, UserPerm};
+use ostd::mm::{AddressSpace, MemoryAddr, PAGE_SIZE, PhysAddr, UserAddr, UserPerm};
 use ostd::sync::Mutex;
 use ostd::task::enter_user_root_phys;
 
@@ -17,6 +18,61 @@ use crate::task::elf::{LoadedElf, load_elf, setup_user_stack};
 
 const MMAP_BASE: UserAddr = UserAddr::from_usize(0x0000_0000_4000_0000);
 const MAX_FDS: usize = 1024;
+
+/// Shared address-space handle used by processes and threads.
+pub struct SharedSpace(Arc<Mutex<AddressSpace>>);
+
+impl SharedSpace {
+    pub fn new(space: AddressSpace) -> Self {
+        Self(Arc::new(Mutex::new(space)))
+    }
+
+    pub fn share(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+
+    pub fn fork(&self) -> Option<Self> {
+        let space = self.0.lock().fork()?;
+        Some(Self::new(space))
+    }
+
+    pub fn activate(&self) {
+        self.0.lock().activate();
+    }
+
+    pub fn root_phys_addr(&self) -> PhysAddr {
+        self.0.lock().root_phys_addr()
+    }
+
+    pub fn map_user_page(&self, va: UserAddr, perm: UserPerm) -> bool {
+        self.0.lock().map_user_page(va, perm)
+    }
+
+    pub fn set_user_page_perm(&self, va: UserAddr, perm: UserPerm) -> bool {
+        self.0.lock().set_user_page_perm(va, perm)
+    }
+
+    pub fn unmap_user_page(&self, va: UserAddr) -> bool {
+        self.0.lock().unmap_user_page(va)
+    }
+
+    pub fn read_user(&self, addr: UserAddr, data: &mut [u8]) -> bool {
+        self.0.lock().read_user(addr, data)
+    }
+
+    pub fn write_user(&self, addr: UserAddr, data: &[u8]) -> bool {
+        self.0.lock().write_user(addr, data)
+    }
+
+    pub fn with_user_write<R>(
+        &self,
+        addr: UserAddr,
+        len: usize,
+        f: impl FnOnce(&mut [&mut [u8]]) -> R,
+    ) -> Option<R> {
+        self.0.lock().with_user_write(addr, len, f)
+    }
+}
 
 fn align_up_page(addr: UserAddr) -> Option<UserAddr> {
     let aligned = addr.as_usize().checked_add(PAGE_SIZE - 1)? & !(PAGE_SIZE - 1);
@@ -52,6 +108,7 @@ pub enum ProcState {
     WaitingChild,
     WaitingPipe,
     Sleeping,
+    WaitingFutex,
     Zombie,
 }
 
@@ -63,10 +120,11 @@ pub struct PipeWait {
 
 pub struct Process {
     pub pid: usize,
+    pub tgid: usize,
     pub ppid: usize,
     pub state: ProcState,
     pub exit_code: i32,
-    pub space: Option<AddressSpace>,
+    pub space: Option<SharedSpace>,
     pub ctx: Option<TrapFrame>,
     pub cwd: String,
     pub comm: String,
@@ -78,6 +136,9 @@ pub struct Process {
     pub wait_addr: UserAddr,
     pub pending_pipe: Option<PipeWait>,
     pub sleep_until_ms: u64,
+    pub futex_addr: usize,
+    pub futex_deadline_ms: u64,
+    pub clear_child_tid: UserAddr,
     pub resched: bool,
     pub jump_to_user: bool,
     pub priority: i32,
@@ -88,13 +149,14 @@ impl Process {
     fn new(
         pid: usize,
         ppid: usize,
-        space: AddressSpace,
+        space: SharedSpace,
         ctx: Option<TrapFrame>,
         brk_start: UserAddr,
         cwd: &str,
     ) -> Self {
         Self {
             pid,
+            tgid: pid,
             ppid,
             state: ProcState::Runnable,
             exit_code: 0,
@@ -114,6 +176,9 @@ impl Process {
             wait_addr: UserAddr::default(),
             pending_pipe: None,
             sleep_until_ms: 0,
+            futex_addr: 0,
+            futex_deadline_ms: 0,
+            clear_child_tid: UserAddr::default(),
             resched: false,
             jump_to_user: false,
             priority: 0,
@@ -253,7 +318,7 @@ pub fn start_init() -> ! {
         let proc = Box::new(Process::new(
             pid,
             0,
-            loaded.space,
+            SharedSpace::new(loaded.space),
             None,
             loaded.brk_start,
             "/",
@@ -374,8 +439,13 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                 let earliest = state
                     .procs
                     .values()
-                    .filter(|proc| proc.state == ProcState::Sleeping)
-                    .map(|proc| proc.sleep_until_ms)
+                    .filter_map(|proc| match proc.state {
+                        ProcState::Sleeping => Some(proc.sleep_until_ms),
+                        ProcState::WaitingFutex if proc.futex_deadline_ms != 0 => {
+                            Some(proc.futex_deadline_ms)
+                        }
+                        _ => None,
+                    })
                     .min();
                 if let Some(deadline) = earliest {
                     let wait_ms = deadline.saturating_sub(now).max(1);
@@ -384,18 +454,32 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                     let mut guard = TASK_MANAGER.lock();
                     if let Some(state) = guard.as_mut() {
                         let now = ostd::hal::current_time_ms();
-                        let pids: Vec<usize> = state
+                        let pids: Vec<(usize, bool)> = state
                             .procs
                             .iter()
-                            .filter(|(_, proc)| {
-                                proc.state == ProcState::Sleeping && proc.sleep_until_ms <= now
+                            .filter_map(|(&pid, proc)| match proc.state {
+                                ProcState::Sleeping if proc.sleep_until_ms <= now => {
+                                    Some((pid, false))
+                                }
+                                ProcState::WaitingFutex
+                                    if proc.futex_deadline_ms != 0
+                                        && proc.futex_deadline_ms <= now =>
+                                {
+                                    Some((pid, true))
+                                }
+                                _ => None,
                             })
-                            .map(|(&pid, _)| pid)
                             .collect();
-                        for pid in pids {
+                        for (pid, timed_out) in pids {
                             if let Some(proc) = state.procs.get_mut(&pid) {
                                 proc.state = ProcState::Runnable;
                                 proc.sleep_until_ms = 0;
+                                proc.futex_deadline_ms = 0;
+                                if timed_out {
+                                    if let Some(ctx) = proc.ctx.as_mut() {
+                                        ctx.set_syscall_return(Errno::ETIMEDOUT.as_isize());
+                                    }
+                                }
                             }
                             state.enqueue(pid);
                         }
@@ -438,7 +522,24 @@ pub fn with_current_process<R>(f: impl FnOnce(&mut Process) -> R) -> Option<R> {
 }
 
 pub fn current_pid() -> SyscallResult {
+    with_current_process(|proc| proc.tgid as isize).ok_or(Errno::EINVAL)
+}
+
+pub fn current_tid() -> SyscallResult {
     with_current_process(|proc| proc.pid as isize).ok_or(Errno::EINVAL)
+}
+
+pub fn set_tid_address(addr: UserAddr) -> SyscallResult {
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return Err(Errno::EINVAL);
+    };
+    let current = state.current;
+    let Some(proc) = state.procs.get_mut(&current) else {
+        return Err(Errno::EINVAL);
+    };
+    proc.clear_child_tid = addr;
+    Ok(proc.pid as isize)
 }
 
 pub fn current_ppid() -> SyscallResult {
@@ -470,7 +571,10 @@ pub fn process_snapshot() -> Vec<ProcInfo> {
             ppid: proc.ppid,
             state: match proc.state {
                 ProcState::Runnable => 'R',
-                ProcState::WaitingChild | ProcState::WaitingPipe | ProcState::Sleeping => 'S',
+                ProcState::WaitingChild
+                | ProcState::WaitingPipe
+                | ProcState::Sleeping
+                | ProcState::WaitingFutex => 'S',
                 ProcState::Zombie => 'Z',
             },
             comm: proc.comm.clone(),
@@ -485,19 +589,77 @@ pub fn process_exists(pid: usize) -> bool {
         .is_some_and(|state| state.procs.contains_key(&pid))
 }
 
-pub fn fork_current(new_sp: Option<UserAddr>) -> SyscallResult {
+const CLONE_VM: usize = 0x100;
+const CLONE_THREAD: usize = 0x1_0000;
+const CLONE_SETTLS: usize = 0x8_0000;
+const CLONE_PARENT_SETTID: usize = 0x10_0000;
+const CLONE_CHILD_CLEARTID: usize = 0x20_0000;
+const CLONE_CHILD_SETTID: usize = 0x100_0000;
+/// Internal clone flag: replace the current process image instead of creating a child.
+pub const CLONE_REPLACE: usize = 1 << 63;
+
+pub fn clone_current(
+    flags: usize,
+    new_sp: Option<UserAddr>,
+    parent_tid: UserAddr,
+    child_tid: UserAddr,
+    tls: usize,
+    path: Option<&str>,
+    argv: &[String],
+) -> SyscallResult {
+    if flags & CLONE_REPLACE != 0 {
+        let path = path.ok_or(Errno::EINVAL)?;
+        execve_current(path, argv)
+    } else {
+        clone_process(flags, new_sp, parent_tid, child_tid, tls)
+    }
+}
+
+fn clone_process(
+    flags: usize,
+    new_sp: Option<UserAddr>,
+    parent_tid: UserAddr,
+    child_tid: UserAddr,
+    tls: usize,
+) -> SyscallResult {
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
     let child_pid = state.next_pid;
-    let (parent_pid, child_space, child_ctx, cwd, comm, fds, brk_start, brk, mmap_next, priority) = {
+    let (
+        parent_pid,
+        parent_tgid,
+        child_space,
+        child_ctx,
+        cwd,
+        comm,
+        fds,
+        brk_start,
+        brk,
+        mmap_next,
+        priority,
+    ) = {
         let parent = state.procs.get(&current).ok_or(Errno::EINVAL)?;
         let parent_ctx = parent.ctx.ok_or(Errno::EINVAL)?;
         let parent_space = parent.space.as_ref().ok_or(Errno::EINVAL)?;
-        let child_space = parent_space.fork().ok_or(Errno::ENOMEM)?;
-        let child_ctx = parent_ctx.fork_child(new_sp);
+        let child_space = if flags & CLONE_VM != 0 {
+            parent_space.share()
+        } else {
+            parent_space.fork().ok_or(Errno::ENOMEM)?
+        };
+        let mut child_ctx = parent_ctx.fork_child(new_sp);
+        if flags & CLONE_SETTLS != 0 {
+            child_ctx.set_tls(tls);
+        }
+        if flags & CLONE_PARENT_SETTID != 0 && parent_tid.as_usize() != 0 {
+            let _ = parent_space.write_user(parent_tid, &(child_pid as i32).to_le_bytes());
+        }
+        if flags & CLONE_CHILD_SETTID != 0 && child_tid.as_usize() != 0 {
+            let _ = child_space.write_user(child_tid, &(child_pid as i32).to_le_bytes());
+        }
         (
             parent.pid,
+            parent.tgid,
             child_space,
             child_ctx,
             parent.cwd.clone(),
@@ -512,6 +674,11 @@ pub fn fork_current(new_sp: Option<UserAddr>) -> SyscallResult {
     state.next_pid += 1;
     let child = Process {
         pid: child_pid,
+        tgid: if flags & CLONE_THREAD != 0 {
+            parent_tgid
+        } else {
+            child_pid
+        },
         ppid: parent_pid,
         state: ProcState::Runnable,
         exit_code: 0,
@@ -527,6 +694,13 @@ pub fn fork_current(new_sp: Option<UserAddr>) -> SyscallResult {
         wait_addr: UserAddr::default(),
         pending_pipe: None,
         sleep_until_ms: 0,
+        futex_addr: 0,
+        futex_deadline_ms: 0,
+        clear_child_tid: if flags & CLONE_CHILD_CLEARTID != 0 {
+            child_tid
+        } else {
+            UserAddr::default()
+        },
         resched: false,
         jump_to_user: false,
         priority,
@@ -650,7 +824,15 @@ pub fn exit_current(code: i32) -> SyscallResult {
     let current = state.current;
     let mut parent_pid = 0usize;
     let mut closed_pipes = Vec::new();
+    let mut clear_tid = None;
     if let Some(proc) = state.procs.get_mut(&current) {
+        if proc.clear_child_tid.as_usize() != 0 {
+            clear_tid = proc
+                .space
+                .as_ref()
+                .map(|space| (space.share(), proc.clear_child_tid));
+            proc.clear_child_tid = UserAddr::default();
+        }
         proc.state = ProcState::Zombie;
         proc.exit_code = code & 0xff;
         proc.in_queue = false;
@@ -694,6 +876,10 @@ pub fn exit_current(code: i32) -> SyscallResult {
     drop(guard);
     for id in closed_pipes {
         wake_pipe_readers(id);
+    }
+    if let Some((space, addr)) = clear_tid {
+        let _ = space.write_user(addr, &0i32.to_le_bytes());
+        let _ = futex_wake_addr(addr.as_usize(), usize::MAX);
     }
     Ok(0)
 }
@@ -813,6 +999,113 @@ pub fn sleep_current(ms: u64) {
     }
 }
 
+pub fn futex_wait(addr: UserAddr, expected: u32, timeout_ms: Option<u64>) -> SyscallResult {
+    let value = with_current_process(|proc| {
+        let space = proc.space.as_ref()?;
+        let mut buf = [0u8; 4];
+        if !space.read_user(addr, &mut buf) {
+            return None;
+        }
+        Some(u32::from_le_bytes(buf))
+    })
+    .flatten()
+    .ok_or(Errno::EFAULT)?;
+    if value != expected {
+        return Err(Errno::EAGAIN);
+    }
+    if timeout_ms == Some(0) {
+        return Err(Errno::ETIMEDOUT);
+    }
+    let deadline = timeout_ms
+        .map(|ms| ostd::hal::current_time_ms().saturating_add(ms))
+        .unwrap_or(0);
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return Err(Errno::EINVAL);
+    };
+    let current = state.current;
+    let Some(proc) = state.procs.get_mut(&current) else {
+        return Err(Errno::EINVAL);
+    };
+    proc.state = ProcState::WaitingFutex;
+    proc.futex_addr = addr.as_usize();
+    proc.futex_deadline_ms = deadline;
+    if let Some(ctx) = proc.ctx.as_mut() {
+        ctx.set_syscall_return(0);
+    }
+    Ok(0)
+}
+
+fn futex_wake_addr(addr: usize, count: usize) -> SyscallResult {
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return Ok(0);
+    };
+    let pids: Vec<usize> = state
+        .procs
+        .iter()
+        .filter(|(_, proc)| proc.state == ProcState::WaitingFutex && proc.futex_addr == addr)
+        .map(|(&pid, _)| pid)
+        .take(count)
+        .collect();
+    let woken = pids.len();
+    for pid in pids {
+        if let Some(proc) = state.procs.get_mut(&pid) {
+            proc.state = ProcState::Runnable;
+            proc.futex_addr = 0;
+            proc.futex_deadline_ms = 0;
+            if let Some(ctx) = proc.ctx.as_mut() {
+                ctx.set_syscall_return(0);
+            }
+        }
+        state.enqueue(pid);
+    }
+    Ok(woken as isize)
+}
+
+pub fn futex_wake(addr: UserAddr, count: usize) -> SyscallResult {
+    futex_wake_addr(addr.as_usize(), count)
+}
+
+pub fn futex_requeue(
+    addr: UserAddr,
+    new_addr: UserAddr,
+    wake_count: usize,
+    requeue_count: usize,
+) -> SyscallResult {
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return Ok(0);
+    };
+    let old = addr.as_usize();
+    let new = new_addr.as_usize();
+    let mut pids: Vec<usize> = state
+        .procs
+        .iter()
+        .filter(|(_, proc)| proc.state == ProcState::WaitingFutex && proc.futex_addr == old)
+        .map(|(&pid, _)| pid)
+        .collect();
+    let wake_n = core::cmp::min(wake_count, pids.len());
+    for pid in pids.drain(..wake_n) {
+        if let Some(proc) = state.procs.get_mut(&pid) {
+            proc.state = ProcState::Runnable;
+            proc.futex_addr = 0;
+            proc.futex_deadline_ms = 0;
+            if let Some(ctx) = proc.ctx.as_mut() {
+                ctx.set_syscall_return(0);
+            }
+        }
+        state.enqueue(pid);
+    }
+    let mute_n = core::cmp::min(requeue_count, pids.len());
+    for pid in pids.into_iter().take(mute_n) {
+        if let Some(proc) = state.procs.get_mut(&pid) {
+            proc.futex_addr = new;
+        }
+    }
+    Ok((wake_n + mute_n) as isize)
+}
+
 pub fn yield_current() -> SyscallResult {
     with_current_process(|proc| {
         proc.resched = true;
@@ -880,7 +1173,7 @@ pub fn brk_current(addr: UserAddr) -> SyscallResult {
         if addr < proc.brk_start {
             return Ok(proc.brk.as_usize() as isize);
         }
-        let Some(space) = proc.space.as_mut() else {
+        let Some(space) = proc.space.as_ref() else {
             return Err(Errno::EFAULT);
         };
         if addr > proc.brk {
@@ -944,7 +1237,7 @@ pub fn mmap_current(
         None
     };
 
-    let space = proc.space.as_mut().ok_or(Errno::EFAULT)?;
+    let space = proc.space.as_ref().ok_or(Errno::EFAULT)?;
     let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
     for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
         if !space.map_user_page(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
@@ -978,7 +1271,7 @@ pub fn munmap_current(addr: UserAddr, len: usize) -> SyscallResult {
         .map(|v| v & !(PAGE_SIZE - 1))
         .ok_or(Errno::EINVAL)?;
     with_current_process(|proc| {
-        let space = proc.space.as_mut().ok_or(Errno::EFAULT)?;
+        let space = proc.space.as_ref().ok_or(Errno::EFAULT)?;
         let end = addr.checked_add(total).ok_or(Errno::EINVAL)?;
         for page in (addr.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
             space.unmap_user_page(UserAddr::from_usize(page));
@@ -1001,7 +1294,7 @@ pub fn mprotect_current(addr: UserAddr, len: usize, prot: usize) -> SyscallResul
         .ok_or(Errno::EINVAL)?;
     let perm = UserPerm::from_bits_truncate(prot as u8);
     with_current_process(|proc| {
-        let space = proc.space.as_mut().ok_or(Errno::EFAULT)?;
+        let space = proc.space.as_ref().ok_or(Errno::EFAULT)?;
         let end = addr.checked_add(total).ok_or(Errno::EINVAL)?;
         for page in (addr.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
             if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
@@ -1013,7 +1306,7 @@ pub fn mprotect_current(addr: UserAddr, len: usize, prot: usize) -> SyscallResul
     .ok_or(Errno::EINVAL)?
 }
 
-pub fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
+fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
     let cwd = with_current_process(|proc| proc.cwd.clone()).unwrap_or_else(|| "/".to_string());
     let canonical = normalize(&cwd, path);
     let mut load_path = canonical.clone();
@@ -1071,7 +1364,7 @@ pub fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
     let old_ctx = proc.ctx.ok_or(Errno::EINVAL)?;
     let mut ctx = old_ctx;
     ctx.reset_user(loaded.entry, sp);
-    let old_space = core::mem::replace(&mut proc.space, Some(loaded.space));
+    let old_space = core::mem::replace(&mut proc.space, Some(SharedSpace::new(loaded.space)));
     let Some(new_space) = proc.space.as_ref() else {
         return Err(Errno::EFAULT);
     };

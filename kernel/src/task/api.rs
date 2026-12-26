@@ -12,6 +12,11 @@ mod handlers {
         }
     }
 
+    #[syscall(GetTid, 178)]
+    pub fn sys_gettid(_args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::current_tid()
+    }
+
     #[syscall(GetPpid, 173)]
     pub fn sys_getppid(args: &SyscallArgs) -> SyscallResult {
         {
@@ -40,14 +45,20 @@ mod handlers {
 
     #[syscall(Clone, 220)]
     pub fn sys_clone(args: &SyscallArgs) -> SyscallResult {
-        {
-            let new_sp = if args.args[1] == 0 {
-                None
-            } else {
-                Some(ostd::mm::UserAddr::from_usize(args.args[1]))
-            };
-            crate::task::process::fork_current(new_sp)
-        }
+        let new_sp = if args.args[1] == 0 {
+            None
+        } else {
+            Some(ostd::mm::UserAddr::from_usize(args.args[1]))
+        };
+        crate::task::process::clone_current(
+            args.args[0],
+            new_sp,
+            ostd::mm::UserAddr::from_usize(args.args[2]),
+            ostd::mm::UserAddr::from_usize(args.args[3]),
+            args.args[4],
+            None,
+            &[],
+        )
     }
 
     #[syscall(Execve, 221)]
@@ -60,7 +71,15 @@ mod handlers {
             };
             let argv = crate::syscall::read_user_argv(ostd::mm::UserAddr::from_usize(args.args[1]))
                 .ok_or(Errno::EFAULT)?;
-            crate::task::process::execve_current(&path, &argv)
+            crate::task::process::clone_current(
+                crate::task::process::CLONE_REPLACE,
+                None,
+                ostd::mm::UserAddr::default(),
+                ostd::mm::UserAddr::default(),
+                0,
+                Some(&path),
+                &argv,
+            )
         }
     }
 
@@ -170,8 +189,8 @@ mod handlers {
     }
 
     #[syscall(SetTidAddress, 96)]
-    pub fn sys_set_tid_address(_args: &SyscallArgs) -> SyscallResult {
-        crate::task::process::current_pid()
+    pub fn sys_set_tid_address(args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::set_tid_address(ostd::mm::UserAddr::from_usize(args.args[0]))
     }
 
     #[syscall(SetRobustList, 99)]

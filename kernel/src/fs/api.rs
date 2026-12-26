@@ -975,7 +975,7 @@ mod sys_impl {
         }
         with_current_process(|proc| -> Result<isize, Errno> {
             let used = {
-                let space = proc.space.as_mut().ok_or(Errno::EFAULT)?;
+                let space = proc.space.as_ref().ok_or(Errno::EFAULT)?;
                 space
                     .with_user_write(addr, write_len, |buffers| -> Result<usize, Errno> {
                         let mut used = 0usize;

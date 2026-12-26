@@ -20,7 +20,7 @@ pub const USER_VA_LIMIT: usize = 1 << 47;
 /// Top of the initial user stack.
 pub const USER_STACK_TOP: UserAddr = UserAddr::from_usize(0x0000_0000_7fff_f000);
 /// Number of pages mapped for the initial user stack.
-pub const USER_STACK_PAGES: usize = 16;
+pub const USER_STACK_PAGES: usize = 64;
 /// Bytes below `USER_STACK_TOP` used for the initial stack pointer.
 pub const USER_STACK_INITIAL_OFFSET: usize = 16;
 
