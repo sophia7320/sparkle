@@ -77,16 +77,71 @@ impl Ext4Overlay {
         self.mem.resolve_parent_path(path)
     }
 
-    fn base_exists(&self, path: &str) -> bool {
+    fn base_exists_direct(&self, path: &str) -> bool {
         self.ext4.get().exists(path).is_ok_and(|exists| exists)
     }
 
-    fn base_is_dir(&self, path: &str) -> bool {
+    fn base_is_dir_direct(&self, path: &str) -> bool {
         self.ext4
             .get()
             .metadata(path)
             .map(|meta| meta.is_dir())
             .unwrap_or(false)
+    }
+
+    fn map_base_path(&self, path: &str) -> String {
+        if self.base_exists_direct(path) || self.base_is_dir_direct(path) {
+            return path.to_string();
+        }
+        match path {
+            "/bin" => {
+                if self.base_is_dir_direct("/glibc") {
+                    return String::from("/glibc");
+                }
+                if self.base_is_dir_direct("/musl") {
+                    return String::from("/musl");
+                }
+            }
+            "/lib" | "/lib64" => {
+                if self.base_is_dir_direct("/glibc/lib") {
+                    return String::from("/glibc/lib");
+                }
+                if self.base_is_dir_direct("/musl/lib") {
+                    return String::from("/musl/lib");
+                }
+            }
+            _ => {}
+        }
+        if let Some(rest) = path
+            .strip_prefix("/lib/")
+            .or_else(|| path.strip_prefix("/lib64/"))
+        {
+            for suite in ["/glibc/lib/", "/musl/lib/"] {
+                let candidate = format!("{suite}{rest}");
+                if self.base_exists_direct(&candidate) {
+                    return candidate;
+                }
+            }
+        }
+        if path.starts_with("/bin/") {
+            if self.base_exists_direct("/glibc/busybox") {
+                return String::from("/glibc/busybox");
+            }
+            if self.base_exists_direct("/musl/busybox") {
+                return String::from("/musl/busybox");
+            }
+        }
+        path.to_string()
+    }
+
+    fn base_exists(&self, path: &str) -> bool {
+        let mapped = self.map_base_path(path);
+        self.base_exists_direct(&mapped)
+    }
+
+    fn base_is_dir(&self, path: &str) -> bool {
+        let mapped = self.map_base_path(path);
+        self.base_is_dir_direct(&mapped)
     }
 
     fn combined_is_dir(&self, path: &str) -> bool {
@@ -129,8 +184,9 @@ impl Ext4Overlay {
     }
 
     fn base_list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
+        let mapped = self.map_base_path(path);
         let ext4 = self.ext4.get();
-        let entries = ext4.read_dir(path).ok()?;
+        let entries = ext4.read_dir(&mapped).ok()?;
         let mut result = Vec::new();
         for entry in entries {
             let entry = entry.ok()?;
@@ -150,7 +206,8 @@ impl Ext4Overlay {
         if self.mem.exists(path) {
             return !self.mem.is_dir(path);
         }
-        let Ok(data) = self.ext4.get().read(path) else {
+        let mapped = self.map_base_path(path);
+        let Ok(data) = self.ext4.get().read(&mapped) else {
             return false;
         };
         if !self.ensure_parent_dirs(path) {
@@ -187,9 +244,10 @@ impl Vfs for Ext4Overlay {
         if self.mem.exists(path) {
             return self.mem.metadata(path);
         }
+        let mapped = self.map_base_path(path);
         self.ext4
             .get()
-            .metadata(path)
+            .metadata(&mapped)
             .ok()
             .map(|meta| base_meta(path, &meta))
     }
@@ -201,7 +259,8 @@ impl Vfs for Ext4Overlay {
         if self.mem.exists(path) {
             return self.mem.read_file(path);
         }
-        self.ext4.get().read(path).ok()
+        let mapped = self.map_base_path(path);
+        self.ext4.get().read(&mapped).ok()
     }
 
     fn create_file(&mut self, path: &str) -> bool {
@@ -315,8 +374,9 @@ impl Vfs for Ext4Overlay {
         if self.mem.exists(path) {
             return self.mem.read_at(path, offset, out);
         }
+        let mapped = self.map_base_path(path);
         let ext4 = self.ext4.get();
-        let mut file = ext4.open(path).ok()?;
+        let mut file = ext4.open(&mapped).ok()?;
         file.seek_to(offset as u64).ok()?;
         file.read_bytes(out).ok()
     }

@@ -20,7 +20,7 @@ typedef unsigned short u16;
 #define O_RDONLY 0
 #define O_DIRECTORY 0x10000
 
-#define MAX_GROUPS 16
+#define MAX_GROUPS 64
 #define MAX_CASES 64
 #define NAME_LEN 64
 #define PATH_LEN 256
@@ -34,6 +34,7 @@ static int case_count;
 
 static char file_buf[FILE_BUF];
 static char dir_buf[DIR_BUF];
+static char sub_buf[DIR_BUF];
 static char path_buf[PATH_LEN];
 static char line_buf[PATH_LEN];
 
@@ -364,25 +365,81 @@ static void run_case(const char *group, const char *name) {
   }
 }
 
+static void parent_dir(const char *path, char *out, usize cap) {
+  int last = -1;
+  for (int i = 0; path[i]; i++) {
+    if (path[i] == '/') {
+      last = i;
+    }
+  }
+  if (last <= 0) {
+    copy_str(out, cap, "/");
+    return;
+  }
+  usize n = (usize)last;
+  if (n >= cap) {
+    n = cap - 1;
+  }
+  memcpy(out, path, n);
+  out[n] = 0;
+}
+
+static void group_label(const char *group, char *out, usize cap) {
+  int slash = -1;
+  for (int i = 0; group[i]; i++) {
+    if (group[i] == '/') {
+      slash = i;
+    }
+  }
+  if (slash < 0) {
+    copy_str(out, cap, group);
+    return;
+  }
+  char *p = out;
+  append_str(&p, group + slash + 1);
+  append_char(&p, '-');
+  for (int i = 0; i < slash && p - out < (int)cap - 1; i++) {
+    *p++ = group[i];
+  }
+  *p = 0;
+}
+
 static void run_group(const char *group) {
   const char *dir = join_path(group, 0);
+  char group_dir[PATH_LEN];
+  copy_str(group_dir, PATH_LEN, dir);
   char script_path[PATH_LEN];
   copy_str(script_path, PATH_LEN, "/");
   copy_str(script_path + 1, PATH_LEN - 1, group);
   usize script_len = slen(script_path);
   copy_str(script_path + script_len, PATH_LEN - script_len, "_testcode.sh");
+  char script_parent[PATH_LEN];
+  parent_dir(script_path, script_parent, PATH_LEN);
+  char busybox_path[PATH_LEN];
+  if (script_parent[0] == '/' && script_parent[1] == 0) {
+    copy_str(busybox_path, PATH_LEN, "/busybox");
+  } else {
+    char *p = busybox_path;
+    append_str(&p, script_parent);
+    append_str(&p, "/busybox");
+    *p = 0;
+  }
+  if (!file_exists(busybox_path)) {
+    copy_str(busybox_path, PATH_LEN, "/busybox");
+  }
 
-  if (!is_dir_path(dir) && file_exists(script_path) &&
-      file_exists("/busybox")) {
+  if (!is_dir_path(group_dir) && file_exists(script_path) &&
+      file_exists(busybox_path)) {
     long pid = sys_clone();
     if (pid == 0) {
+      sys_chdir(script_parent);
       char *argv[4];
-      argv[0] = "/busybox";
+      argv[0] = busybox_path;
       argv[1] = "sh";
       argv[2] = script_path;
       argv[3] = 0;
-      if (sys_execve("/busybox", argv) < 0) {
-        puts("init: exec /busybox failed\n");
+      if (sys_execve(busybox_path, argv) < 0) {
+        puts("init: exec busybox failed\n");
       }
       sys_exit(1);
     }
@@ -392,48 +449,96 @@ static void run_group(const char *group) {
     return;
   }
 
-  puts_line("#### OS COMP TEST GROUP START ", group, " ####");
+  char label[NAME_LEN * 2];
+  group_label(group, label, sizeof(label));
+  puts_line("#### OS COMP TEST GROUP START ", label, " ####");
   if (parse_run_all(group) == 0) {
     scan_group_dir(group);
   }
-  sys_chdir(join_path(group, 0));
+  sys_chdir(group_dir);
   for (int i = 0; i < case_count; i++) {
     run_case(group, cases[i]);
   }
   sys_chdir("/");
-  puts_line("#### OS COMP TEST GROUP END ", group, " ####");
+  puts_line("#### OS COMP TEST GROUP END ", label, " ####");
+}
+
+static void add_group(const char *prefix, const char *name) {
+  const char *suffix = "_testcode.sh";
+  if (group_count >= MAX_GROUPS || !ends_with(name, suffix)) {
+    return;
+  }
+  usize nlen = slen(name) - slen(suffix);
+  if (nlen == 0) {
+    return;
+  }
+  char *p = groups[group_count];
+  if (prefix && prefix[0]) {
+    append_str(&p, prefix);
+    append_char(&p, '/');
+  }
+  for (usize i = 0; i < nlen && (p - groups[group_count]) < (int)NAME_LEN - 1;
+       i++) {
+    *p++ = name[i];
+  }
+  *p = 0;
+  group_count++;
+}
+
+static void scan_group_names(const char *dir_path, const char *prefix,
+                             char *buf) {
+  long fd = sys_openat(dir_path, O_RDONLY | O_DIRECTORY);
+  if (fd < 0) {
+    return;
+  }
+  long n;
+  while ((n = sys_getdents64(fd, buf, DIR_BUF)) > 0) {
+    long pos = 0;
+    while (pos < n && group_count < MAX_GROUPS) {
+      unsigned short reclen = (u8)buf[pos + 16] | ((u16)(u8)buf[pos + 17] << 8);
+      if (reclen == 0) {
+        break;
+      }
+      u8 dtype = (u8)buf[pos + 18];
+      const char *name = buf + pos + 19;
+      if (dtype != 4) {
+        add_group(prefix, name);
+      }
+      pos += reclen;
+    }
+  }
+  sys_close(fd);
 }
 
 static void discover_groups(void) {
   group_count = 0;
-  long fd = sys_openat("/", O_RDONLY | O_DIRECTORY);
-  if (fd >= 0) {
-    long n;
-    while ((n = sys_getdents64(fd, dir_buf, DIR_BUF)) > 0) {
-      long pos = 0;
-      while (pos < n && group_count < MAX_GROUPS) {
-        unsigned short reclen =
-            (u8)dir_buf[pos + 16] | ((u16)(u8)dir_buf[pos + 17] << 8);
-        if (reclen == 0) {
-          break;
-        }
-        u8 dtype = (u8)dir_buf[pos + 18];
-        const char *name = dir_buf + pos + 19;
-        if (dtype != 4) {
-          const char *suffix = "_testcode.sh";
-          if (ends_with(name, suffix)) {
-            usize nlen = slen(name) - slen(suffix);
-            if (nlen > 0 && nlen < NAME_LEN) {
-              memcpy(groups[group_count], name, nlen);
-              groups[group_count][nlen] = 0;
-              group_count++;
-            }
+  scan_group_names("/", 0, dir_buf);
+
+  if (group_count == 0) {
+    long fd = sys_openat("/", O_RDONLY | O_DIRECTORY);
+    if (fd >= 0) {
+      long n;
+      while ((n = sys_getdents64(fd, dir_buf, DIR_BUF)) > 0) {
+        long pos = 0;
+        while (pos < n && group_count < MAX_GROUPS) {
+          unsigned short reclen =
+              (u8)dir_buf[pos + 16] | ((u16)(u8)dir_buf[pos + 17] << 8);
+          if (reclen == 0) {
+            break;
           }
+          u8 dtype = (u8)dir_buf[pos + 18];
+          const char *name = dir_buf + pos + 19;
+          if (dtype == 4 && name[0] != '.') {
+            char sub_path[PATH_LEN];
+            copy_str(sub_path, PATH_LEN, "/");
+            copy_str(sub_path + 1, PATH_LEN - 1, name);
+            scan_group_names(sub_path, name, sub_buf);
+          }
+          pos += reclen;
         }
-        pos += reclen;
       }
+      sys_close(fd);
     }
-    sys_close(fd);
   }
   if (group_count == 0) {
     copy_str(groups[0], NAME_LEN, "basic");
