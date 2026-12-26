@@ -21,7 +21,7 @@ enum FdInfo {
 pub fn dispatch(num: u16, args: &SyscallArgs) -> Option<SyscallResult> {
     match num {
         25 | 57 | 63 | 64 | 72 | 157 | 165 | 198 | 200 | 201 | 202 | 203 | 204 | 205 | 206
-        | 207 | 208 | 209 | 242 => {}
+        | 207 | 208 | 209 | 210 | 211 | 212 | 242 => {}
         _ => return None,
     }
     let mut restored = *args;
@@ -480,18 +480,26 @@ fn socket_readable(state: &NetState, token: usize) -> bool {
     };
     match socket.proto {
         Proto::Tcp => {
-            if socket.listening {
+            if socket.read_closed {
+                true
+            } else if socket.listening {
                 !socket.pending.is_empty()
             } else if socket.connected {
                 if !socket.rx.is_empty() {
                     return true;
                 }
-                socket.peer.is_none_or(|peer| !endpoint_alive(state, peer))
+                socket.peer.is_none_or(|peer| {
+                    !endpoint_alive(state, peer)
+                        || state
+                            .sockets
+                            .get(&peer)
+                            .is_none_or(|peer| peer.write_closed)
+                })
             } else {
                 false
             }
         }
-        Proto::Udp => !socket.dgrams.is_empty(),
+        Proto::Udp => socket.read_closed || !socket.dgrams.is_empty(),
     }
 }
 

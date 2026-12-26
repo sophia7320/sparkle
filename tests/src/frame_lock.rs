@@ -10,6 +10,7 @@ pub fn run_frame_lock_tests() -> bool {
         .and_then(|()| cow_resolution_check())
         .and_then(|()| cow_permission_extension_check())
         .and_then(|()| cow_permission_matrix_check())
+        .and_then(|()| cow_readonly_after_fork_check())
         .and_then(|()| multi_page_cow_range_check());
     match result {
         Ok(()) => {
@@ -577,6 +578,83 @@ fn check_page_edges(
         })
         .ok_or(what)?;
     if checked { Ok(()) } else { Err(what) }
+}
+
+fn cow_readonly_after_fork_check() -> Result<(), &'static str> {
+    let va = UserAddr::from_usize(TEST_BASE + 0x28000);
+    let (mut parent, child) = fork_cow_pair(va, b"parent-ro")?;
+    if !parent.set_user_page_perm(va, UserPerm::READ) {
+        return Err("parent set read-only on cow page failed");
+    }
+    if parent.with_user_write(va, 1, |_| ()).is_some() {
+        return Err("cow write after set read-only accepted");
+    }
+    if parent.write_user(va, b"x") {
+        return Err("cow scalar write after set read-only accepted");
+    }
+    check_bytes(
+        &parent,
+        va,
+        b"parent-ro",
+        "parent content changed by rejected write",
+    )?;
+    check_bytes(&child, va, b"parent-ro", "child changed by rejected write")?;
+    if !parent.set_user_page_perm(va, UserPerm::READ | UserPerm::WRITE) {
+        return Err("parent restore rw after set read-only failed");
+    }
+    if !parent.write_user(va, b"parent-ro2") {
+        return Err("parent cow write after restore failed");
+    }
+    check_bytes(
+        &child,
+        va,
+        b"parent-ro",
+        "child mutated by parent after restore",
+    )?;
+    check_bytes(
+        &parent,
+        va,
+        b"parent-ro2",
+        "parent write after restore lost",
+    )?;
+
+    let va = UserAddr::from_usize(TEST_BASE + 0x29000);
+    let (parent, mut child) = fork_cow_pair(va, b"child-ro")?;
+    if !child.map_user_page(va, UserPerm::READ) {
+        return Err("child map read-only on cow page failed");
+    }
+    if child.with_user_write(va, 1, |_| ()).is_some() {
+        return Err("cow write after map read-only accepted");
+    }
+    if child.write_user(va, b"x") {
+        return Err("cow scalar write after map read-only accepted");
+    }
+    check_bytes(
+        &parent,
+        va,
+        b"child-ro",
+        "parent changed by rejected child write",
+    )?;
+    check_bytes(
+        &child,
+        va,
+        b"child-ro",
+        "child content changed by rejected write",
+    )?;
+    if !child.map_user_page(va, UserPerm::READ | UserPerm::WRITE) {
+        return Err("child remap rw after map read-only failed");
+    }
+    if !child.write_user(va, b"child-ro2") {
+        return Err("child cow write after remap failed");
+    }
+    check_bytes(
+        &parent,
+        va,
+        b"child-ro",
+        "parent mutated by child after remap",
+    )?;
+    check_bytes(&child, va, b"child-ro2", "child write after remap lost")?;
+    Ok(())
 }
 
 fn multi_page_cow_range_check() -> Result<(), &'static str> {

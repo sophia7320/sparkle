@@ -16,6 +16,15 @@ pub struct FileMeta {
     pub nlink: u32,
 }
 
+/// Non-consuming readiness snapshot for a pipe.
+#[derive(Clone, Copy)]
+pub struct PipePoll {
+    /// Whether the pipe holds at least one buffered byte.
+    pub readable: bool,
+    /// Whether the pipe has free capacity for at least one byte.
+    pub writable: bool,
+}
+
 /// Filesystem operations exposed to the kernel.
 pub trait Vfs: Send {
     fn exists(&self, path: &str) -> bool;
@@ -40,6 +49,10 @@ pub trait Vfs: Send {
     fn create_pipe(&mut self) -> usize;
     fn pipe_write(&mut self, id: usize, data: &[u8]) -> Option<usize>;
     fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize>;
+    /// Queries buffered data and free capacity without consuming bytes.
+    ///
+    /// Returns `None` when pipe `id` does not exist.
+    fn pipe_poll(&self, id: usize) -> Option<PipePoll>;
 }
 
 static VFS: spin::Lazy<Mutex<Option<Box<dyn Vfs>>>> = spin::Lazy::new(|| Mutex::new(None));

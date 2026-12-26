@@ -4,7 +4,7 @@
 //! kernel block layer is still read-only. The root is snapshotted into kernel
 //! memory at boot, and all subsequent mutation stays in this tree.
 
-use crate::fs::vfs::{FileMeta, Vfs};
+use crate::fs::vfs::{FileMeta, PipePoll, Vfs};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -19,6 +19,8 @@ struct VNode {
     nlink: u32,
     target: Option<String>,
 }
+
+const PIPE_CAPACITY: usize = 16 * 1024;
 
 struct Pipe {
     data: VecDeque<u8>,
@@ -324,7 +326,6 @@ impl Vfs for MemVfs {
     }
 
     fn pipe_write(&mut self, id: usize, data: &[u8]) -> Option<usize> {
-        const PIPE_CAPACITY: usize = 16 * 1024;
         let pipe = self.pipes.get_mut(&id)?;
         let free = PIPE_CAPACITY.saturating_sub(pipe.data.len());
         let count = core::cmp::min(free, data.len());
@@ -340,5 +341,13 @@ impl Vfs for MemVfs {
             .zip(pipe.data.drain(..count))
             .for_each(|(slot, byte)| *slot = byte);
         Some(count)
+    }
+
+    fn pipe_poll(&self, id: usize) -> Option<PipePoll> {
+        let pipe = self.pipes.get(&id)?;
+        Some(PipePoll {
+            readable: !pipe.data.is_empty(),
+            writable: pipe.data.len() < PIPE_CAPACITY,
+        })
     }
 }

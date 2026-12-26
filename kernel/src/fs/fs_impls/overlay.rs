@@ -8,7 +8,7 @@ use ext4_view::Ext4;
 use ostd::sync::SingleHart;
 
 use crate::fs::fs_impls::mem::MemVfs;
-use crate::fs::vfs::{FileMeta, Vfs};
+use crate::fs::vfs::{FileMeta, PipePoll, Vfs};
 
 pub struct Ext4Overlay {
     ext4: SingleHart<Ext4>,
@@ -429,5 +429,9 @@ impl Vfs for Ext4Overlay {
 
     fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize> {
         self.mem.pipe_read(id, out)
+    }
+
+    fn pipe_poll(&self, id: usize) -> Option<PipePoll> {
+        self.mem.pipe_poll(id)
     }
 }

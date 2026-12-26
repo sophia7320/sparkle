@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::fs::fs_impls::devfs::DevFs;
 use crate::fs::fs_impls::overlay::Ext4Overlay;
 use crate::fs::fs_impls::procfs::ProcFs;
-use crate::fs::vfs::{FileMeta, Vfs, install};
+use crate::fs::vfs::{FileMeta, PipePoll, Vfs, install};
 
 enum Route {
     Proc,
@@ -174,6 +174,10 @@ impl Vfs for RootFs {
 
     fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize> {
         self.root.pipe_read(id, out)
+    }
+
+    fn pipe_poll(&self, id: usize) -> Option<PipePoll> {
+        self.root.pipe_poll(id)
     }
 }
 

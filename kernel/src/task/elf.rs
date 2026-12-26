@@ -7,6 +7,12 @@ use ostd::hal::{
 use ostd::mm::{AddressSpace, MemoryAddr, PAGE_SIZE, UserAddr, UserPerm};
 
 const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
+
+/// Returns whether `bytes` begins with the ELF magic number.
+pub fn is_elf(bytes: &[u8]) -> bool {
+    bytes.starts_with(&ELF_MAGIC)
+}
+
 const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;
 const ET_EXEC: u16 = 2;
@@ -77,7 +83,7 @@ struct ImageInfo {
 }
 
 fn load_image(space: &mut AddressSpace, elf: &[u8], bias: usize) -> Option<ImageInfo> {
-    if elf.get(0..4)? != ELF_MAGIC || *elf.get(4)? != ELFCLASS64 || *elf.get(5)? != ELFDATA2LSB {
+    if !is_elf(elf) || *elf.get(4)? != ELFCLASS64 || *elf.get(5)? != ELFDATA2LSB {
         return None;
     }
     let elf_type = read_u16(elf, 16)?;

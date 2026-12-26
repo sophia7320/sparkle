@@ -14,7 +14,7 @@ use ostd::task::enter_user_root_phys;
 
 use crate::fs::vfs::{normalize, with_vfs};
 use crate::syscall::{Errno, SyscallResult};
-use crate::task::elf::{LoadedElf, load_elf, setup_user_stack};
+use crate::task::elf::{LoadedElf, is_elf, load_elf, setup_user_stack};
 
 const MMAP_BASE: UserAddr = UserAddr::from_usize(0x0000_0000_4000_0000);
 const MAP_FIXED: usize = 0x10;
@@ -565,6 +565,7 @@ pub struct Process {
     pub ctx: Option<TrapFrame>,
     pub cwd: String,
     pub comm: String,
+    pub exe_path: String,
     pub fds: Vec<Option<FdKind>>,
     pub wait_pid: i32,
     pub wait_addr: UserAddr,
@@ -591,6 +592,7 @@ impl Process {
             ctx,
             cwd: cwd.to_string(),
             comm: String::from("init"),
+            exe_path: String::from("/init"),
             fds: alloc::vec![
                 Some(FdKind::Stdin),
                 Some(FdKind::Stdout),
@@ -1091,7 +1093,7 @@ fn clone_process(
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
     let child_pid = state.next_pid;
-    let (parent_pid, parent_tgid, child_space, child_ctx, cwd, comm, fds, priority) = {
+    let (parent_pid, parent_tgid, child_space, child_ctx, cwd, comm, exe_path, fds, priority) = {
         let parent = state.procs.get(&current).ok_or(Errno::EINVAL)?;
         let parent_ctx = parent.ctx.ok_or(Errno::EINVAL)?;
         let parent_space = parent.space.as_ref().ok_or(Errno::EINVAL)?;
@@ -1117,6 +1119,7 @@ fn clone_process(
             child_ctx,
             parent.cwd.clone(),
             parent.comm.clone(),
+            parent.exe_path.clone(),
             parent.fds.clone(),
             parent.priority,
         )
@@ -1136,6 +1139,7 @@ fn clone_process(
         ctx: Some(child_ctx),
         cwd,
         comm,
+        exe_path,
         fds,
         wait_pid: 0,
         wait_addr: UserAddr::default(),
@@ -1794,10 +1798,19 @@ pub fn mprotect_current(addr: UserAddr, len: usize, prot: usize) -> SyscallResul
     .ok_or(Errno::EINVAL)?
 }
 
+// Busybox ash re-execs `/proc/self/exe` when execve returns ENOEXEC; procfs has no exe entry.
+fn resolve_exec_path(path: &str) -> String {
+    if path == "/proc/self/exe" {
+        with_current_process(|proc| proc.exe_path.clone()).unwrap_or_else(|| String::from(path))
+    } else {
+        path.to_string()
+    }
+}
+
 fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
     let cwd = with_current_process(|proc| proc.cwd.clone()).unwrap_or_else(|| "/".to_string());
     let canonical = normalize(&cwd, path);
-    let mut load_path = canonical.clone();
+    let mut load_path = resolve_exec_path(&canonical);
     let mut args: Vec<String> = argv.to_vec();
     let mut bytes = with_vfs(|vfs| vfs.read_file(&load_path))
         .flatten()
@@ -1831,13 +1844,17 @@ fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
             next_args.extend(args.iter().skip(1).cloned());
         }
         args = next_args;
-        load_path = interpreter_path;
+        load_path = resolve_exec_path(&interpreter_path);
         bytes = with_vfs(|vfs| vfs.read_file(&load_path))
             .flatten()
             .ok_or(Errno::ENOENT)?;
     }
     let mut read_file = |path: &str| with_vfs(|vfs| vfs.read_file(path)).flatten();
-    let mut loaded = load_elf(&bytes, &mut read_file).ok_or(Errno::EINVAL)?;
+    let mut loaded = match load_elf(&bytes, &mut read_file) {
+        Some(loaded) => loaded,
+        None if is_elf(&bytes) => return Err(Errno::EINVAL),
+        None => return Err(Errno::ENOEXEC),
+    };
     let fallback = load_path.rsplit('/').next().unwrap_or(&load_path);
     let sp = if args.is_empty() {
         setup_user_stack(&mut loaded, &[fallback]).ok_or(Errno::ENOMEM)?
@@ -1863,6 +1880,7 @@ fn execve_current(path: &str, argv: &[String]) -> SyscallResult {
     drop(old_space);
     proc.ctx = Some(ctx);
     proc.jump_to_user = true;
+    proc.exe_path = load_path.clone();
     proc.comm = args
         .first()
         .cloned()

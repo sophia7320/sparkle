@@ -5,7 +5,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::fs::vfs::{FileMeta, Vfs};
+use crate::fs::vfs::{FileMeta, PipePoll, Vfs};
 use crate::task::process::{ProcInfo, current_pid_value, process_exists, process_snapshot};
 
 pub struct ProcFs;
@@ -224,6 +224,10 @@ impl Vfs for ProcFs {
     }
 
     fn pipe_read(&mut self, _id: usize, _out: &mut [u8]) -> Option<usize> {
+        None
+    }
+
+    fn pipe_poll(&self, _id: usize) -> Option<PipePoll> {
         None
     }
 }

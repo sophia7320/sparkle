@@ -5,7 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::fs::vfs::{FileMeta, Vfs};
+use crate::fs::vfs::{FileMeta, PipePoll, Vfs};
 
 static URANDOM_COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
 
@@ -164,6 +164,10 @@ impl Vfs for DevFs {
     }
 
     fn pipe_read(&mut self, _id: usize, _out: &mut [u8]) -> Option<usize> {
+        None
+    }
+
+    fn pipe_poll(&self, _id: usize) -> Option<PipePoll> {
         None
     }
 }
