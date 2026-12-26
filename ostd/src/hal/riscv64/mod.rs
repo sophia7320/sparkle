@@ -160,7 +160,7 @@ pub fn virtio_mmio_slots() -> &'static [(PhysAddr, usize)] {
 pub fn ram_range() -> (PhysAddr, PhysAddr) {
     (
         PhysAddr::from_usize(0x8400_0000),
-        PhysAddr::from_usize(0x8600_0000),
+        PhysAddr::from_usize(0x8c00_0000),
     )
 }
 

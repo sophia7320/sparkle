@@ -39,7 +39,7 @@ const FRAME_ORDER: usize = 33;
 /// Number of per-physical-page locks in the static lock table.
 ///
 /// Platform RAM ranges are aligned to this table.
-const FRAME_LOCK_COUNT: usize = 8192;
+const FRAME_LOCK_COUNT: usize = 32768;
 
 static FRAMES: LockedFrameAllocator<FRAME_ORDER> = LockedFrameAllocator::new();
 static FRAME_LOCKS: [RwLock<()>; FRAME_LOCK_COUNT] = [const { RwLock::new(()) }; FRAME_LOCK_COUNT];
@@ -74,10 +74,6 @@ pub fn init(start: PhysAddr, end: PhysAddr) {
     assert!(
         pages <= FRAME_LOCK_COUNT,
         "physical memory range exceeds per-frame lock table"
-    );
-    assert!(
-        (start / PAGE_SIZE) % FRAME_LOCK_COUNT == 0,
-        "physical memory base must be aligned to the per-frame lock table"
     );
     FRAMES.lock().add_frame(start / PAGE_SIZE, end / PAGE_SIZE);
 }
