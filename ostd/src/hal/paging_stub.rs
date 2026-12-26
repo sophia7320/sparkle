@@ -54,22 +54,6 @@ impl PageTable {
         None
     }
 
-    pub unsafe fn translated_byte_buffer<'a>(
-        &'a self,
-        _addr: UserAddr,
-        _len: usize,
-    ) -> Option<Vec<&'a mut [u8]>> {
-        None
-    }
-
-    pub unsafe fn translated_byte_buffer_ro<'a>(
-        &'a self,
-        _addr: UserAddr,
-        _len: usize,
-    ) -> Option<Vec<&'a [u8]>> {
-        None
-    }
-
     pub fn with_user_read<R>(
         &self,
         _addr: UserAddr,

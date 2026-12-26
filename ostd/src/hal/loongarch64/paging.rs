@@ -369,33 +369,6 @@ impl PageTable {
         Some(child)
     }
 
-    /// Translates a user range into page-wise mutable byte slices.
-    ///
-    /// # Safety
-    ///
-    /// Caller must ensure no concurrent mutation/unmap and no overlapping
-    /// mutable references through another call.
-    pub unsafe fn translated_byte_buffer<'a>(
-        &'a self,
-        addr: UserAddr,
-        len: usize,
-    ) -> Option<Vec<&'a mut [u8]>> {
-        unsafe { translate_byte_buffer_mut(self, addr, len) }
-    }
-
-    /// Read-only variant of [`Self::translated_byte_buffer`].
-    ///
-    /// # Safety
-    ///
-    /// Caller must ensure range remains mapped and is not concurrently changed.
-    pub unsafe fn translated_byte_buffer_ro<'a>(
-        &'a self,
-        addr: UserAddr,
-        len: usize,
-    ) -> Option<Vec<&'a [u8]>> {
-        unsafe { translate_byte_buffer_ro(self, addr, len) }
-    }
-
     pub fn with_user_write<R>(
         &self,
         addr: UserAddr,
@@ -543,64 +516,4 @@ fn user_flags(perm: UserPerm) -> u64 {
         flags |= PTE_D;
     }
     flags
-}
-
-unsafe fn translate_byte_buffer_mut<'a>(
-    space: &PageTable,
-    addr: UserAddr,
-    len: usize,
-) -> Option<Vec<&'a mut [u8]>> {
-    let addr = addr.as_usize();
-    if len == 0 {
-        return Some(Vec::new());
-    }
-    let end = addr.checked_add(len)?;
-    if end > USER_VA_LIMIT {
-        return None;
-    }
-    let first_page = addr & !(PAGE_SIZE - 1);
-    let pages = (end - first_page).div_ceil(PAGE_SIZE);
-    let mut buffers = Vec::new();
-    buffers.try_reserve(pages).ok()?;
-    let mut start = addr;
-    while start < end {
-        let page_off = start & (PAGE_SIZE - 1);
-        let chunk = (end - start).min(PAGE_SIZE - page_off);
-        let (_, pa) = space.translate(VirtAddr::from_usize(start), true)?;
-        // SAFETY: caller guarantees exclusive access for this user range.
-        let slice = unsafe { core::slice::from_raw_parts_mut(pa.as_usize() as *mut u8, chunk) };
-        buffers.push(slice);
-        start += chunk;
-    }
-    Some(buffers)
-}
-
-unsafe fn translate_byte_buffer_ro<'a>(
-    space: &PageTable,
-    addr: UserAddr,
-    len: usize,
-) -> Option<Vec<&'a [u8]>> {
-    let addr = addr.as_usize();
-    if len == 0 {
-        return Some(Vec::new());
-    }
-    let end = addr.checked_add(len)?;
-    if end > USER_VA_LIMIT {
-        return None;
-    }
-    let first_page = addr & !(PAGE_SIZE - 1);
-    let pages = (end - first_page).div_ceil(PAGE_SIZE);
-    let mut buffers = Vec::new();
-    buffers.try_reserve(pages).ok()?;
-    let mut start = addr;
-    while start < end {
-        let page_off = start & (PAGE_SIZE - 1);
-        let chunk = (end - start).min(PAGE_SIZE - page_off);
-        let (_, pa) = space.translate(VirtAddr::from_usize(start), false)?;
-        // SAFETY: caller guarantees the range stays mapped and unchanged.
-        let slice = unsafe { core::slice::from_raw_parts(pa.as_usize() as *const u8, chunk) };
-        buffers.push(slice);
-        start += chunk;
-    }
-    Some(buffers)
 }
