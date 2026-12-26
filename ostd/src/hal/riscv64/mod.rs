@@ -159,8 +159,8 @@ pub fn virtio_mmio_slots() -> &'static [(PhysAddr, usize)] {
 /// Physical RAM range reserved for page allocation as `(start, end)`.
 pub fn ram_range() -> (PhysAddr, PhysAddr) {
     (
-        PhysAddr::from_usize(0x8100_0000),
-        PhysAddr::from_usize(0x8200_0000),
+        PhysAddr::from_usize(0x8400_0000),
+        PhysAddr::from_usize(0x8600_0000),
     )
 }
 

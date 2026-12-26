@@ -38,8 +38,8 @@ const FRAME_ORDER: usize = 33;
 
 /// Number of per-physical-page locks in the static lock table.
 ///
-/// Current platform RAM ranges are 16 MiB (4096 pages) aligned to this table.
-const FRAME_LOCK_COUNT: usize = 4096;
+/// Platform RAM ranges are aligned to this table.
+const FRAME_LOCK_COUNT: usize = 8192;
 
 static FRAMES: LockedFrameAllocator<FRAME_ORDER> = LockedFrameAllocator::new();
 static FRAME_LOCKS: [RwLock<()>; FRAME_LOCK_COUNT] = [const { RwLock::new(()) }; FRAME_LOCK_COUNT];
