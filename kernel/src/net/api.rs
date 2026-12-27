@@ -3,38 +3,23 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::fs::fd::{self, FileObject};
 use crate::net::{
     self, AF_INET, AF_INET6, DEFAULT_SOCKBUF, Datagram, NetState, Proto, SockAddr, Socket,
     TCP_RX_LIMIT, UDP_MAX_PAYLOAD, UDP_RX_LIMIT,
 };
 use crate::syscall::{Errno, SyscallArgs, SyscallResult};
-use crate::task::process::{self, FdKind};
+use crate::task::process;
 
 const O_NONBLOCK: usize = 0x800;
 
-enum FdInfo {
-    Invalid,
-    Net(usize),
-    PipeRead(usize),
-    PipeWrite(usize),
-    SocketPair { read_id: usize, write_id: usize },
-    Other,
-}
-
 pub fn dispatch(num: u16, args: &SyscallArgs) -> Option<SyscallResult> {
     match num {
-        25 | 57 | 63 | 64 | 72 | 157 | 165 | 198 | 200 | 201 | 202 | 203 | 204 | 205 | 206
-        | 207 | 208 | 209 | 210 | 211 | 212 | 242 => {}
+        198 | 200 | 201 | 202 | 203 | 204 | 205 | 206 | 207 | 208 | 209 | 210 | 211 | 212 | 242 => {
+        }
         _ => return None,
     }
     match num {
-        25 => fcntl_impl(args),
-        57 => close_impl(args),
-        63 => read_impl(args),
-        64 => write_impl(args),
-        72 => Some(pselect6_impl(args)),
-        157 => Some(setsid_impl(args)),
-        165 => Some(getrusage_impl(args)),
         198 => Some(socket_impl(args)),
         200 => Some(bind_impl(args)),
         201 => Some(listen_impl(args)),
@@ -53,20 +38,11 @@ pub fn dispatch(num: u16, args: &SyscallArgs) -> Option<SyscallResult> {
     }
 }
 
-fn current_fd_kind(fd: usize) -> Option<FdKind> {
-    process::with_current_process(|proc| proc.get_fd(fd).cloned()).flatten()
-}
-
-fn net_token_of(kind: &FdKind) -> Option<usize> {
-    match kind {
-        FdKind::Socket { write_id, .. } if net::is_token(*write_id) => Some(*write_id),
-        _ => None,
-    }
-}
-
 fn current_net_token(fd: usize) -> Result<Option<usize>, Errno> {
-    let kind = current_fd_kind(fd).ok_or(Errno::EBADF)?;
-    Ok(net_token_of(&kind))
+    match fd::current_object(fd)? {
+        FileObject::Socket(token) if net::is_token(token) => Ok(Some(token)),
+        _ => Ok(None),
+    }
 }
 
 fn socket_token(fd: usize) -> Result<usize, Errno> {
@@ -90,18 +66,7 @@ fn yield_now() {
 }
 
 fn block_retry_until(deadline_ms: u64) -> SyscallResult {
-    if process::current_pid_value().is_none() {
-        return Err(Errno::EINVAL);
-    }
-    process::with_current_process(|proc| {
-        proc.state = process::ProcState::WaitingFutex;
-        proc.futex_addr = net::WAKE_ID;
-        proc.futex_deadline_ms = deadline_ms;
-        if let Some(ctx) = proc.ctx.as_mut() {
-            ctx.rewind_sepc(4);
-        }
-    });
-    Ok(0)
+    process::block_retry_until(deadline_ms)
 }
 
 fn block_retry() -> SyscallResult {
@@ -222,20 +187,11 @@ fn socket_impl(args: &SyscallArgs) -> SyscallResult {
         net::prune_dead(state);
         let token = state.alloc_token();
         state.sockets.insert(token, Socket::new(proto, domain));
-        let kind = FdKind::Socket {
-            read_id: net::WAKE_ID,
-            write_id: token,
-        };
-        let allocated = process::with_current_process(|proc| proc.alloc_fd(kind));
-        let result = match allocated {
-            Some(Ok(fd)) => Ok(fd),
-            Some(Err(err)) => Err(err),
-            None => Err(Errno::EBADF),
-        };
-        if result.is_err() {
+        let allocated = fd::alloc_current(FileObject::Socket(token));
+        if allocated.is_err() {
             state.sockets.remove(&token);
         }
-        result
+        allocated
     })?;
     Ok(fd as isize)
 }
@@ -328,24 +284,13 @@ fn accept_impl(args: &SyscallArgs) -> SyscallResult {
     let Some((server_token, remote, domain)) = outcome else {
         return block_retry();
     };
-    let kind = FdKind::Socket {
-        read_id: net::WAKE_ID,
-        write_id: server_token,
-    };
-    let allocated = process::with_current_process(|proc| proc.alloc_fd(kind));
-    let new_fd = match allocated {
-        Some(Ok(fd)) => fd,
-        Some(Err(err)) => {
+    let new_fd = match fd::alloc_current(FileObject::Socket(server_token)) {
+        Ok(fd) => fd,
+        Err(err) => {
             net::with_net(|state| {
                 state.sockets.remove(&server_token);
             });
             return Err(err);
-        }
-        None => {
-            net::with_net(|state| {
-                state.sockets.remove(&server_token);
-            });
-            return Err(Errno::EBADF);
         }
     };
     if addr_ptr != 0 {
@@ -818,41 +763,28 @@ fn do_tcp_recv(token: usize, buf: usize, len: usize) -> SyscallResult {
     Ok(data.len() as isize)
 }
 
-fn read_impl(args: &SyscallArgs) -> Option<SyscallResult> {
-    let fd = args.args[0];
-    let token = match current_net_token(fd) {
-        Ok(Some(token)) => token,
-        Ok(None) => return None,
-        Err(err) => return Some(Err(err)),
-    };
-    let proto = match socket_proto(token) {
-        Ok(proto) => proto,
-        Err(err) => return Some(Err(err)),
-    };
-    let buf = args.args[1];
-    let len = args.args[2];
-    Some(match proto {
+pub(crate) fn socket_read(token: usize, buf: usize, len: usize) -> SyscallResult {
+    let proto = socket_proto(token)?;
+    match proto {
         Proto::Udp => recv_udp(token, buf, len, 0, 0),
         Proto::Tcp => do_tcp_recv(token, buf, len),
-    })
+    }
 }
 
-fn write_impl(args: &SyscallArgs) -> Option<SyscallResult> {
-    let fd = args.args[0];
-    let token = match current_net_token(fd) {
-        Ok(Some(token)) => token,
-        Ok(None) => return None,
-        Err(err) => return Some(Err(err)),
-    };
-    let proto = match socket_proto(token) {
-        Ok(proto) => proto,
-        Err(err) => return Some(Err(err)),
-    };
-    let buf = args.args[1];
-    let len = args.args[2];
-    Some(match proto {
+pub(crate) fn socket_write(token: usize, buf: usize, len: usize) -> SyscallResult {
+    let proto = socket_proto(token)?;
+    match proto {
         Proto::Udp => do_udp_send(token, buf, len, None),
         Proto::Tcp => do_tcp_send(token, buf, len),
+    }
+}
+
+pub(crate) fn socket_select_ready(token: usize, want_read: bool, want_write: bool) -> (bool, bool) {
+    net::with_net(|state| {
+        (
+            want_read && socket_readable(state, token),
+            want_write && socket_writable(state, token),
+        )
     })
 }
 
@@ -990,225 +922,22 @@ fn getsockopt_impl(args: &SyscallArgs) -> SyscallResult {
     Ok(0)
 }
 
-fn fcntl_impl(args: &SyscallArgs) -> Option<SyscallResult> {
-    let fd = args.args[0];
-    let cmd = args.args[1];
-    let arg = args.args[2];
-    let token = match current_net_token(fd) {
-        Ok(Some(token)) => token,
-        Ok(None) => return None,
-        Err(err) => return Some(Err(err)),
-    };
-    match cmd {
-        0 | 1030 => None,
-        3 => Some(Ok(net::with_net(|state| {
-            state
-                .sockets
-                .get(&token)
-                .map_or(0, |socket| socket.opts.flags as isize)
-        }))),
-        4 => {
-            net::with_net(|state| {
-                if let Some(socket) = state.sockets.get_mut(&token) {
-                    socket.opts.flags = arg;
-                    socket.opts.nonblock = arg & O_NONBLOCK != 0;
-                }
-            });
-            Some(Ok(0))
-        }
-        _ => Some(Ok(0)),
-    }
-}
-
-fn close_impl(args: &SyscallArgs) -> Option<SyscallResult> {
-    let fd = args.args[0];
-    let kind = current_fd_kind(fd)?;
-    let token = net_token_of(&kind)?;
-    let closed = process::with_current_process(|proc| proc.close_fd(fd)).unwrap_or(false);
-    if !closed {
-        return Some(Err(Errno::EBADF));
-    }
-    if !process::has_pipe_writer(token) {
-        net::with_net(|state| {
-            state.sockets.remove(&token);
-        });
-    }
-    net::wake_net();
-    Some(Ok(0))
-}
-
-fn timespec_to_ms(addr: usize) -> Result<Option<u64>, Errno> {
-    if addr == 0 {
-        return Ok(None);
-    }
-    let mut raw = [0u8; 16];
-    copy_from_user(addr, &mut raw)?;
-    let sec = i64::from_le_bytes(raw[..8].try_into().unwrap());
-    let nsec = i64::from_le_bytes(raw[8..].try_into().unwrap());
-    if sec < 0 || nsec < 0 || nsec >= 1_000_000_000 {
-        return Err(Errno::EINVAL);
-    }
-    Ok(Some(
-        (sec as u64)
-            .saturating_mul(1000)
-            .saturating_add((nsec as u64).div_ceil(1_000_000)),
-    ))
-}
-
-fn read_fdset(ptr: usize, words: usize) -> Result<Vec<u64>, Errno> {
-    let mut bits = vec![0u64; words];
-    if ptr == 0 || words == 0 {
-        return Ok(bits);
-    }
-    let mut raw = vec![0u8; words * 8];
-    copy_from_user(ptr, &mut raw)?;
-    for (index, word) in bits.iter_mut().enumerate() {
-        *word = u64::from_le_bytes(raw[index * 8..index * 8 + 8].try_into().unwrap());
-    }
-    Ok(bits)
-}
-
-fn write_fdset(ptr: usize, bits: &[u64], words: usize) -> Result<(), Errno> {
-    if ptr == 0 || words == 0 {
-        return Ok(());
-    }
-    let mut raw = vec![0u8; words * 8];
-    for (index, word) in bits.iter().enumerate().take(words) {
-        raw[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
-    }
-    copy_to_user(ptr, &raw)
-}
-
-fn pselect6_impl(args: &SyscallArgs) -> SyscallResult {
-    let nfds = args.args[0];
-    if nfds > 4096 {
-        return Err(Errno::EINVAL);
-    }
-    let read_ptr = args.args[1];
-    let write_ptr = args.args[2];
-    let except_ptr = args.args[3];
-    let timeout = timespec_to_ms(args.args[4])?;
-    let words = nfds.div_ceil(64);
-    let read_bits = if read_ptr != 0 {
-        read_fdset(read_ptr, words)?
-    } else {
-        vec![0u64; words]
-    };
-    let write_bits = if write_ptr != 0 {
-        read_fdset(write_ptr, words)?
-    } else {
-        vec![0u64; words]
-    };
-    let _pid = process::current_pid_value().ok_or(Errno::EINVAL)?;
-    let now = ostd::hal::current_time_ms();
-    let active = process::poll_wait_active();
-    let deadline = if active {
-        let stored = process::poll_wait_deadline_ms();
-        (stored != 0).then_some(stored)
-    } else {
-        timeout.map(|ms| now.saturating_add(ms))
-    };
-    let infos: Vec<FdInfo> = process::with_current_process(|proc| {
-        (0..nfds)
-            .map(|fd| match proc.get_fd(fd) {
-                None => FdInfo::Invalid,
-                Some(kind) => {
-                    if let Some(token) = net_token_of(kind) {
-                        return FdInfo::Net(token);
-                    }
-                    match kind {
-                        FdKind::PipeRead(id) => FdInfo::PipeRead(*id),
-                        FdKind::PipeWrite(id) => FdInfo::PipeWrite(*id),
-                        FdKind::Socket { read_id, write_id } => FdInfo::SocketPair {
-                            read_id: *read_id,
-                            write_id: *write_id,
-                        },
-                        _ => FdInfo::Other,
-                    }
-                }
-            })
-            .collect()
+pub(crate) fn socket_fcntl_flags(token: usize) -> isize {
+    net::with_net(|state| {
+        state
+            .sockets
+            .get(&token)
+            .map_or(0, |socket| socket.opts.flags as isize)
     })
-    .unwrap_or_else(|| (0..nfds).map(|_| FdInfo::Invalid).collect());
-    let pipe_readable = |id: usize| {
-        crate::fs::vfs::with_vfs(|vfs| vfs.pipe_poll(id))
-            .flatten()
-            .is_some_and(|poll| poll.readable)
-            || !process::has_pipe_writer(id)
-    };
-    let pipe_writable = |id: usize| {
-        !process::has_pipe_reader(id)
-            || crate::fs::vfs::with_vfs(|vfs| vfs.pipe_poll(id))
-                .flatten()
-                .is_some_and(|poll| poll.writable)
-    };
-    let (read_out, write_out, ready) = net::with_net(|state| {
-        let mut read_out = vec![0u64; words];
-        let mut write_out = vec![0u64; words];
-        let mut ready = 0usize;
-        for fd in 0..nfds {
-            let word = fd / 64;
-            let bit = 1u64 << (fd % 64);
-            let want_read = read_ptr != 0 && read_bits[word] & bit != 0;
-            let want_write = write_ptr != 0 && write_bits[word] & bit != 0;
-            if !want_read && !want_write {
-                continue;
-            }
-            let (read_ready, write_ready) = match &infos[fd] {
-                FdInfo::Invalid => (false, false),
-                FdInfo::Other => (want_read, want_write),
-                FdInfo::Net(token) => (
-                    want_read && socket_readable(state, *token),
-                    want_write && socket_writable(state, *token),
-                ),
-                FdInfo::PipeRead(id) => (want_read && pipe_readable(*id), false),
-                FdInfo::PipeWrite(id) => (false, want_write && pipe_writable(*id)),
-                FdInfo::SocketPair { read_id, write_id } => (
-                    want_read && pipe_readable(*read_id),
-                    want_write && pipe_writable(*write_id),
-                ),
-            };
-            if read_ready {
-                read_out[word] |= bit;
-            }
-            if write_ready {
-                write_out[word] |= bit;
-            }
-            if read_ready || write_ready {
-                ready += 1;
-            }
-        }
-        (read_out, write_out, ready)
-    });
-    let expired = deadline.is_some_and(|deadline| now >= deadline);
-    if ready > 0 || expired || timeout == Some(0) {
-        if active {
-            process::clear_poll_wait();
-        }
-        if read_ptr != 0 {
-            write_fdset(read_ptr, &read_out, words)?;
-        }
-        if write_ptr != 0 {
-            write_fdset(write_ptr, &write_out, words)?;
-        }
-        if except_ptr != 0 {
-            write_fdset(except_ptr, &vec![0u64; words], words)?;
-        }
-        if ready > 0 {
-            yield_now();
-        }
-        return Ok(ready as isize);
-    }
-    if !active {
-        process::begin_poll_wait(deadline.unwrap_or(0));
-    }
-    block_retry_until(deadline.unwrap_or(0))
 }
 
-fn setsid_impl(_args: &SyscallArgs) -> SyscallResult {
-    process::current_pid_value()
-        .map(|pid| pid as isize)
-        .ok_or(Errno::ESRCH)
+pub(crate) fn socket_set_flags(token: usize, arg: usize) {
+    net::with_net(|state| {
+        if let Some(socket) = state.sockets.get_mut(&token) {
+            socket.opts.flags = arg;
+            socket.opts.nonblock = arg & O_NONBLOCK != 0;
+        }
+    });
 }
 
 const MSGHDR_SIZE: usize = 56;
@@ -1416,15 +1145,5 @@ fn shutdown_impl(args: &SyscallArgs) -> SyscallResult {
         Ok(())
     })?;
     net::wake_net();
-    Ok(0)
-}
-
-fn getrusage_impl(args: &SyscallArgs) -> SyscallResult {
-    let addr = args.args[1];
-    if addr == 0 {
-        return Err(Errno::EFAULT);
-    }
-    let zeros = [0u8; 144];
-    copy_to_user(addr, &zeros)?;
     Ok(0)
 }

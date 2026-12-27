@@ -16,6 +16,7 @@ use ostd::mm::{AddressSpace, MemoryAddr, PAGE_SIZE, PhysAddr, UserAddr, UserPerm
 use ostd::sync::Mutex;
 use ostd::task::enter_user_root_phys;
 
+use crate::fs::fd::{CloseEvents, FdTable, FileObject};
 use crate::fs::vfs::{normalize, with_vfs};
 use crate::syscall::{Errno, SyscallResult};
 use crate::task::elf::{LoadedElf, is_elf, load_elf, setup_user_stack};
@@ -23,7 +24,6 @@ use crate::task::elf::{LoadedElf, is_elf, load_elf, setup_user_stack};
 const MMAP_BASE: UserAddr = UserAddr::from_usize(0x0000_0000_4000_0000);
 const MAP_FIXED: usize = 0x10;
 const MAP_ANONYMOUS: usize = 0x20;
-const MAX_FDS: usize = 1024;
 
 #[derive(Clone)]
 struct LazyVma {
@@ -519,29 +519,6 @@ fn align_up_page(addr: UserAddr) -> Option<UserAddr> {
     Some(UserAddr::from_usize(aligned))
 }
 
-#[derive(Clone)]
-pub enum FdKind {
-    Stdin,
-    Stdout,
-    Stderr,
-    File {
-        path: String,
-        offset: usize,
-        readable: bool,
-        writable: bool,
-    },
-    Dir {
-        path: String,
-        offset: usize,
-    },
-    PipeRead(usize),
-    PipeWrite(usize),
-    Socket {
-        read_id: usize,
-        write_id: usize,
-    },
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ProcState {
     Runnable,
@@ -607,7 +584,7 @@ pub struct Process {
     pub cwd: String,
     pub comm: String,
     pub exe_path: String,
-    pub fds: Vec<Option<FdKind>>,
+    pub fds: FdTable,
     pub wait_pid: i32,
     pub wait_addr: UserAddr,
     pub pending_pipe: Option<PipeWait>,
@@ -642,11 +619,7 @@ impl Process {
             cwd: cwd.to_string(),
             comm: String::from("init"),
             exe_path: String::from("/init"),
-            fds: alloc::vec![
-                Some(FdKind::Stdin),
-                Some(FdKind::Stdout),
-                Some(FdKind::Stderr)
-            ],
+            fds: FdTable::stdio(),
             wait_pid: 0,
             wait_addr: UserAddr::default(),
             pending_pipe: None,
@@ -667,71 +640,6 @@ impl Process {
             priority: 0,
             in_queue: false,
         }
-    }
-
-    pub fn alloc_fd(&mut self, kind: FdKind) -> Result<usize, Errno> {
-        if let Some(index) = self.fds.iter().position(Option::is_none) {
-            self.fds[index] = Some(kind);
-            return Ok(index);
-        }
-        if self.fds.len() >= MAX_FDS {
-            return Err(Errno::EMFILE);
-        }
-        self.fds.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
-        let index = self.fds.len();
-        self.fds.push(Some(kind));
-        Ok(index)
-    }
-
-    pub fn alloc_fd_from(&mut self, min: usize, kind: FdKind) -> Result<usize, Errno> {
-        if min >= MAX_FDS {
-            return Err(Errno::EMFILE);
-        }
-        if let Some(index) = (min..self.fds.len()).find(|&index| self.fds[index].is_none()) {
-            self.fds[index] = Some(kind);
-            return Ok(index);
-        }
-        let index = core::cmp::max(min, self.fds.len());
-        if index >= MAX_FDS {
-            return Err(Errno::EMFILE);
-        }
-        self.fds
-            .try_reserve(index + 1 - self.fds.len())
-            .map_err(|_| Errno::ENOMEM)?;
-        self.fds.resize(index + 1, None);
-        self.fds[index] = Some(kind);
-        Ok(index)
-    }
-
-    pub fn get_fd(&self, fd: usize) -> Option<&FdKind> {
-        self.fds.get(fd)?.as_ref()
-    }
-
-    pub fn get_fd_mut(&mut self, fd: usize) -> Option<&mut FdKind> {
-        self.fds.get_mut(fd)?.as_mut()
-    }
-
-    pub fn close_fd(&mut self, fd: usize) -> bool {
-        match self.fds.get_mut(fd) {
-            Some(slot) if slot.is_some() => {
-                *slot = None;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    pub fn set_fd(&mut self, fd: usize, kind: FdKind) -> Result<(), Errno> {
-        if fd >= MAX_FDS {
-            return Err(Errno::EBADF);
-        }
-        if self.fds.len() <= fd {
-            let needed = fd + 1 - self.fds.len();
-            self.fds.try_reserve(needed).map_err(|_| Errno::ENOMEM)?;
-            self.fds.resize(fd + 1, None);
-        }
-        self.fds[fd] = Some(kind);
-        Ok(())
     }
 }
 
@@ -862,29 +770,6 @@ impl TaskManager {
             }
         }
         None
-    }
-}
-
-/// Pipe ends closed by a terminated process, woken after the task lock drops.
-#[derive(Default)]
-struct ClosedEvents {
-    wake_readers: Vec<usize>,
-    wake_writers: Vec<usize>,
-}
-
-impl ClosedEvents {
-    fn append(&mut self, mut other: Self) {
-        self.wake_readers.append(&mut other.wake_readers);
-        self.wake_writers.append(&mut other.wake_writers);
-    }
-
-    fn wake(&mut self) {
-        for id in self.wake_readers.drain(..) {
-            wake_pipe_readers(id);
-        }
-        for id in self.wake_writers.drain(..) {
-            wake_pipe_writers(id);
-        }
     }
 }
 
@@ -1078,7 +963,7 @@ fn deliver_pending_locked(
     state: &mut TaskManager,
     pid: usize,
     frame: &mut TrapFrame,
-    closed: &mut ClosedEvents,
+    closed: &mut CloseEvents,
 ) -> bool {
     if RT_SIGFRAME_SIZE == 0 {
         return state
@@ -1180,7 +1065,7 @@ fn resume_process_locked(
     state: &mut TaskManager,
     pid: usize,
     frame: &mut TrapFrame,
-    closed: &mut ClosedEvents,
+    closed: &mut CloseEvents,
 ) -> bool {
     let Some(proc) = state.procs.get_mut(&pid) else {
         log::error!("scheduler: selected process {pid} missing");
@@ -1208,7 +1093,7 @@ pub fn handle_timer_interrupt(frame: &mut TrapFrame) {
     ostd::hal::acknowledge_timer_interrupt();
     TIMER_ARMED_DEADLINE.store(0, AtomicOrdering::Relaxed);
     loop {
-        let mut closed = ClosedEvents::default();
+        let mut closed = CloseEvents::default();
         let mut next_pid = None;
         let mut wait_us = None;
         let mut returned = false;
@@ -1273,7 +1158,7 @@ pub fn handle_timer_interrupt(frame: &mut TrapFrame) {
             continue;
         }
         if let Some(pid) = next_pid {
-            let mut closed = ClosedEvents::default();
+            let mut closed = CloseEvents::default();
             let alive = {
                 let mut guard = TASK_MANAGER.lock();
                 let Some(state) = guard.as_mut() else {
@@ -1303,7 +1188,7 @@ pub fn handle_user_fault(frame: &mut TrapFrame) {
         );
         crate::hal::exit(1);
     }
-    let mut closed = ClosedEvents::default();
+    let mut closed = CloseEvents::default();
     let mut terminated = false;
     {
         let mut guard = TASK_MANAGER.lock();
@@ -1334,7 +1219,7 @@ pub fn handle_user_fault(frame: &mut TrapFrame) {
 pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
     let mut pending_result = Some(result);
     loop {
-        let mut closed = ClosedEvents::default();
+        let mut closed = CloseEvents::default();
         let mut next_pid = None;
         let mut wait_us = None;
         let mut returned = false;
@@ -1431,7 +1316,7 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
             continue;
         }
         if let Some(pid) = next_pid {
-            let mut closed = ClosedEvents::default();
+            let mut closed = CloseEvents::default();
             let alive = {
                 let mut guard = TASK_MANAGER.lock();
                 let Some(state) = guard.as_mut() else {
@@ -1540,6 +1425,7 @@ pub fn process_exists(pid: usize) -> bool {
         .is_some_and(|state| state.procs.contains_key(&pid))
 }
 
+const CLONE_FILES: usize = 0x400;
 const CLONE_VM: usize = 0x100;
 const CLONE_THREAD: usize = 0x1_0000;
 const CLONE_SETTLS: usize = 0x8_0000;
@@ -1617,7 +1503,11 @@ fn clone_process(
             parent.cwd.clone(),
             parent.comm.clone(),
             parent.exe_path.clone(),
-            parent.fds.clone(),
+            if flags & CLONE_FILES != 0 {
+                parent.fds.share()
+            } else {
+                parent.fds.fork_clone()
+            },
             parent.priority,
             parent.sig_actions,
             parent.sig_mask,
@@ -1682,14 +1572,10 @@ pub fn has_pipe_writer(id: usize) -> bool {
     let Some(state) = guard.as_ref() else {
         return false;
     };
-    state.procs.values().any(|proc| {
-        proc.state != ProcState::Zombie
-            && proc.fds.iter().flatten().any(|kind| match kind {
-                FdKind::PipeWrite(writer) => *writer == id,
-                FdKind::Socket { write_id, .. } => *write_id == id,
-                _ => false,
-            })
-    })
+    state
+        .procs
+        .values()
+        .any(|proc| proc.state != ProcState::Zombie && proc.fds.has_writer(id))
 }
 
 /// Marks the current process waiting for data from a pipe.
@@ -1720,14 +1606,10 @@ pub fn has_pipe_reader(id: usize) -> bool {
     let Some(state) = guard.as_ref() else {
         return false;
     };
-    state.procs.values().any(|proc| {
-        proc.state != ProcState::Zombie
-            && proc.fds.iter().flatten().any(|kind| match kind {
-                FdKind::PipeRead(reader) => *reader == id,
-                FdKind::Socket { read_id, .. } => *read_id == id,
-                _ => false,
-            })
-    })
+    state
+        .procs
+        .values()
+        .any(|proc| proc.state != ProcState::Zombie && proc.fds.has_reader(id))
 }
 
 pub fn wait_pipe_write(id: usize) -> bool {
@@ -1755,7 +1637,7 @@ pub fn wait_pipe_write(id: usize) -> bool {
     true
 }
 
-fn wake_poll_waiters() {
+pub fn wake_poll_waiters() {
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
         return;
@@ -1888,6 +1770,15 @@ fn wake_pipe_readers_inner(id: usize) {
     }
 }
 
+fn shares_fd_table(state: &TaskManager, pid: usize) -> bool {
+    let Some(proc) = state.procs.get(&pid) else {
+        return false;
+    };
+    state.procs.iter().any(|(&other, candidate)| {
+        other != pid && candidate.state != ProcState::Zombie && candidate.fds.same(&proc.fds)
+    })
+}
+
 pub fn exit_current(code: i32) -> SyscallResult {
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
@@ -1896,9 +1787,9 @@ pub fn exit_current(code: i32) -> SyscallResult {
     let current = state.current;
     let mut parent_pid = 0usize;
     let mut is_thread = false;
-    let mut closed_pipes = Vec::new();
-    let mut closed_reads = Vec::new();
+    let mut closed = CloseEvents::default();
     let mut clear_tid = None;
+    let shared = shares_fd_table(state, current);
     if let Some(proc) = state.procs.get_mut(&current) {
         is_thread = proc.tgid != proc.pid;
         if proc.clear_child_tid.as_usize() != 0 {
@@ -1912,17 +1803,9 @@ pub fn exit_current(code: i32) -> SyscallResult {
         proc.exit_code = code & 0xff;
         proc.in_queue = false;
         proc.pending_pipe = None;
-        if !is_thread {
-            for kind in proc.fds.drain(..).flatten() {
-                match kind {
-                    FdKind::PipeWrite(id) => closed_pipes.push(id),
-                    FdKind::PipeRead(id) => closed_reads.push(id),
-                    FdKind::Socket { read_id, write_id } => {
-                        closed_reads.push(read_id);
-                        closed_pipes.push(write_id);
-                    }
-                    _ => {}
-                }
+        if !shared {
+            for object in proc.fds.drain() {
+                closed.record(&object);
             }
         }
         parent_pid = proc.ppid;
@@ -1956,12 +1839,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
         notify_parent_sigchld(state, parent_pid);
     }
     drop(guard);
-    for id in closed_pipes {
-        wake_pipe_readers(id);
-    }
-    for id in closed_reads {
-        wake_pipe_writers(id);
-    }
+    closed.wake();
     if let Some((space, addr)) = clear_tid {
         let _ = space.write_user(addr, &0i32.to_le_bytes());
         let _ = futex_wake_addr(addr.as_usize(), usize::MAX);
@@ -1978,7 +1856,7 @@ pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult {
     if !(0..=64).contains(&sig) {
         return Err(Errno::EINVAL);
     }
-    let mut closed = ClosedEvents::default();
+    let mut closed = CloseEvents::default();
     {
         let mut guard = TASK_MANAGER.lock();
         let Some(state) = guard.as_mut() else {
@@ -2033,15 +1911,15 @@ fn notify_parent_sigchld(state: &mut TaskManager, parent_pid: usize) {
     }
 }
 
-fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> ClosedEvents {
+fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents {
     if sig == 0 {
-        return ClosedEvents::default();
+        return CloseEvents::default();
     }
     let Some(proc) = state.procs.get_mut(&pid) else {
-        return ClosedEvents::default();
+        return CloseEvents::default();
     };
     if proc.state == ProcState::Zombie {
-        return ClosedEvents::default();
+        return CloseEvents::default();
     }
     let action = proc.sig_actions[sig as usize];
     let ignore = action.handler == SIG_IGN || (action.handler == SIG_DFL && default_ignored(sig));
@@ -2052,7 +1930,7 @@ fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> ClosedEvent
         if action.handler == SIG_IGN {
             proc.sig_pending &= !sig_bit(sig);
         }
-        return ClosedEvents::default();
+        return CloseEvents::default();
     }
     proc.sig_pending |= sig_bit(sig);
     let blocked = proc.sig_mask & sig_bit(sig) != 0;
@@ -2062,11 +1940,12 @@ fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> ClosedEvent
             state.enqueue(pid);
         }
     }
-    ClosedEvents::default()
+    CloseEvents::default()
 }
 
-fn force_kill_locked(state: &mut TaskManager, pid: usize, sig: i32) -> ClosedEvents {
-    let mut closed = ClosedEvents::default();
+fn force_kill_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents {
+    let mut closed = CloseEvents::default();
+    let shared = shares_fd_table(state, pid);
     let (is_thread, parent_pid, exit_code) = {
         let Some(proc) = state.procs.get_mut(&pid) else {
             return closed;
@@ -2079,17 +1958,9 @@ fn force_kill_locked(state: &mut TaskManager, pid: usize, sig: i32) -> ClosedEve
         proc.exit_code = 128 + (sig & 0x7f);
         proc.in_queue = false;
         proc.pending_pipe = None;
-        if !is_thread {
-            for kind in proc.fds.drain(..).flatten() {
-                match kind {
-                    FdKind::PipeWrite(id) => closed.wake_readers.push(id),
-                    FdKind::PipeRead(id) => closed.wake_writers.push(id),
-                    FdKind::Socket { read_id, write_id } => {
-                        closed.wake_writers.push(read_id);
-                        closed.wake_readers.push(write_id);
-                    }
-                    _ => {}
-                }
+        if !shared {
+            for object in proc.fds.drain() {
+                closed.record(&object);
             }
         }
         (is_thread, proc.ppid, proc.exit_code)
@@ -2258,6 +2129,22 @@ pub fn futex_requeue(
     Ok((wake_n + mute_n) as isize)
 }
 
+/// Blocks with a net wake source and rewinds the syscall to retry on wakeup.
+pub fn block_retry_until(deadline_ms: u64) -> SyscallResult {
+    if current_pid_value().is_none() {
+        return Err(Errno::EINVAL);
+    }
+    with_current_process(|proc| {
+        proc.state = ProcState::WaitingFutex;
+        proc.futex_addr = crate::net::WAKE_ID;
+        proc.futex_deadline_ms = deadline_ms;
+        if let Some(ctx) = proc.ctx.as_mut() {
+            ctx.rewind_sepc(4);
+        }
+    });
+    Ok(0)
+}
+
 pub fn yield_current() -> SyscallResult {
     with_current_process(|proc| {
         proc.resched = true;
@@ -2333,31 +2220,26 @@ pub fn mmap_current(
     fd: isize,
     offset: usize,
 ) -> SyscallResult {
-    let (space, file_path) = {
+    let (space, file_desc) = {
         let mut guard = TASK_MANAGER.lock();
         let state = guard.as_mut().ok_or(Errno::EINVAL)?;
         let current = state.current;
         let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
         let space = proc.space.as_ref().ok_or(Errno::EFAULT)?.share();
-        let file_path = if flags & MAP_ANONYMOUS != 0 {
+        let file_desc = if flags & MAP_ANONYMOUS != 0 {
             None
         } else if fd < 0 {
             return Err(Errno::EBADF);
         } else {
-            match proc.get_fd(fd as usize) {
-                Some(FdKind::File { path, .. }) => Some(path.clone()),
+            match proc.fds.get(fd as usize) {
+                Some(FileObject::File(desc)) => Some(desc),
                 _ => return Err(Errno::EBADF),
             }
         };
-        (space, file_path)
+        (space, file_desc)
     };
-    let file_data = match file_path {
-        Some(path) => match with_vfs(|vfs| vfs.read_file(&path)).flatten() {
-            Some(data) => Some(data),
-            // shortcut: unlinked open file mmap falls back to zero pages until inode refs
-            None if !with_vfs(|vfs| vfs.exists(&path)).unwrap_or(false) => None,
-            None => return Err(Errno::ENOENT),
-        },
+    let file_data = match file_desc {
+        Some(desc) => Some(desc.mmap_data()?),
         None => None,
     };
     space.mmap(addr, len, prot, flags, file_data.as_deref(), offset)

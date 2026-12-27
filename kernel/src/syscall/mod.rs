@@ -101,8 +101,8 @@ pub fn read_user_argv(addr: ostd::mm::UserAddr) -> Option<alloc::vec::Vec<alloc:
 /// Dispatches a syscall number to the subsystem API modules.
 #[allow(dead_code)]
 pub fn dispatch(num: u16, args: &SyscallArgs) -> SyscallResult {
-    crate::net::api::dispatch(num, args)
-        .or_else(|| crate::fs::api::dispatch(num, args))
+    crate::fs::api::dispatch(num, args)
+        .or_else(|| crate::net::api::dispatch(num, args))
         .or_else(|| crate::mm::api::dispatch(num, args))
         .or_else(|| crate::task::api::dispatch(num, args))
         .or_else(|| crate::hal::api::dispatch(num, args))

@@ -7,6 +7,7 @@ mod ext4;
 pub use ext4::mount;
 
 pub mod api;
+pub mod fd;
 
 pub mod fs_impls;
 pub mod vfs;

@@ -224,6 +224,7 @@ pub fn with_net<R>(f: impl FnOnce(&mut NetState) -> R) -> R {
 
 pub fn wake_net() {
     let _ = crate::task::process::futex_wake(ostd::mm::UserAddr::from_usize(WAKE_ID), usize::MAX);
+    crate::task::process::wake_poll_waiters();
 }
 
 pub fn prune_dead(state: &mut NetState) {

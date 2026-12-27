@@ -516,6 +516,24 @@ mod handlers {
             Ok(0)
         }
     }
+
+    #[syscall(Setsid, 157)]
+    pub fn sys_setsid(_args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::current_pid_value()
+            .map(|pid| pid as isize)
+            .ok_or(Errno::ESRCH)
+    }
+
+    #[syscall(Getrusage, 165)]
+    pub fn sys_getrusage(args: &SyscallArgs) -> SyscallResult {
+        let addr = args.args[1];
+        if addr == 0 {
+            return Err(Errno::EFAULT);
+        }
+        let zeros = [0u8; 144];
+        crate::mm::copy_to_user(ostd::mm::UserAddr::from_usize(addr), &zeros)?;
+        Ok(0)
+    }
 }
 
 pub use handlers::*;
