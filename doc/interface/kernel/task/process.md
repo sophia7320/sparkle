@@ -104,8 +104,8 @@ impl SharedSpace {
 
 - `new`：构造 `MmState::new(brk_start)`，为用户栈未预映射区间 `[USER_STACK_TOP - USER_STACK_PAGES*PAGE_SIZE, USER_STACK_TOP - USER_STACK_EAGER_PAGES*PAGE_SIZE)` 插入 `LazyVma`（`READ | WRITE`），并把顶部 16 个预映射栈页登记到 `resident`；随后将 `AddressSpace` 与该 `MmState` 放入 `Arc<SharedSpaceInner>`。每个进程只立即占用 64 KiB 栈帧，其余 960 KiB 在栈增长或内核用户拷贝时按需映射零页。
 - `fork`：先锁 `mm` 再锁 `space`，调用 `space.fork()`（COW 子地址空间；`shared=true` 的 SysV 共享映射在子空间以同一帧保持共享与权限；失败 `None`），克隆 `MmState`（含 `shm_regions` 与 VMA），返回新的 `SharedSpace`（子任务独立页表与 mmap/brk/挂接状态，普通页帧 COW 共享，共享映射帧保持真正共享）。
-- `activate`：锁 `space` 调用 `AddressSpace::activate()`（切换当前根页表并刷新 TLB）。
-- `root_phys_addr`：锁 `space` 返回 `root_phys_addr()`。
+- `activate`：读取 `SharedSpaceInner.root`；若与 `ACTIVE_ROOT` 相同则直接返回，否则锁 `space` 调用 `AddressSpace::activate()`（切换当前根页表并刷新 TLB）并更新 `ACTIVE_ROOT`。
+- `root_phys_addr`：返回 `SharedSpaceInner.root` 缓存的根页表物理地址，不获取页表锁。
 - `with_user_read`：加锁顺序 `mm` → `space`；`mm.map_lazy_range(&mut space, addr, len, UserPerm::READ)` 失败返回 `None`；随后 `drop(mm)`，在仍持有 `space` 互斥锁时调用 `space.with_user_read(addr,len,f)`；`space.with_user_read` 的页帧锁在闭包期间持有，闭包不得阻塞/重入/获取其他全局锁。
 - `with_user_write`：同上但 need `UserPerm::WRITE`，调用 `space.with_user_write(addr,len,f)`，闭包接收 `&mut [&mut [u8]]`。
 - `read_user`：基于 `with_user_read`，以逐字节迭代器 `flat_map`/`zip` 填充 `data`，闭包返回所有目标字节恰好填满；整体 `unwrap_or(false)`。

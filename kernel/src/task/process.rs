@@ -348,8 +348,20 @@ fn gaps_in(vmas: &BTreeMap<usize, LazyVma>, start: usize, end: usize) -> Vec<(us
 }
 
 struct SharedSpaceInner {
+    root: usize,
     space: Mutex<AddressSpace>,
     mm: Mutex<MmState>,
+}
+
+static ACTIVE_ROOT: AtomicU64 = AtomicU64::new(0);
+
+impl Drop for SharedSpaceInner {
+    fn drop(&mut self) {
+        let root = self.root as u64;
+        if ACTIVE_ROOT.load(AtomicOrdering::Relaxed) == root {
+            ACTIVE_ROOT.store(0, AtomicOrdering::Relaxed);
+        }
+    }
 }
 
 /// Shared address-space handle used by processes and threads.
@@ -371,7 +383,9 @@ impl SharedSpace {
         for page in (eager_start..stack_top).step_by(PAGE_SIZE) {
             mm.resident.insert(page);
         }
+        let root = space.root_phys_addr().as_usize();
         Self(Arc::new(SharedSpaceInner {
+            root,
             space: Mutex::new(space),
             mm: Mutex::new(mm),
         }))
@@ -385,19 +399,26 @@ impl SharedSpace {
         let mm = self.0.mm.lock();
         let mut space = self.0.space.lock();
         let forked = space.fork()?;
+        let root = forked.root_phys_addr().as_usize();
         drop(space);
         Some(Self(Arc::new(SharedSpaceInner {
+            root,
             space: Mutex::new(forked),
             mm: Mutex::new(mm.clone()),
         })))
     }
 
     pub fn activate(&self) {
+        let root = self.0.root as u64;
+        if ACTIVE_ROOT.load(AtomicOrdering::Relaxed) == root {
+            return;
+        }
         self.0.space.lock().activate();
+        ACTIVE_ROOT.store(root, AtomicOrdering::Relaxed);
     }
 
     pub fn root_phys_addr(&self) -> PhysAddr {
-        self.0.space.lock().root_phys_addr()
+        PhysAddr::from_usize(self.0.root)
     }
 
     pub fn read_user(&self, addr: UserAddr, data: &mut [u8]) -> bool {
