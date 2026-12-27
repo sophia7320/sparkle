@@ -1,195 +1,8 @@
-use ostd::hal::USER_VA_LIMIT;
 use ostd::mm::{AddressSpace, PAGE_SIZE, UserAddr, UserPerm};
-use sparkle_console::println;
 
-const TEST_BASE: usize = 0x2000_0000;
+use super::helpers::{TEST_BASE, check_bytes, check_page_edges, fork_cow_pair, write_page_edges};
 
-pub fn run_frame_lock_tests() -> bool {
-    let result = ostd::mm::frame_lock_self_check()
-        .and_then(|()| user_access_locking_check())
-        .and_then(|()| cow_resolution_check())
-        .and_then(|()| cow_permission_extension_check())
-        .and_then(|()| cow_permission_matrix_check())
-        .and_then(|()| cow_readonly_after_fork_check())
-        .and_then(|()| multi_page_cow_range_check());
-    match result {
-        Ok(()) => {
-            println!("frame lock: OK");
-            true
-        }
-        Err(reason) => {
-            println!("frame lock: FAILED ({reason})");
-            false
-        }
-    }
-}
-
-fn page_va(index: usize) -> UserAddr {
-    UserAddr::from_usize(TEST_BASE + index * PAGE_SIZE)
-}
-
-fn pattern_byte(buffer_index: usize, offset: usize) -> u8 {
-    ((buffer_index * 53 + offset) % 251) as u8
-}
-
-fn write_pattern(buffers: &mut [&mut [u8]]) -> Result<(), &'static str> {
-    for (buffer_index, buffer) in buffers.iter_mut().enumerate() {
-        for (offset, slot) in buffer.iter_mut().enumerate() {
-            *slot = pattern_byte(buffer_index, offset);
-        }
-    }
-    Ok(())
-}
-
-fn check_pattern(buffers: &[&[u8]]) -> Result<(), &'static str> {
-    for (buffer_index, buffer) in buffers.iter().enumerate() {
-        for (offset, &byte) in buffer.iter().enumerate() {
-            if byte != pattern_byte(buffer_index, offset) {
-                return Err("multi-page pattern mismatch");
-            }
-        }
-    }
-    Ok(())
-}
-
-fn user_access_locking_check() -> Result<(), &'static str> {
-    let mut space = AddressSpace::new().ok_or("address space allocation failed")?;
-    for index in 0..4 {
-        if !space.map_user_page(page_va(index), UserPerm::READ | UserPerm::WRITE) {
-            return Err("map rw page failed");
-        }
-    }
-    if !space.write_user(page_va(3), b"ro-page") {
-        return Err("seed read-only page failed");
-    }
-    if !space.set_user_page_perm(page_va(3), UserPerm::READ) {
-        return Err("set read-only permission failed");
-    }
-
-    let start_offset = 123;
-    let tail = 168;
-    let lengths = [PAGE_SIZE - start_offset, PAGE_SIZE, tail];
-    let len = lengths.iter().sum();
-    let start = UserAddr::from_usize(page_va(0).as_usize() + start_offset);
-    let write_result = space
-        .with_user_write(start, len, |buffers| {
-            if buffers.len() != lengths.len() {
-                return Err("write buffer count mismatch");
-            }
-            if !buffers
-                .iter()
-                .zip(lengths)
-                .all(|(buffer, expected)| buffer.len() == expected)
-            {
-                return Err("write buffer length mismatch");
-            }
-            write_pattern(buffers)
-        })
-        .ok_or("multi-page write rejected")?;
-    write_result?;
-
-    let read_result = space
-        .with_user_read(start, len, |buffers| {
-            if buffers.len() != lengths.len() {
-                return Err("read buffer count mismatch");
-            }
-            if !buffers
-                .iter()
-                .zip(lengths)
-                .all(|(buffer, expected)| buffer.len() == expected)
-            {
-                return Err("read buffer length mismatch");
-            }
-            check_pattern(buffers)
-        })
-        .ok_or("multi-page read rejected")?;
-    read_result?;
-
-    let mut head = [0u8; 4];
-    if !space.read_user(start, &mut head) || head != [0, 1, 2, 3] {
-        return Err("scalar read mismatch");
-    }
-    check_bytes(&space, page_va(3), b"ro-page", "read-only page mismatch")?;
-    if space.with_user_write(page_va(3), 1, |_| ()).is_some() {
-        return Err("write to read-only page accepted");
-    }
-    if space.write_user(page_va(3), b"x") {
-        return Err("scalar write to read-only page accepted");
-    }
-
-    let boundary = UserAddr::from_usize(TEST_BASE + 3 * PAGE_SIZE - 1);
-    if !space.write_user(boundary, &[0x5a]) {
-        return Err("seed page boundary byte failed");
-    }
-    if space.with_user_write(boundary, 2, |_| ()).is_some() {
-        return Err("write across read-only boundary accepted");
-    }
-    let mut last = [0u8; 1];
-    if !space.read_user(boundary, &mut last) || last[0] != 0x5a {
-        return Err("failed write clobbered writable page");
-    }
-    check_bytes(
-        &space,
-        page_va(3),
-        b"ro-page",
-        "failed write clobbered read-only page",
-    )?;
-
-    if !space.map_user_page(page_va(3), UserPerm::READ | UserPerm::WRITE) {
-        return Err("re-map existing page failed");
-    }
-    if !space.write_user(page_va(3), b"rw-again") {
-        return Err("write after extending permission failed");
-    }
-    check_bytes(
-        &space,
-        page_va(3),
-        b"rw-again",
-        "write after extending permission lost",
-    )?;
-
-    let unmapped = UserAddr::from_usize(TEST_BASE + 8 * PAGE_SIZE);
-    if space.with_user_read(unmapped, 1, |_| ()).is_some() {
-        return Err("read from unmapped page accepted");
-    }
-    if space.with_user_write(unmapped, 1, |_| ()).is_some() {
-        return Err("write to unmapped page accepted");
-    }
-    let limit = UserAddr::from_usize(USER_VA_LIMIT);
-    if space.with_user_read(limit, 1, |_| ()).is_some() {
-        return Err("read past user VA limit accepted");
-    }
-    if space.with_user_write(limit, 1, |_| ()).is_some() {
-        return Err("write past user VA limit accepted");
-    }
-    if space
-        .with_user_read(UserAddr::from_usize(usize::MAX), 2, |_| ())
-        .is_some()
-    {
-        return Err("read with overflowing range accepted");
-    }
-    if space
-        .with_user_write(UserAddr::from_usize(usize::MAX), 2, |_| ())
-        .is_some()
-    {
-        return Err("write with overflowing range accepted");
-    }
-    let empty_read = space
-        .with_user_read(page_va(0), 0, |buffers| buffers.is_empty())
-        .ok_or("zero-length read rejected")?;
-    if !empty_read {
-        return Err("zero-length read produced slices");
-    }
-    let empty_write = space
-        .with_user_write(page_va(0), 0, |buffers| buffers.is_empty())
-        .ok_or("zero-length write rejected")?;
-    if !empty_write {
-        return Err("zero-length write produced slices");
-    }
-    Ok(())
-}
-
-fn cow_resolution_check() -> Result<(), &'static str> {
+pub(super) fn cow_resolution_check() -> Result<(), &'static str> {
     let mut parent = AddressSpace::new().ok_or("address space allocation failed")?;
     let va0 = UserAddr::from_usize(TEST_BASE + 0x10000);
     let va1 = UserAddr::from_usize(TEST_BASE + 0x11000);
@@ -338,19 +151,7 @@ fn cow_resolution_check() -> Result<(), &'static str> {
     Ok(())
 }
 
-fn fork_cow_pair(va: UserAddr, seed: &[u8]) -> Result<(AddressSpace, AddressSpace), &'static str> {
-    let mut parent = AddressSpace::new().ok_or("address space allocation failed")?;
-    if !parent.map_user_page(va, UserPerm::READ | UserPerm::WRITE) {
-        return Err("map cow permission page failed");
-    }
-    if !parent.write_user(va, seed) {
-        return Err("seed cow permission page failed");
-    }
-    let child = parent.fork().ok_or("fork failed")?;
-    Ok((parent, child))
-}
-
-fn cow_permission_extension_check() -> Result<(), &'static str> {
+pub(super) fn cow_permission_extension_check() -> Result<(), &'static str> {
     let va = UserAddr::from_usize(TEST_BASE + 0x20000);
     let (mut parent, mut child) = fork_cow_pair(va, b"parent-a")?;
     if !parent.set_user_page_perm(va, UserPerm::READ | UserPerm::WRITE) {
@@ -422,7 +223,7 @@ fn cow_permission_extension_check() -> Result<(), &'static str> {
     Ok(())
 }
 
-fn cow_permission_matrix_check() -> Result<(), &'static str> {
+pub(super) fn cow_permission_matrix_check() -> Result<(), &'static str> {
     let va = UserAddr::from_usize(TEST_BASE + 0x22000);
     let (mut parent, mut child) = fork_cow_pair(va, b"parent-c")?;
     if !parent.map_user_page(va, UserPerm::READ | UserPerm::WRITE) {
@@ -538,49 +339,7 @@ fn cow_permission_matrix_check() -> Result<(), &'static str> {
     Ok(())
 }
 
-fn write_page_edges(
-    space: &mut AddressSpace,
-    va: UserAddr,
-    edges: [u8; 4],
-    what: &'static str,
-) -> Result<(), &'static str> {
-    let written = space
-        .with_user_write(va, 2 * PAGE_SIZE, |buffers| {
-            if buffers.len() != 2 || buffers[0].len() != PAGE_SIZE || buffers[1].len() != PAGE_SIZE
-            {
-                return false;
-            }
-            buffers[0][0] = edges[0];
-            buffers[0][PAGE_SIZE - 1] = edges[1];
-            buffers[1][0] = edges[2];
-            buffers[1][PAGE_SIZE - 1] = edges[3];
-            true
-        })
-        .ok_or(what)?;
-    if written { Ok(()) } else { Err(what) }
-}
-
-fn check_page_edges(
-    space: &AddressSpace,
-    va: UserAddr,
-    edges: [u8; 4],
-    what: &'static str,
-) -> Result<(), &'static str> {
-    let checked = space
-        .with_user_read(va, 2 * PAGE_SIZE, |buffers| {
-            buffers.len() == 2
-                && buffers[0].len() == PAGE_SIZE
-                && buffers[1].len() == PAGE_SIZE
-                && buffers[0][0] == edges[0]
-                && buffers[0][PAGE_SIZE - 1] == edges[1]
-                && buffers[1][0] == edges[2]
-                && buffers[1][PAGE_SIZE - 1] == edges[3]
-        })
-        .ok_or(what)?;
-    if checked { Ok(()) } else { Err(what) }
-}
-
-fn cow_readonly_after_fork_check() -> Result<(), &'static str> {
+pub(super) fn cow_readonly_after_fork_check() -> Result<(), &'static str> {
     let va = UserAddr::from_usize(TEST_BASE + 0x28000);
     let (mut parent, child) = fork_cow_pair(va, b"parent-ro")?;
     if !parent.set_user_page_perm(va, UserPerm::READ) {
@@ -657,7 +416,7 @@ fn cow_readonly_after_fork_check() -> Result<(), &'static str> {
     Ok(())
 }
 
-fn multi_page_cow_range_check() -> Result<(), &'static str> {
+pub(super) fn multi_page_cow_range_check() -> Result<(), &'static str> {
     let va = UserAddr::from_usize(TEST_BASE + 0x25000);
     let initial = [0x11, 0x22, 0x33, 0x44];
     let parent_edges = [0x51, 0x62, 0x73, 0x84];
@@ -769,22 +528,5 @@ fn multi_page_cow_range_check() -> Result<(), &'static str> {
         &[0x77],
         "parent write after failed multi-page range lost",
     )?;
-    Ok(())
-}
-
-fn check_bytes(
-    space: &AddressSpace,
-    va: UserAddr,
-    expected: &[u8],
-    what: &'static str,
-) -> Result<(), &'static str> {
-    let mut actual = [0u8; 16];
-    if expected.len() > actual.len() {
-        return Err("expected bytes exceed buffer");
-    }
-    let actual = &mut actual[..expected.len()];
-    if !space.read_user(va, actual) || &*actual != expected {
-        return Err(what);
-    }
     Ok(())
 }
