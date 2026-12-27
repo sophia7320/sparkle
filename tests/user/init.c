@@ -510,6 +510,44 @@ static void scan_group_names(const char *dir_path, const char *prefix,
   sys_close(fd);
 }
 
+static int group_priority(const char *group) {
+  const char *base = group;
+  for (const char *p = group; *p; p++) {
+    if (*p == '/') {
+      base = p + 1;
+    }
+  }
+  static const char *const order[] = {
+      "basic",   "busybox", "lua",      "libcbench", "cyclictest", "iperf",
+      "netperf", "lmbench", "libctest", "iozone",    "unixbench",  "ltp",
+  };
+  for (usize i = 0; i < sizeof(order) / sizeof(order[0]); i++) {
+    const char *token = order[i];
+    usize n = 0;
+    while (token[n] && base[n] == token[n]) {
+      n++;
+    }
+    if (token[n] == 0 && (base[n] == 0 || base[n] == '-' || base[n] == '_')) {
+      return (int)i;
+    }
+  }
+  return (int)(sizeof(order) / sizeof(order[0]));
+}
+
+static void sort_groups(void) {
+  for (int i = 1; i < group_count; i++) {
+    char key[NAME_LEN];
+    copy_str(key, NAME_LEN, groups[i]);
+    int key_priority = group_priority(key);
+    int j = i - 1;
+    while (j >= 0 && group_priority(groups[j]) > key_priority) {
+      copy_str(groups[j + 1], NAME_LEN, groups[j]);
+      j--;
+    }
+    copy_str(groups[j + 1], NAME_LEN, key);
+  }
+}
+
 static void discover_groups(void) {
   group_count = 0;
   scan_group_names("/", 0, dir_buf);
@@ -544,6 +582,7 @@ static void discover_groups(void) {
     copy_str(groups[0], NAME_LEN, "basic");
     group_count = 1;
   }
+  sort_groups();
 }
 
 int init_main(void) {

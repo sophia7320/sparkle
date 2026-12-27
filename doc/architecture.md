@@ -209,7 +209,7 @@
 
 - 管道与 socketpair 共享 `MemVfs` 中的有界队列：每个 pipe 容量 16 KiB；读空管道且有写端时阻塞等待（socketpair 置 `O_NONBLOCK` 时返回 `EAGAIN`），写满且有读端时阻塞等待（同样支持 `EAGAIN`），读到无写端 EOF 或写端无读端时分别返回 0/`EPIPE`；关闭或退出管道/socket 端时唤醒对向等待者。`pipe2` 返回读写两端并按 `O_CLOEXEC` 设槽标志；`socketpair` 支持 `AF_UNIX`（domain 1）、`SOCK_STREAM`（type 低字节 1）、protocol 0，由两条反向 pipe 组成双向队列，支持 `SOCK_CLOEXEC`/`SOCK_NONBLOCK` 并保存共享原子状态标志 `flags`。fd 槽位以 `FileObject::PipeRead/PipeWrite`、`FileObject::SocketPair { read_id, write_id, flags }` 表示，关闭事件由 `fs/fd.rs` 的 `CloseEvents` 在任务锁外唤醒对向等待者。
 - `ppoll`/`pselect6` 位于 `fs/api.rs`，分别以 `WaitingPoll` 与 `WaitingFutex + net::WAKE_ID` 阻塞并在超时/事件唤醒后重试，均可被信号打断返回 `EINTR`；`ppoll` 用 `fd::poll_revents` 计算 `POLLIN`/`POLLOUT`/`POLLHUP`/`POLLERR`/`POLLNVAL`，`pselect6` 用 `fd::select_ready` 计算读写就绪，普通文件与标准输入输出按请求事件视为就绪，管道/socketpair/socket 按真实队列就绪；两者忽略 sigmask、`pselect6` 的 except 集合清零，`nfds > 4096` 返回 `EINVAL`。
-- 内嵌 `/init` 在 `/` 及子目录中查找 `*_testcode.sh` 作为测试组；对存在 busybox 可执行文件的组通过 `/bin/busybox sh <script>` 运行脚本，否则直接读取 `run-all.sh` 的 `tests="..."` 列表或扫描组目录中的 ELF 文件，为每个测例打印 `Testing <name> :` 后 `clone` + `execve` 并等待。组起止标记与官方测试脚本格式一致，用于 `official-test` 校验。
+- 内嵌 `/init` 在 `/` 及子目录中查找 `*_testcode.sh` 作为测试组；发现后按基础组名优先级稳定排序（`basic`、`busybox`、`lua`、`libcbench`、`cyclictest`、`iperf`、`netperf`、`lmbench`、`libctest`、`iozone`、`unixbench`、`ltp`，未知组在后），使 `iozone`/`unixbench`/`ltp` 等长耗时组排在单次启动后段；对存在 busybox 可执行文件的组通过 `/bin/busybox sh <script>` 运行脚本，否则直接读取 `run-all.sh` 的 `tests="..."` 列表或扫描组目录中的 ELF 文件，为每个测例打印 `Testing <name> :` 后 `clone` + `execve` 并等待。组起止标记与官方测试脚本格式一致，用于 `official-test` 校验。
 
 ### 环回网络栈（loopback）
 

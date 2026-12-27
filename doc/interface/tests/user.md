@@ -20,7 +20,8 @@
 1. 扫描根目录 `/`，收集非目录项中形如 `<name>_testcode.sh` 的组名（`group_count < MAX_GROUPS`）。
 2. 根目录无匹配时，扫描根下一层非隐藏子目录（如 `glibc`、`musl`），将其中 `<name>_testcode.sh` 记为 `<subdir>/<name>`。
 3. 仍无组时回退为单组 `basic`。
-4. 依次对每个组调用 `run_group`。
+4. `sort_groups` 按组基础名优先级进行稳定插入排序：`basic`、`busybox`、`lua`、`libcbench`、`cyclictest`、`iperf`、`netperf`、`lmbench`、`libctest`、`iozone`、`unixbench`、`ltp`；未匹配组排在已列组之后。长耗时组靠后，单次启动的总时间预算内先执行短组与高价值组。
+5. 依次对每个组调用 `run_group`。
 
 ### 组执行（`run_group`）
 

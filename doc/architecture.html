@@ -1210,7 +1210,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
       <div class="cards cards-3">
         <div class="info-card"><h4>自测与回归</h4><p><code>tests/src/page.rs</code> 页分配器自测；<code>frame_lock.rs</code> 校验锁表范围、直接索引、读写互斥、多页访问锁、只读页拒写、COW 解析/权限扩展/跨页回归；<code>block.rs</code> 与 <code>ext4.rs</code> 覆盖磁盘路径。</p></div>
         <div class="info-card"><h4>磁盘测试选择</h4><p><code>run_disk_tests</code> 读取扇区 0 偏移 <code>0x438</code> 处的 16 位值，若等于 EXT4 魔数 <code>0xEF53</code> 则运行 EXT4 smoke，否则运行块设备正确性测试。</p></div>
-        <div class="info-card"><h4>/init 测试组发现</h4><p>用户态 <code>init.c</code> 扫描根目录及子目录中的 <code>*_testcode.sh</code>；存在 busybox 时执行 <code>/bin/busybox sh &lt;script&gt;</code>，否则读取 <code>run-all.sh</code> 的 <code>tests="..."</code> 或扫描组目录 ELF；每个测例打印 <code>Testing &lt;name&gt; :</code> 后 <code>clone</code> + <code>execve</code> 并 <code>wait4</code>。</p></div>
+        <div class="info-card"><h4>/init 测试组发现</h4><p>用户态 <code>init.c</code> 扫描根目录及子目录中的 <code>*_testcode.sh</code>，并按基础组名优先级稳定排序（<code>basic</code>、<code>busybox</code>、<code>lua</code>、<code>libcbench</code>、<code>cyclictest</code>、<code>iperf</code>、<code>netperf</code>、<code>lmbench</code>、<code>libctest</code>、<code>iozone</code>、<code>unixbench</code>、<code>ltp</code>，未知组在后）；存在 busybox 时执行 <code>/bin/busybox sh &lt;script&gt;</code>，否则读取 <code>run-all.sh</code> 的 <code>tests="..."</code> 或扫描组目录 ELF；每个测例打印 <code>Testing &lt;name&gt; :</code> 后 <code>clone</code> + <code>execve</code> 并 <code>wait4</code>。</p></div>
         <div class="info-card"><h4>官方 QEMU 参数（默认）</h4><p><code>-m 1G -smp 1 -nographic -no-reboot -icount shift=1,align=off,sleep=off -rtc base=utc,clock=vm</code>；riscv64 使用 <code>-machine virt -bios default</code> 与 virtio-mmio 块设备、virtio-net；loongarch64 使用 virtio-blk-pci 与 virtio-net-pci。</p></div>
         <div class="info-card"><h4>官方流程覆盖</h4><p><code>official-test</code> 默认覆盖 <code>basic</code>、<code>busybox</code>、<code>lua</code> 测试组；<code>libcbench</code> 测例通过，<code>iperf</code> 6/6 通过；真实信号与 <code>ITIMER_REAL</code> 已接入后，<code>SIGALRM</code>/<code>sigtimedwait</code> 类测例可运行，并纳入失败模式扫描。</p></div>
         <div class="info-card"><h4>并行 official-full runner</h4><p><code>scripts/run_official_full_parallel.py</code> 以 <code>JOBS</code>/<code>--jobs</code> 并发启动隔离组：每组独立 rootfs、镜像、日志、<code>make.log</code> 与 <code>port_base + index</code> 网络转发；汇总 PASS/FAIL 与失败数，任一组失败返回非零。</p></div>
@@ -2271,7 +2271,7 @@ const FLOWS = [
       },
       {
         title: '用户态 /init 串行执行测试组', sub: '发现 *_testcode.sh · 输出组标记与 Testing', node: 'user-init',
-        text: '用户态 /init 扫描根目录及子目录，发现 *_testcode.sh 测试组并输出 #### OS COMP TEST GROUP START <label> #### / END 标记。存在 busybox 时通过 /bin/busybox sh <script> 运行脚本；否则读取 run-all.sh 的 tests 列表或扫描组目录 ELF。每个测例打印 Testing <name> : 后 clone + execve 启动并 wait4 回收。',
+        text: '用户态 /init 扫描根目录及子目录，发现 *_testcode.sh 测试组并按基础组名优先级稳定排序（短组在前，iozone/unixbench/ltp 等长组在后），输出 #### OS COMP TEST GROUP START <label> #### / END 标记。存在 busybox 时通过 /bin/busybox sh <script> 运行脚本；否则读取 run-all.sh 的 tests 列表或扫描组目录 ELF。每个测例打印 Testing <name> : 后 clone + execve 启动并 wait4 回收。',
         files: ['tests/user/init.c', 'tests/user/init_start.S', 'kernel/src/fs/fs_impls/overlay.rs']
       },
       {
