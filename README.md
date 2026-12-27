@@ -13,7 +13,7 @@ sparkle 是一个用 Rust 编写的现代类 Linux 操作系统，面向操作�
 
 ## 当前状态
 
-已完成双架构（riscv64/loongarch64）内核与用户态执行路径：框内核基础设施、多级页表与 trap、可配置内核堆/物理页池/帧缓存/DMA 池、页表页锁与内容页帧锁、COW 只读保护与需求分页匿名 `mmap`、`TaskManager` 协作调度与 clone/fork/execve/wait4、线程共享地址空间与生命周期、定时等待、futex、有界管道、loopback IPv4/IPv6 TCP/UDP 网络栈（`iperf` 6/6）、EXT4 只读挂载与内存 overlay（含 `/usr/lib`/`/usr/lib64` 映射）/procfs/devfs（`/dev/urandom`、`/tmp`、`O_TRUNC`）VFS、virtio-blk MMIO/PCI 驱动与 virtio-net 设备基础（未接入网络栈）、注解式 syscall 框架与 106 个已注册系统调用，以及内嵌 `/init` 驱动的测试组发现与执行流程；包含 frame-lock/COW 回归测试，官方 `libcbench` 测例通过。详细设计见 [doc/architecture.md](doc/architecture.md)，阶段进度见 [ROADMAP.md](ROADMAP.md)。
+已完成双架构（riscv64/loongarch64）内核与用户态执行路径：框内核基础设施、多级页表与 trap、supervisor timer 中断与用户态定时抢占、可配置内核堆/物理页池/帧缓存/DMA 池、页表页锁与内容页帧锁、COW 只读保护与需求分页匿名 `mmap`、`TaskManager` 单 hart 调度与 clone/fork/execve/wait4、线程共享地址空间与生命周期、信号（`rt_sigaction`/`rt_sigprocmask`/`rt_sigreturn`、`rt_sigframe` 与 trampoline、`SIGSEGV`/`SIGCHLD`/`SIGALRM`）、`ITIMER_REAL` 间隔定时器与阻塞等待 `EINTR`、futex、`ppoll`/`pselect6` 就绪与超时、有界管道与 socketpair、loopback IPv4/IPv6 TCP/UDP 网络栈（`iperf` 6/6）、共享 `FileDescription`/`FdTable`/`FileObject` 的 fd 层与解除链接文件快照保留、EXT4 只读挂载与内存 overlay（含 `/usr/lib`/`/usr/lib64` 映射）/procfs/devfs（`/dev/urandom`、`/tmp`、`O_TRUNC`、`O_TMPFILE`）VFS、virtio-blk MMIO/PCI 驱动与 virtio-net 设备基础（未接入网络栈）、注解式与手工 syscall 框架及 109 个已注册系统调用，以及内嵌 `/init` 测试驱动与官方全量并行 runner；包含 frame-lock/COW 回归测试。当前官方测试通过 `busybox`、`lua`、`libcbench`、`iperf`、`iozone`、`netperf`、`lmbench`、`cyclictest`；`basic`（`test_pipe` 输出交错）、`libctest`（`rt_sigtimedwait` 未注册、`wait4` 状态位域不完整）与 `unixbench`（`execl` envp 触发 `EFAULT`，`-icount` 下 300 秒超时发生在 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前）仍未通过；loongarch64 静态 glibc `fwscanf` 为上游缺陷。已知限制包括单 hart 无 SMP/内核抢占、信号无排队且无 `sigaltstack`/`rt_sigtimedwait`、解除链接保留为路径键控内存快照而非真实 inode 引用、文件系统写入仅保存在内存 overlay。详细设计见 [doc/architecture.md](doc/architecture.md)，阶段进度见 [ROADMAP.md](ROADMAP.md)。
 
 ## 快速开始
 
@@ -27,6 +27,7 @@ make user-smoke       # riscv64 用户态 write/getpid/exit 冒烟测试
 make user-smoke-la    # loongarch64 用户态 write/getpid/exit 冒烟测试
 make basic-smoke      # riscv64 basic 测例冒烟测试（需本地测试仓库）
 make official-test    # 官方测试流程（默认 riscv64，GROUP/OFFICIAL_ARCH 可选）
+make official-full-parallel # 官方全量分组并行（JOBS/OFFICIAL_GROUP/OFFICIAL_FULL_PORT_BASE 可选）
 ```
 
 工具链、环境依赖、测试目标与评测约束见 [doc/build.md](doc/build.md)。

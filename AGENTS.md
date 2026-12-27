@@ -11,7 +11,7 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 
 ## 路线图
 
-当前阶段目标与子里程碑见 `ROADMAP.md`：先通过初赛 `basic` 测试集，再依次推进 `busybox`、`lua`、`libc-test` 等测试集。
+当前阶段目标与子里程碑见 `ROADMAP.md`：完善官方测试流程与全量并行验证，修复 `basic`/`libctest`/`unixbench` 的失败项并推进其余测试集。
 
 ## 架构约束
 
@@ -51,7 +51,8 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 - 内核输出测试结果后必须主动关机（riscv64 通过 SBI SRST，loongarch64 通过 ACPI GED S5），使 QEMU 进程退出。
 - 评测 clone 仓库时会过滤所有隐藏文件与目录；构建不得依赖 `.cargo` 等隐藏目录，如确需使用需改名并在 Makefile 中处理。
 - 构建期间禁止在线下载依赖，禁止提交二进制第三方库；第三方库必须以源码形式随仓库提交。
-- 当前内核支持 riscv64 与 loongarch64 启动、用户态执行、多级页表与 trap、需求分页匿名 `mmap`、线程共享地址空间与生命周期、loopback IPv4/IPv6 TCP/UDP（`iperf` 6/6）、内存/进程/VFS 系统调用及内嵌 `/init` 测试驱动；`basic`、`busybox`、`lua` 测试组由 `official-test` 流程覆盖，`libcbench` 测例通过；`virtio-net` 仅实现设备探测、特性协商与队列基础，尚未接入网络栈。
+- 当前内核支持 riscv64 与 loongarch64 启动、用户态执行、多级页表与 trap、supervisor timer 中断与用户态定时抢占、需求分页匿名 `mmap`、线程共享地址空间与生命周期、信号（`SigAction`/屏蔽字/pending/altstack、`rt_sig*`、`rt_sigframe`/trampoline、`SIGSEGV`/`SIGCHLD`/`SIGALRM`）、`ITIMER_REAL`（`getitimer`/`setitimer`）与阻塞等待 `EINTR`、共享 `FileDescription`/`FdTable`/`FileObject` 的 fd 层与解除链接文件快照保留、`ppoll`/`pselect6` 就绪与超时、loopback IPv4/IPv6 TCP/UDP（`iperf` 6/6）、内存/进程/VFS 系统调用及内嵌 `/init` 测试驱动；`virtio-net` 仅实现设备探测、特性协商与队列基础，尚未接入网络栈。官方测试流程由 `official-test`/`official-full`/`official-full-parallel` 覆盖，当前通过 `busybox`、`lua`、`libcbench`、`iperf`、`iozone`、`netperf`、`lmbench`、`cyclictest`；未通过 `basic`（`test_pipe` 输出交错）、`libctest`（`rt_sigtimedwait` 未注册返回 `ENOSYS`，`wait4` 状态位域不完整）、`unixbench`（`execl` envp 处理触发 `EFAULT`，`-icount` 下 300 秒超时发生在 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前）；loongarch64 静态 glibc 的 `fwscanf` 受上游 glibc 缺陷影响。
+- 已知限制：单 hart，无 SMP 与内核抢占；信号无排队、无 `sigaltstack` 系统调用/`SA_RESTART`/`rt_sigtimedwait`、无作业停止/继续控制；解除链接保留是路径键控的内存快照而非真实 inode 引用（无硬链接/nlink 共享）；文件写入只保存在内存 overlay，不回写块设备；`execve` 忽略 envp，环境固定为 `PATH=...`（`ARCH_NAME` 经 auxv `AT_PLATFORM` 提供）；`wait4` 状态仅写 `exit_code << 8` 四字节。
 
 ## 目录结构
 
@@ -67,8 +68,9 @@ sparkle/
 │   └── src/
 │       ├── config.rs       # 编译期环境变量解析辅助
 │       ├── hal/            # 硬件抽象层：启动、串口、关机、时间、屏障、平台内存图与硬件原语
-│       │   ├── riscv64/    # riscv64 启动、平台、Sv39 页表、TrapFrame 与 trap 入口汇编
-│       │   ├── loongarch64/ # loongarch64 启动、平台、四级页表、TrapFrame 与 trap 入口汇编
+│       │   ├── signal.rs   # 架构无关信号帧元数据（SignalInfo/SignalAltStack/SignalFrameState）
+│       │   ├── riscv64/    # riscv64 启动、平台、Sv39 页表、TrapFrame/trap 入口、定时器与信号帧编解码
+│       │   ├── loongarch64/ # loongarch64 启动、平台、四级页表、TrapFrame/trap 入口、定时器与信号帧编解码
 │       │   ├── host/       # 主机回退
 │       │   └── linker/     # 各架构链接脚本
 │       ├── dma.rs          # 静态 DMA 池与 volatile 访问
@@ -87,6 +89,7 @@ sparkle/
 │   ├── src/                # 页分配器、frame-lock/COW 回归、block 正确性与 ext4 冒烟测试；main.rs 为测试内核入口
 │   └── user/               # 内嵌用户态 /init（init.c/init_start.S）与 hello.S 冒烟程序
 ├── syscall-macros/         # 过程宏 crate（syscall_api / syscall 注解注册与分派）
+├── scripts/                # run_official_full_parallel.py：官方全量测试分组并行 runner
 ├── vendor/                 # 离线第三方依赖（含 ext4-view、buddy_system_allocator 等）
 └── kernel/                 # 内核主体（安全 Rust）
     ├── build.rs            # 按架构注入 HAL 链接脚本并嵌入用户态 /init
@@ -95,13 +98,13 @@ sparkle/
         ├── main.rs         # 正常内核入口 kernel_main：初始化文件系统与用户 init，末尾 exit
         ├── logging.rs      # 基于 log 的控制台日志
         ├── panic.rs        # panic handler（打印后主动关机）
-        ├── trap.rs         # 用户 trap 策略与 syscall 分派入口（TrapFrame 布局在 ostd::hal）
+        ├── trap.rs         # 用户 trap 策略（timer 中断、页故障、syscall 分派；TrapFrame 布局在 ostd::hal）
         ├── driver/         # 硬件驱动实现：virtio-blk/net 传输（实现 virtio::Transport）与 DMA 适配
-        ├── fs/             # 文件系统：ext4_view 适配、VFS（含 truncate）、fs_impls（overlay/mem/procfs/devfs/root）；api 模块
+        ├── fs/             # 文件系统：ext4_view、VFS、fs_impls；fd.rs（FileDescription/FdTable/FileObject 与 fd 分派）；api 模块
         ├── mm/             # 内存管理：全局分配器与物理页初始化；api 模块
-        ├── net/            # loopback IPv4/IPv6 TCP/UDP 网络栈与 socket/poll 系统调用；api.rs
-        ├── task/           # TaskManager、SharedSpace/MmState、进程调度、ELF64 与用户栈加载；api 模块
-        ├── hal/            # 硬件抽象 facade（转发 ostd::hal）；api 模块
+        ├── net/            # loopback IPv4/IPv6 TCP/UDP 网络栈、手工 dispatch 与 socket 就绪辅助；api.rs
+        ├── task/           # TaskManager、SharedSpace/MmState、进程调度、信号/SigAction、定时器与 timer 抢占、ELF64/用户栈加载；api 模块
+        ├── hal/            # 硬件抽象 facade（重导出 ostd::hal）；api 模块
         ├── sync/           # 同步原语；api 模块
         └── syscall/        # 系统调用参数类型、中央 dispatch 与宏导出；api 模块
 ```
@@ -113,6 +116,9 @@ make all                # 构建并生成根目录下的 kernel-rv 与 kernel-la
 make run-riscv64        # 在 QEMU 上运行 riscv64 内核
 make run-loongarch64    # 在 QEMU 上运行 loongarch64 内核
 make user-smoke         # 构建并运行 riscv64 用户态 write/getpid/exit 冒烟测试
+make official-test      # 官方测试流程（OFFICIAL_GROUP/OFFICIAL_ARCH 可选）
+make official-full      # 官方全量测试串行流程
+make official-full-parallel JOBS=4 # 官方全量分组并行（OFFICIAL_FULL_PORT_BASE/OFFICIAL_GROUP/OFFICIAL_FULL_TIMEOUT 可选）
 make clean
 ```
 
