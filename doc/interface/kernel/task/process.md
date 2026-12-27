@@ -315,7 +315,7 @@ pub fn process_snapshot() -> Vec<ProcInfo>;
 pub fn process_exists(pid: usize) -> bool;
 ```
 
-- `with_current_process`：锁 `TASK_MANAGER`；未初始化/无当前 pid 对应进程返回 `None`；否则调用 `f(&mut Process)` 返回 `Some(R)`。闭包内禁止阻塞或重入；锁顺序见顶层 README（`TASK_MANAGER -> SharedSpace`；`VFS`/`NET` 可在其之前获取，其中 `NET` 也可先获取 `VFS`）。
+- `with_current_process`：锁 `TASK_MANAGER`；未初始化/无当前 pid 对应进程返回 `None`；否则调用 `f(&mut Process)` 返回 `Some(R)`。闭包内禁止阻塞或重入；锁顺序见顶层 README（`TASK_MANAGER -> SharedSpace`；`NET` 在任务锁之前获取，`RootFs` 组件锁仅 `ProcFs` 路径在任务锁之前获取）。
 - `current_pid`：当前进程 `tgid as isize`，无进程 `EINVAL`；`current_tid`：当前进程 `pid as isize`，无进程 `EINVAL`；`current_ppid`：`ppid as isize`，无进程 `EINVAL`。
 - `set_tid_address(addr)`：锁任务表取当前进程，写 `clear_child_tid = addr`，返回 `Ok(proc.pid as isize)`；无任务/当前进程 `EINVAL`。
 - `current_pid_value`：返回 `state.current`（任务表未初始化 `None`；即使 `procs` 无该 pid 仍返回 `current`）。

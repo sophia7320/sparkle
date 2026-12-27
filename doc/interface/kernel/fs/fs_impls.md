@@ -39,7 +39,7 @@ pub fn install_from_ext4(ext4: ext4_view::Ext4);
 
 ```rust
 pub struct Ext4Overlay {
-    ext4: SingleHart<ext4_view::Ext4>, // 只读底层，经 SingleHart 包装；所有访问在 VFS 锁下
+    ext4: SingleHart<ext4_view::Ext4>, // 只读底层，经 SingleHart 包装；由 RootFs root 组件 Mutex 串行访问
     mem: MemVfs,                       // 可写覆盖层（节点、管道、whiteout 由外层维护）
     whiteouts: BTreeSet<String>,       // 已删除底层路径集合
     map_cache: Mutex<BTreeMap<String, String>>,
@@ -68,7 +68,7 @@ impl Ext4Overlay {
 - `base_list_dir(&self, path) -> Option<Vec<(String,bool)>>`：映射后调用 `ext4.read_dir`，过滤 `.`/`..`，返回 `(name, file_type.is_dir())`；任一目录项读取失败返回 `None`。
 - `materialize_base_file(&mut self, path) -> bool`：覆盖层已有则返回其非目录；否则读取映射后的底层文件内容（失败 false），确保父目录存在，在覆盖层创建文件并 `write_at(0, &data)` 写入全部字节。
 
-`Vfs for Ext4Overlay` 语义：
+`Ext4Overlay` 固有方法语义（由 `RootFs` root 组件 `Mutex` 保护）：
 
 - `exists`: whiteout 为 false；覆盖层存在为 true；否则 `base_exists`。
 - `is_dir`: `combined_is_dir`。
@@ -124,7 +124,7 @@ const PIPE_CAPACITY: usize = 16 * 1024; // 私有
 - `new()`：取 `now = TimeSpec::now()`；插入根 `/`：`is_dir=true, inode=1, mode=0o040755, nlink=2, target=None, atime=mtime=ctime=now`；`pipes` 空；`next_pipe=1`；`next_inode=2`。
 - `resolve_path(path)`：以 `normalize("/", path)` 开始，最多 8 轮迭代；按 `/` 分量解析，遇到节点 `target` 为 `Some` 时把目标（绝对或相对父目录）与剩余路径拼接、重新 `normalize("/", &full)` 后重新解析；8 轮后返回当前 `work`。`resolve_parent_path(path)`：`/` 返回 `/`；否则解析父路径后拼回请求文件名。
 - 私有 `parent_is_dir(path)`：`/` 为真；否则父节点存在且 `is_dir`。
-- `Vfs for MemVfs`：
+- `MemVfs` 固有方法（由 `RootFs` shm/root 组件 `Mutex` 保护）：
   - 文件创建：已存在则 `!is_dir`；父目录必须为目录；新节点 `mode=0o100644, nlink=1, inode=next_inode`；`next_inode` 递增；`atime`/`mtime`/`ctime` 初始化为 `TimeSpec::now()`。目录创建：不存在且父目录为目录；`mode=0o040755, nlink=1`，时间戳初始化为 `TimeSpec::now()`。
   - `unlink`: 仅非目录节点删除，移除节点并将其 `data: Vec<u8>` 与元数据按值移交为 `Some((data, FileMeta))`（不发生数据复制）；`remove_dir`: 拒绝 `/`、非目录、仍有任意键以 `path + "/"` 开头（子树非空）的情况。
   - `rename(old,new)`: `old==new` 返回是否存在；要求 `new` 父目录存在为目录且 `new` 不存在；移除 `old` 节点；把覆盖层中所有以 `old + "/"` 开头的键收集并移除，替换前缀为 `new + "/"` 后重新插入；最后插入 `new` 节点。子树节点被 `clone` 后移动（`VNode: Clone`）。
@@ -150,16 +150,15 @@ pub struct ProcFs; // 单元结构体
 - `is_pid_dir(path)`：`/proc/<pid>` 或 `/proc/self` 且进程存在（`process_exists`）；不含更深路径。
 - `inode_for(path)`：固定 `/proc`=1、`/proc/mounts`=2、`/proc/meminfo`=3、`/proc/uptime`=4；进程文件 `0x10000 + pid * 8 + slot`（`stat=1`、`status=2`、`cmdline=3`，未知 0）。
 
-`Vfs for ProcFs`：
+`ProcFs` 固有方法（由 `RootFs` 的 procfs 组件 `Mutex` 保护）：
 
 - `exists`: `/proc` 或固定文件、进程目录或 `content(path).is_some()`；`is_dir`: `/proc` 或 `is_pid_dir`。
 - `metadata`: 目录返回 `mode=0o040555,nlink=2,size=0`；文件要求 `content` 成功，`mode=0o100444,nlink=1,size=数据长度`；inode 由 `inode_for` 计算；`atime`/`mtime`/`ctime` 均为 `TimeSpec::default()`。
 - `read_file`: `content(path)`（每次重新生成，进程元数据为实时快照）。
-- `write_at`/`unlink` 返回 `None`，`create_file`/`mkdir` 返回 `false`；`truncate` 未覆盖（trait 默认 false）。
+- `write_at` 返回 `None`；`RootFs` 对 `ProcFs` 路由的 `create_file`/`mkdir`/`unlink`/`truncate`/`set_times`/`rename`/`remove_dir` 返回失败。
 - `read_at`: 取 `content` 后私有 `slice_at(data, offset, out)`：偏移越界返回空（0），否则复制 `min(data.len()-offset,out.len())` 字节。
 - `list_dir`: `/proc` 返回 `mounts`、`meminfo`、`uptime` 及所有 `process_snapshot()` 的 pid 目录项（按名称排序去重）；`/proc/<pid>` 若存在该进程且无文件分量则返回 `stat`、`status`、`cmdline`；其他 `None`。
-- 管道：`create_pipe` 返回 `0`；`pipe_write`/`pipe_read`/`pipe_poll` 返回 `None`。
-- 锁：`ProcFs` 方法在 `with_vfs` 的 `VFS` 锁内调用 `process_snapshot`/`process_exists`/`current_pid_value`，形成 `VFS -> TASK_MANAGER` 顺序；不获取 `SharedSpace` 锁。
+- 锁：`ProcFs` 方法由 `RootFs` 的 procfs 组件 `Mutex` 保护，并在该锁内调用 `process_snapshot`/`process_exists`/`current_pid_value`，形成 `ProcFs -> TASK_MANAGER` 顺序；不获取 `SharedSpace` 锁。
 
 ## `DevFs`（`devfs.rs`）
 
@@ -169,13 +168,12 @@ pub struct DevFs; // 单元结构体
 
 私有静态与常量：`URANDOM_COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15)`；`DEV_DIRS = ["/dev", "/dev/misc"]`；`DEV_RTC_PATHS = ["/dev/misc/rtc", "/dev/rtc", "/dev/rtc0"]`；`is_device(path)` 匹配 `/dev/null`、`/dev/zero`、`/dev/random`、`/dev/urandom`、`/dev/tty`、`/dev/console`、`/dev/cpu_dma_latency` 或 RTC 路径；`inode_for` 固定分配 `0x20000..0x2000b`（`/dev`、`/dev/misc`、各设备，`/dev/cpu_dma_latency = 0x2000b`）；`fill_random(out)` 用当前时间微秒与 `URANDOM_COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15)` 混合得到种子（零则替换常量），按 8 字节块做 xorshift64（`<<13`, `>>7`, `<<17`）并以 `to_le_bytes()` 逐字节填充。
 
-`Vfs for DevFs`：
+`DevFs` 固有方法（由 `RootFs` 的 devfs 组件 `Mutex` 保护）：
 
 - `exists`: `DEV_DIRS` 或设备路径；`is_dir`: 仅 `DEV_DIRS`。
 - `metadata`: 目录 `mode=0o040555,nlink=2,size=0`；设备 `mode=0o020666,nlink=1,size=0`（含字符/块设备类型位）；`atime`/`mtime`/`ctime` 均为 `TimeSpec::default()`。
 - `read_file`: 设备路径返回 `Some(Vec::new())`，其他 `None`。
-- `create_file`/`mkdir` 返回 `false`，`unlink` 返回 `None`；`truncate`: `is_device(path)`。
+- `truncate`: `is_device(path)`；`RootFs` 对 `DevFs` 路由的 `create_file`/`mkdir`/`unlink`/`set_times`/`rename`/`remove_dir` 返回失败。
 - `write_at`: 设备路径返回 `Some(data.len())`（丢弃数据），其他 `None`。
 - `read_at`: `/dev/null`、`/dev/tty`、`/dev/console`、`/dev/cpu_dma_latency` 返回 `Some(0)`；`/dev/zero` 把 `out.fill(0)` 并返回 `Some(out.len())`；`/dev/random`、`/dev/urandom` 调用 `fill_random(out)` 并返回 `Some(out.len())`；RTC 路径返回 `Some(0)`；其他 `None`。
 - `list_dir`: `/dev` 返回 `null/zero/random/urandom/tty/console/rtc/rtc0/cpu_dma_latency`（文件）与 `misc`、`shm`（目录）；`/dev/misc` 返回 `rtc`；其他 `None`。
-- 管道：`create_pipe` 返回 `0`；`pipe_write`/`pipe_read`/`pipe_poll` 返回 `None`。

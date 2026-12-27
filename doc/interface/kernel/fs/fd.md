@@ -297,6 +297,6 @@ pub fn select_ready(object: &FileObject, want_read: bool, want_write: bool) -> (
 
 ## 锁、所有权与零成本说明
 
-- 锁顺序：`FileDescription.inner` 可在持有期间调用 `with_vfs`，形成 `FileDescription.inner -> VFS -> TASK_MANAGER`；`FileDescription.inner -> DetachedFile`；`TASK_MANAGER -> FdTable.slots`（进程侧 fd 访问经 `with_current_process`）；`CloseEvents::wake` 在释放任务锁后依次调用 `wake_pipe_*`、按需 `net::with_net` 与 `net::wake_net`。`OPEN_DESCRIPTIONS` 锁与描述内锁不嵌套持有：`detach_path`/`rename_path` 先释放登记表锁再锁 `desc.inner`，描述方法不获取登记表锁；`FdTable.slots` 方法不调用描述/全局锁（除 `FileObject` 克隆不锁描述）。
+- 锁顺序：`FileDescription.inner` 可在持有期间调用 `with_vfs`，形成 `FileDescription.inner -> RootFs 组件锁 -> TASK_MANAGER`（仅 `ProcFs` 路径进入任务表锁）；`FileDescription.inner -> DetachedFile`；`TASK_MANAGER -> FdTable.slots`（进程侧 fd 访问经 `with_current_process`）；`CloseEvents::wake` 在释放任务锁后依次调用 `wake_pipe_*`、按需 `net::with_net` 与 `net::wake_net`。`OPEN_DESCRIPTIONS` 锁与描述内锁不嵌套持有：`detach_path`/`rename_path` 先释放登记表锁再锁 `desc.inner`，描述方法不获取登记表锁；`FdTable.slots` 方法不调用描述/组件锁（除 `FileObject` 克隆不锁描述）。
 - `FileDescription` 所有权由 `Arc` 共享，`File`/`Dir` 槽克隆共享同一描述；`FdTable::fork_clone` 复制槽位（含 `cloexec`）但共享描述/端点 id；`CLONE_FILES` 通过 `share` 共享同一 `Arc<Mutex<Vec<Option<FdSlot>>>>` 槽表。`drain`/`close`/`take_cloexec` 只移除槽所有权，描述在其他共享引用存在时仍存活；脱链通过 `DetachedFile` 的共享 `Arc<Mutex<_>>` 保留未链接数据；`SocketPair` 两端共享 `Arc<AtomicUsize>` 状态标志。
 - 无 `unsafe`；fd 分发不经过动态 trait 对象或运行时表扫描。`FdTable` 以 `Vec<Option<FdSlot>>` 首次适配分配 fd 并受 `RLIMIT_NOFILE` 限制；`FileObject` 克隆为 `Arc` 引用计数增加；路径/脱链读写使用固定栈块（1024/512/256 字节）分块拷贝，不复制完整文件；`poll`/`select` 判定按需查询 VFS/net，不保存额外就绪快照。

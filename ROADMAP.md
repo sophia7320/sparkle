@@ -42,13 +42,13 @@
 - `libctest`：glibc 侧残留 locale/libgcc 等套件环境项，musl 侧 robust 构建返回 `ENOSYS`。
 - `unixbench`：`-icount` 下 guest 时间推进缓慢，300 秒超时在 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前发生。
 - loongarch64 静态 glibc `fwscanf`：上游 glibc 缺陷，非内核实现问题。
-- 其余已知语义限制见 `doc/architecture.md`（单 pending 信号、无 `sigaltstack`/`SA_RESTART`、`mlock*` 占位、解除链接快照非真实 inode 等）。
+- 其余已知语义限制见 `doc/architecture/limits.md`（单 pending 信号、无 `sigaltstack`/`SA_RESTART`、`mlock*` 占位、解除链接快照非真实 inode 等）。
 
 ### 后续阶段
 
 1. 收敛 `libctest` 的套件/环境相关项并推进 `unixbench` 的慢速超时问题，继续扩展其余官方测试集覆盖。
 2. 真实 inode 引用与硬链接语义（替换解除链接文件的路径键控快照），`virtio-net` 收发接入真实网络栈。
-3. 持久化文件系统写入、多核调度等能力扩展（当前限制见 `doc/architecture.md`）。
+3. 持久化文件系统写入、多核调度等能力扩展（当前限制见 `doc/architecture/limits.md`）。
 
 ## 实现约束
 

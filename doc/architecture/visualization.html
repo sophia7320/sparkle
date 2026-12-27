@@ -677,7 +677,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
         <div class="stat"><div class="num">256<small>MiB</small></div><div class="label">默认物理页池；内容页帧锁表容量与之匹配</div></div>
       </div>
 
-      <div class="sub-head"><h3>设计原则</h3><span class="hint">与 doc/architecture.md 一致</span></div>
+      <div class="sub-head"><h3>设计原则</h3><span class="hint">与 <a href="README.md">架构文档</a> 一致</span></div>
       <div class="cards cards-5">
         <div class="info-card"><h4>框内核边界</h4><p><code>ostd/</code> 封装启动、架构相关代码、硬件访问与全部 <code>unsafe</code>；<code>kernel/</code> 及后续组件只使用安全 Rust。</p></div>
         <div class="info-card"><h4>no_std · no_main</h4><p>内核与库均为 <code>no_std</code>；入口符号 <code>_start</code> 位于 <code>ostd</code> 的 <code>global_asm!</code>，初始化栈后调用 <code>kernel_main</code>。</p></div>
@@ -716,7 +716,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
             <div class="limit-item"><span class="li-marker"></span><div><h4>虚存边界</h4><p>文件映射急切复制全部内容（含已 unlink 的 <code>DetachedFile</code> 快照）；不支持文件 <code>MAP_SHARED</code> 写回、swap、按需文件缺页或 <code>mremap</code>；<code>brk</code> 缩小不解除已映射页。SysV 共享内存仅实现 <code>shmget</code> / <code>shmctl</code>（仅 <code>IPC_RMID</code>）/ <code>shmat</code> / <code>shmdt</code>，无 <code>IPC_STAT</code>/权限/attach 计数，单段上限 <code>MAX_SINGLE_ALLOC_BYTES</code>（固定 20 MiB），挂接时急切映射全部零页帧。</p></div></div>
             <div class="limit-item"><span class="li-marker"></span><div><h4>loopback 网络与 poll 边界</h4><p>仅进程内 IPv4/IPv6 TCP/UDP，无 ICMP、raw socket、路由或网卡收发；<code>ppoll</code>/<code>pselect6</code> 不处理 sigmask 与 except 监控，普通文件等 fd 对请求的读写即视为就绪；socket 选项为常见子集。</p></div></div>
             <div class="limit-item"><span class="li-marker"></span><div><h4>virtio-net 未接入网络栈</h4><p><code>probe_net()</code> 完成设备探测、特性协商（MAC/STATUS/VERSION_1）、收发队列配置与 MAC 读取；不执行包收发，也未接入 <code>kernel/src/net</code>。</p></div></div>
-            <div class="limit-item"><span class="li-marker"></span><div><h4>ELF 与平台边界</h4><p>ELF 使用固定装载基址与单个 <code>PT_INTERP</code> 解释器，并为每个新地址空间映射 <code>SIGRETURN_TRAMPOLINE_VA</code> 的 R+X trampoline 页；路径上限 256 字节、argv 上限 32 项；无形式化验证；host 目标仅为桩实现。</p></div></div>
+            <div class="limit-item"><span class="li-marker"></span><div><h4>ELF 与平台边界</h4><p>ELF 使用固定装载基址与单个 <code>PT_INTERP</code> 解释器，并为每个新地址空间映射 <code>SIGRETURN_TRAMPOLINE_VA</code> 的 R+X trampoline 页；路径/字符串上限 256 字节、argv/envp 各最多 255 项；主线不含 Verus 规格/产物；host 目标仅为桩实现。</p></div></div>
           </div>
         </div>
       </div>
@@ -1019,7 +1019,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
       </div>
       <div class="callout">
         <h4>接口契约文档</h4>
-        <p>结构体、trait、公开方法、锁与内存序规则、不变量、<code>unsafe</code> 信任边界及零成本说明见 <a href="interface/README.md">interface/README.md</a>；地址空间与通用页表见 <a href="interface/ostd/mm/address_space.md">interface/ostd/mm/address_space.md</a>，HAL 页表编码后端契约见 <a href="interface/ostd/hal/paging.md">interface/ostd/hal/paging.md</a>；内核接口索引、信号/定时器与 fd 契约见 <a href="interface/kernel/README.md">interface/kernel/README.md</a>、<a href="interface/kernel/task/process.md">interface/kernel/task/process.md</a> 与 <a href="interface/kernel/fs/api.md">interface/kernel/fs/api.md</a>。</p>
+        <p>结构体、trait、公开方法、锁与内存序规则、不变量、<code>unsafe</code> 信任边界及零成本说明见 <a href="../interface/README.md">interface/README.md</a>；地址空间与通用页表见 <a href="../interface/ostd/mm/address_space.md">interface/ostd/mm/address_space.md</a>，HAL 页表编码后端契约见 <a href="../interface/ostd/hal/paging.md">interface/ostd/hal/paging.md</a>；内核接口索引、信号/定时器与 fd 契约见 <a href="../interface/kernel/README.md">interface/kernel/README.md</a>、<a href="../interface/kernel/task/process.md">interface/kernel/task/process.md</a> 与 <a href="../interface/kernel/fs/api.md">interface/kernel/fs/api.md</a>。</p>
       </div>
 
       <div class="sub-head"><h3>分层约束要点</h3><span class="hint">声明式边界</span></div>
@@ -1066,7 +1066,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
       </div>
       <div class="callout">
         <h4>AddressSpace、PageTable 与 PagingArch 的分工</h4>
-        <p><code>AddressSpace</code>（<code>PageTable</code> 为其类型别名）定义在 <code>ostd/src/mm/address_space/table.rs</code>：持有 <code>root: RootPageNumber</code> 与 <code>tables: Vec&lt;TablePage&gt;</code>，负责通用页表遍历、用户页映射、权限更新、COW、<code>fork</code>、内容页帧锁与闭包式用户访问，并在每次映射修改后刷新 TLB。<code>PagingArch</code> 定义在 <code>ostd/src/mm/address_space/paging.rs</code>（crate 内部 trait）：仅约定 <code>SUPPORTED</code>、<code>LEVELS</code>、PTE 编解码/权限位/写位清除与 <code>map_kernel</code> 钩子；当前平台以 <code>crate::hal::paging::Arch</code> 静态实现，无虚表或运行时架构分支。<code>fork</code> 后父子双方的每个用户页均清除硬件写位并标记 <code>cow = true</code>，只读页保留 <code>writable = false</code> 语义。详见 <a href="interface/ostd/mm/address_space.md">interface/ostd/mm/address_space.md</a> 与 <a href="interface/ostd/hal/paging.md">interface/ostd/hal/paging.md</a>。</p>
+        <p><code>AddressSpace</code>（<code>PageTable</code> 为其类型别名）定义在 <code>ostd/src/mm/address_space/table.rs</code>：持有 <code>root: RootPageNumber</code> 与 <code>tables: Vec&lt;TablePage&gt;</code>，负责通用页表遍历、用户页映射、权限更新、COW、<code>fork</code>、内容页帧锁与闭包式用户访问，并在每次映射修改后刷新 TLB。<code>PagingArch</code> 定义在 <code>ostd/src/mm/address_space/paging.rs</code>（crate 内部 trait）：仅约定 <code>SUPPORTED</code>、<code>LEVELS</code>、PTE 编解码/权限位/写位清除与 <code>map_kernel</code> 钩子；当前平台以 <code>crate::hal::paging::Arch</code> 静态实现，无虚表或运行时架构分支。<code>fork</code> 后父子双方的每个用户页均清除硬件写位并标记 <code>cow = true</code>，只读页保留 <code>writable = false</code> 语义。详见 <a href="../interface/ostd/mm/address_space.md">interface/ostd/mm/address_space.md</a> 与 <a href="../interface/ostd/hal/paging.md">interface/ostd/hal/paging.md</a>。</p>
       </div>
     </section>
 
@@ -1224,11 +1224,11 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
   <div class="wrap footer-inner">
     <div>sparkle 架构可视化 · 单文件离线页面，无外部脚本、字体或网络资源。内容以当前源码与声明式文档为准。</div>
     <div class="footer-links">
-      <a href="architecture.md">architecture.md</a>
-      <a href="interface/README.md">interface/README.md</a>
-      <a href="build.md">build.md</a>
-      <a href="../README.md">README.md</a>
-      <a href="../ROADMAP.md">ROADMAP.md</a>
+      <a href="README.md">架构文档索引</a>
+      <a href="../interface/README.md">interface/README.md</a>
+      <a href="../build.md">build.md</a>
+      <a href="../../README.md">README.md</a>
+      <a href="../../ROADMAP.md">ROADMAP.md</a>
     </div>
   </div>
 </footer>
@@ -1364,7 +1364,7 @@ const NODES = {
     summary: 'ostd::sync 提供自旋 RwLock<T>、Mutex<T> 与 SingleHart<T>。SingleHart 用于标记只在单 hart 执行流中持有、并通过外部锁串行化的非 Send 值，例如 ext4_view::Ext4。',
     files: ['ostd/src/sync.rs'],
     duties: [
-      '提供自旋 RwLock 与 Mutex，用于帧缓存、页表页、内容页帧锁表、全局 VFS 与网络状态等。',
+      '提供自旋 RwLock 与 Mutex，用于帧缓存、页表页、内容页帧锁表、RootFs 组件锁与网络状态等。',
       '提供 SingleHart<T>，承载非 Send 的只读 EXT4 句柄，并在 Ext4Overlay 中配合互斥锁串行化访问。'
     ],
     interfaces: ['ostd::sync::{RwLock, Mutex, SingleHart}。'],
@@ -1767,22 +1767,22 @@ const NODES = {
       'fs::fd 导出 FdTable、FileObject、FileDescription、CloseEvents 与 fd 分派辅助；fs::api 在 unlink/rename 后调用 fd::detach_path/rename_path。',
       '挂载失败或无块设备时记录日志并返回；init 失败不阻止 kernel_main 继续进入 run_init，但后续加载 /init 失败会 exit(1)。'
     ],
-    interfaces: ['fs::{init, mount, vfs, fd}；fs::vfs 全局挂载与 Vfs trait；fs::fs_impls 具体实现；fs::api 41 个处理函数（40 个独立编号，含 Socket 198 包装）。'],
+    interfaces: ['fs::{init, mount, vfs, fd}；fs::vfs 一次性全局挂载与 Vfs trait；fs::fs_impls 具体实现；fs::api 41 个处理函数（Socket 198 与 net 共享）。'],
     limits: ['写入只保存在内存 overlay，不回写块设备，重启丢失；无真实挂载表；FdSeam 以路径/DetachedFile 快照建模，无真实 inode 引用计数。']
   },
   'kernel-vfs-trait': {
     title: 'Vfs trait 与全局挂载', kind: 'kernel VFS', layerLabel: 'kernel', tab: 'kernel',
     status: '已实现', statusKind: 'ok',
-    short: 'Vfs trait（含 truncate/pipe_poll）、FileMeta/PipePoll 与全局 Mutex<Option<Box<dyn Vfs>>>。',
-    summary: 'vfs.rs 定义 Vfs trait 与全局挂载点 Mutex<Option<Box<dyn Vfs>>>，由 with_vfs 访问；normalize 统一路径规范化。trait 覆盖存在性、目录判断、元数据、文件读写、创建/删除/重命名、目录遍历與管道操作。',
+    short: 'Vfs trait（全部 &self，Send + Sync）、一次性 spin::Once 挂载与 RootFs 组件锁。',
+    summary: 'vfs.rs 定义 Vfs trait 与一次性全局挂载点 spin::Once<Box<dyn Vfs>>，由无锁 with_vfs 访问；normalize 统一路径规范化。RootFs 将 root、procfs、devfs、shm 放入独立 Mutex，按路径路由只锁对应组件；trait 覆盖存在性、目录判断、元数据、文件读写、创建/删除/重命名、目录遍历与管道操作。',
     files: ['kernel/src/fs/vfs.rs'],
     duties: [
       'Vfs 操作：exists、is_dir、metadata、read_file、create_file、mkdir、unlink（返回移交的 Option<(Vec<u8>, FileMeta)>）、rename、remove_dir、write_at、truncate、read_at、list_dir。',
       '管道操作：create_pipe、pipe_write、pipe_read、pipe_poll（返回 PipePoll { readable, writable } 非消费式就绪快照）。',
       'FileMeta { inode, size, mode, nlink } 与 normalize(cwd, path) 路径规范化。',
-      'install(vfs) 与 with_vfs 访问全局挂载点。'
+      'install(vfs) 通过 call_once 安装一次；with_vfs 读取一次性全局对象，不持全局锁。'
     ],
-    interfaces: ['pub trait Vfs: Send；with_vfs、normalize、install；PipePoll。'],
+    interfaces: ['pub trait Vfs: Send + Sync（方法均 &self）；with_vfs、normalize、install；PipePoll。'],
     notes: ['具体文件系统实现位于 fs_impls：RootFs、Ext4Overlay、MemVfs、ProcFs、DevFs。fs/api.rs 在 unlink 成功且路径存在打开描述时使用 Vfs::unlink 移交的数据调用 fd::detach_path，在 rename 成功后调用 fd::rename_path 更新打开描述存储路径。']
   },
   'kernel-ext4': {
@@ -1811,7 +1811,7 @@ const NODES = {
       '路径解析：/bin、/lib、/lib64、/usr/lib、/usr/lib64 到套件目录（/glibc 或 /musl）的别名映射，及 /bin/* 到套件 busybox 的回退。',
       '支持 create/mkdir/unlink/rename/remove_dir/write_at/truncate/read_at/list_dir 与 pipe 操作透传。'
     ],
-    interfaces: ['实现 Vfs trait；RootFs 将非 /proc、/dev 路径路由到此层。'],
+    interfaces: ['Ext4Overlay 固有方法；由 RootFs root 互斥锁保护，路由非 /proc、/dev 路径。'],
     limits: ['所有写入保存在内存，重启丢失；未实现块粒度磁盘同步与真实 inode 分配策略。']
   },
   'kernel-rootfs': {
@@ -1823,7 +1823,7 @@ const NODES = {
     duties: [
       'route(path) 判定 /proc、/dev 与其余路径。',
       'install_from_ext4(ext4) 创建 Ext4Overlay、ProcFs、DevFs 并安装为全局 VFS。',
-      '实现 Vfs trait 并将管道操作转发到 Ext4Overlay/MemVfs。'
+      'RootFs 实现 Vfs，持有 root/procfs/devfs/shm 独立 Mutex，管道操作路由到 MemVfs。'
     ],
     interfaces: ['pub fn install_from_ext4(ext4: ext4_view::Ext4)；实现 Vfs。'],
     notes: ['目录列表在根目录追加 proc、dev；/proc/self 由 ProcFs 解析为当前 pid。']
@@ -1839,7 +1839,7 @@ const NODES = {
       '管道队列 VecDeque<u8>，每管道容量 16 KiB；pipe_poll 非消费式查询可读/可写。',
       '作为 Ext4Overlay 的可写层，承载物化后的文件与新建项。'
     ],
-    interfaces: ['实现 Vfs；被 Ext4Overlay 与 RootFs 使用。'],
+    interfaces: ['MemVfs 固有方法与管道队列；由 RootFs shm/root 互斥锁保护。'],
     notes: ['不分配真实磁盘 inode；文件元数据 inode 采用路径哈希等轻量策略（Ext4Overlay 基础文件）。']
   },
   'kernel-procfs': {
@@ -1852,7 +1852,7 @@ const NODES = {
       '解析与按需生成 /proc 下固定文件与进程条目。',
       '列出根 /proc 与进程子目录；读取 cmdline 等按当前任务状态生成内容。'
     ],
-    interfaces: ['实现 Vfs trait；由 RootFs 路由。']
+    interfaces: ['ProcFs 固有方法；由 RootFs procfs 互斥锁保护，读取任务表时形成 ProcFs -> TASK_MANAGER。']
   },
   'kernel-devfs': {
     title: 'DevFs · 固定设备表', kind: 'kernel 文件系统', layerLabel: 'kernel', tab: 'kernel',
@@ -1865,7 +1865,7 @@ const NODES = {
       '设备 fstat/stat 报告对应字符设备 rdev 主次设备号。',
       'RTC 设备 ioctl(RTC_RD_TIME) 返回换算后的 rtc_time 结构。'
     ],
-    interfaces: ['实现 Vfs trait；由 RootFs 将 /dev 前缀路由到此。'],
+    interfaces: ['DevFs 固有方法；由 RootFs devfs 互斥锁保护并将 /dev 前缀路由到此。'],
     limits: ['/dev/urandom 为伪随机 xorshift 源，非密码学安全熵源；无真实字符设备驱动。']
   },
   'kernel-fs-fd': {
@@ -2364,7 +2364,7 @@ const FLOWS = [
       },
       {
         title: '全局挂载入口', sub: 'with_vfs → RootFs', node: 'kernel-vfs-trait',
-        text: 'with_vfs 通过全局 spin::Lazy<Mutex<Option<Box<dyn Vfs>>>> 挂载点访问根文件系统；fs::init() 在挂载 EXT4 后调用 install_from_ext4 安装 RootFs。',
+        text: 'with_vfs 通过一次性 spin::Once<Box<dyn Vfs>> 读取根文件系统，不持有全局锁；fs::init() 在挂载 EXT4 后调用 install_from_ext4 安装 RootFs，RootFs 按路径锁独立组件。',
         files: ['kernel/src/fs/vfs.rs', 'kernel/src/fs/mod.rs', 'kernel/src/fs/fs_impls/root.rs']
       },
       {

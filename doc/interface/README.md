@@ -1,6 +1,6 @@
 # 接口文档
 
-本目录按 crate 与源码目录组织，声明 `sparkle` 非内核 crate 的稳定接口与内部契约：结构体字段、trait、公开方法/函数、错误类型、锁与内存序规则、`unsafe`/信任边界及零成本说明。行为与设计背景见 [../architecture.md](../architecture.md)。
+本目录按 crate 与源码目录组织，声明 `sparkle` 非内核 crate 的稳定接口与内部契约：结构体字段、trait、公开方法/函数、错误类型、锁与内存序规则、`unsafe`/信任边界及零成本说明。行为与设计背景见 [../architecture/README.md](../architecture/README.md)。
 
 ## 约定
 

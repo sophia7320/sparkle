@@ -13,7 +13,7 @@ sparkle 是一个用 Rust 编写的现代类 Linux 操作系统，面向操作�
 
 ## 当前状态
 
-已完成双架构（riscv64/loongarch64）内核与用户态执行路径：框内核基础设施、多级页表与 trap、supervisor timer 中断与用户态定时抢占、可配置内核堆/物理页池/帧缓存/DMA 池、页表页锁与内容页帧锁、COW 只读保护与需求分页匿名 `mmap`、`TaskManager` 单 hart 调度与 clone/fork/execve/wait4、线程共享地址空间与生命周期、信号（`rt_sigaction`/`rt_sigprocmask`/`rt_sigreturn`、`rt_sigframe` 与 trampoline、`SIGSEGV`/`SIGCHLD`/`SIGALRM`）、`ITIMER_REAL` 间隔定时器与阻塞等待 `EINTR`、futex、`ppoll`/`pselect6` 就绪与超时、有界管道与 socketpair、loopback IPv4/IPv6 TCP/UDP 网络栈（`iperf` 6/6）、共享 `FileDescription`/`FdTable`/`FileObject` 的 fd 层与解除链接文件快照保留、EXT4 只读挂载与内存 overlay（含 `/usr/lib`/`/usr/lib64` 映射）/procfs/devfs（`/dev/urandom`、`/tmp`、`O_TRUNC`、`O_TMPFILE`）VFS、virtio-blk MMIO/PCI 驱动与 virtio-net 设备基础（未接入网络栈）、注解式与手工 syscall 框架及 109 个已注册系统调用，以及内嵌 `/init` 测试驱动与官方全量并行 runner；包含 frame-lock/COW 回归测试。当前官方测试通过 `busybox`、`lua`、`libcbench`、`iperf`、`iozone`、`netperf`、`lmbench`、`cyclictest`；`basic`（`test_pipe` 输出交错）、`libctest`（`rt_sigtimedwait` 未注册、`wait4` 状态位域不完整）与 `unixbench`（`execl` envp 触发 `EFAULT`，`-icount` 下 300 秒超时发生在 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前）仍未通过；loongarch64 静态 glibc `fwscanf` 为上游缺陷。已知限制包括单 hart 无 SMP/内核抢占、信号无排队且无 `sigaltstack`/`rt_sigtimedwait`、解除链接保留为路径键控内存快照而非真实 inode 引用、文件系统写入仅保存在内存 overlay。详细设计见 [doc/architecture.md](doc/architecture.md)，阶段进度见 [ROADMAP.md](ROADMAP.md)。
+已完成双架构（riscv64/loongarch64）内核与用户态执行路径：框内核基础设施、多级页表与 trap、supervisor timer 用户态抢占、可配置内核堆/物理页池/帧缓存/DMA 池、页表页锁与内容页帧锁、COW 与需求分页匿名 `mmap`、`TaskManager` 单 hart 调度与 clone/fork/execve/wait4、线程共享地址空间与生命周期、信号（`rt_sigaction`/`rt_sigprocmask`/`rt_sigsuspend`/`rt_sigreturn`、`rt_sigframe` 与 trampoline）、`ITIMER_REAL` 定时器与阻塞等待 `EINTR`、futex、`ppoll`/`pselect6`、有界管道与 socketpair、loopback IPv4/IPv6 TCP/UDP（`iperf` 6/6）、共享 `FileDescription`/`FdTable`/`FileObject` 与 `DetachedFile` 快照、EXT4 只读挂载与内存 overlay、procfs/devfs、virtio-blk MMIO/PCI 与 virtio-net 探测、注解式与手工 syscall 框架、内嵌 `/init` 测试驱动与全量/并行 runner。两架构单次启动全量 glibc 11 组均自然关机；`glibc libctest` 保留 36 个已知基线/环境失败。详细设计见 [doc/architecture/README.md](doc/architecture/README.md)，阶段进度见 [ROADMAP.md](ROADMAP.md)，已知限制见 [doc/architecture/limits.md](doc/architecture/limits.md)。
 
 ## 快速开始
 
@@ -40,11 +40,12 @@ make official-full-parallel # 官方全量分组并行（JOBS/OFFICIAL_GROUP/OFF
 - `tests/`：独立自测 crate（`sparkle-tests`），提供自测库与 `sparkle-test-kernel` 测试内核二进制，包含页分配器、frame-lock/COW 回归、block/ext4 测试，以及内嵌 `/init` 源码与 `hello.S` 用户态冒烟程序；测试内核链接 `sparkle-kernel` 与 `sparkle-tests`，不参与普通内核启动
 - `vendor/`：离线第三方依赖
 
-详细设计见 [doc/architecture.md](doc/architecture.md)。
+详细设计见 [doc/architecture/README.md](doc/architecture/README.md)，按设计原则、组件、启动、HAL、内存、任务、文件系统、系统调用、网络与验证分主题组织。
 
 ## 文档
 
-- [doc/architecture.md](doc/architecture.md)：架构、内存与需求分页、进程与文件系统、loopback 网络栈、系统调用覆盖、硬件抽象与当前限制
+- [doc/architecture/README.md](doc/architecture/README.md)：架构总览与分主题导航（设计原则、组件划分、启动、HAL、内存、任务、文件系统、系统调用、网络、验证与限制）
+- [doc/architecture/visualization.html](doc/architecture/visualization.html)：单文件离线交互式架构可视化
 - [doc/build.md](doc/build.md)：工具链、构建期配置、构建与调试目标、官方测试流程与评测约束
 - [ROADMAP.md](ROADMAP.md)：阶段目标与里程碑
 - [AGENTS.md](AGENTS.md)：开发约束与协作规范

@@ -62,7 +62,8 @@ sparkle/
 ├── Makefile                # 构建与 QEMU 运行入口
 ├── ROADMAP.md              # 阶段目标与子里程碑进度
 ├── doc/                    # 声明式项目文档（由独立文档 agent 管理，索引见 doc/README.md）
-│   ├── architecture.md     # 架构与模块划分
+│   ├── architecture/       # 架构主题文档：README、principles、components、boot、hal/、memory/、task/、fs/、syscalls、network、testing、limits、visualization.html
+│   ├── interface/          # 按 crate 与源码目录组织的接口契约
 │   └── build.md            # 构建、运行与评测约束
 ├── ostd/                   # 操作系统标准库（全部 unsafe 所在处）
 │   └── src/

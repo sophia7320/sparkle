@@ -181,6 +181,6 @@
 
 ## 锁与零成本说明
 
-- `with_vfs` 闭包持有全局 `VFS` 锁（可经 `ProcFs` 进入 `TASK_MANAGER`）；`fd::*` 操作在释放 `TASK_MANAGER` 后访问 `FileDescription`（锁顺序见 `fd.md`）；`unlinkat`/`renameat` 在 `with_vfs` 释放后调用 `fd::detach_path`/`rename_path`；`getdents64` 持有任务锁期间调用 `SharedSpace::with_user_write`（`TASK_MANAGER -> SharedSpace`），之后在锁外 `desc.advance`。
+- `with_vfs` 本身不持有全局锁；`RootFs` 按路径取得的组件锁在组件调用期间持有（`ProcFs` 锁内可进入 `TASK_MANAGER`）；`fd::*` 操作在释放 `TASK_MANAGER` 后访问 `FileDescription`（锁顺序见 `fd.md`）；`unlinkat`/`renameat` 在 `with_vfs` 返回后调用 `fd::detach_path`/`rename_path`；`getdents64` 持有任务锁期间调用 `SharedSpace::with_user_write`（`TASK_MANAGER -> SharedSpace`），之后在锁外 `desc.advance`。
 - fd 操作、poll/select 就绪均通过 `fs::fd` 转发；槽表、打开文件描述与就绪判定类型见 `fd.md`。
 - 零成本：`dispatch` 为宏生成的编译期 `match`；`fd::current_object`/`FdTable` 只做槽表查询与 `FileObject` 克隆（`Arc` 计数），无动态 trait 分派或额外全局表扫描；stat/statfs/statx/ioctl 使用固定栈缓冲；`pselect6`/`ppoll` 使用 Vec 位图或条目缓冲并有 `4096` fd 上限。
