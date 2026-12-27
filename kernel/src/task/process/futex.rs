@@ -187,10 +187,10 @@ pub(super) fn futex_wake_addr(addr: usize, count: usize) -> SyscallResult {
             proc.futex_addr = 0;
             proc.futex_deadline_ms = 0;
             proc.wake_grace = 4;
-            if !net_wait {
-                if let Some(ctx) = proc.ctx.as_deref_mut() {
-                    ctx.set_syscall_return(0);
-                }
+            if net_wait {
+                super::pipe::note_net_poll_wake();
+            } else if let Some(ctx) = proc.ctx.as_deref_mut() {
+                ctx.set_syscall_return(0);
             }
         }
         state.enqueue(pid);
@@ -255,6 +255,7 @@ pub fn block_retry_until(deadline_ms: u64) -> SyscallResult {
             ctx.rewind_sepc(4);
         }
     });
+    super::pipe::note_net_poll_wait();
     Ok(0)
 }
 
@@ -298,5 +299,6 @@ pub fn block_waiting_poll() -> bool {
     if let Some(ctx) = proc.ctx.as_deref_mut() {
         ctx.rewind_sepc(4);
     }
+    super::pipe::note_net_poll_wait();
     true
 }

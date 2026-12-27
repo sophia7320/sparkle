@@ -246,6 +246,7 @@ fn resume_process_locked(
     pid: usize,
     frame: &mut TrapFrame,
     closed: &mut CloseEvents,
+    retired_space: &mut Option<SharedSpace>,
 ) -> bool {
     let Some(proc) = find_proc_mut(state, pid) else {
         log::error!("scheduler: selected process {pid} missing");
@@ -259,9 +260,7 @@ fn resume_process_locked(
     if let Some(space) = proc.space.as_ref() {
         space.activate();
     }
-    if let Some(space) = state.deferred_space.take() {
-        drop(space);
-    }
+    *retired_space = state.deferred_space.take();
     let alive = deliver_pending_locked(state, pid, frame, closed);
     if alive {
         if let Some(proc) = find_proc_mut(state, pid) {
@@ -341,14 +340,16 @@ pub fn handle_timer_interrupt(frame: &mut TrapFrame) {
         }
         if let Some(pid) = next_pid {
             let mut closed = CloseEvents::default();
+            let mut retired_space = None;
             let alive = {
                 let mut guard = TASK_MANAGER.lock();
                 let Some(state) = guard.as_mut() else {
                     log::error!("scheduler: task manager missing");
                     crate::hal::exit(1)
                 };
-                resume_process_locked(state, pid, frame, &mut closed)
+                resume_process_locked(state, pid, frame, &mut closed, &mut retired_space)
             };
+            drop(retired_space);
             closed.wake();
             if alive {
                 rearm_timer();
@@ -504,14 +505,16 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
         }
         if let Some(pid) = next_pid {
             let mut closed = CloseEvents::default();
+            let mut retired_space = None;
             let alive = {
                 let mut guard = TASK_MANAGER.lock();
                 let Some(state) = guard.as_mut() else {
                     log::error!("scheduler: task manager missing");
                     crate::hal::exit(1)
                 };
-                resume_process_locked(state, pid, frame, &mut closed)
+                resume_process_locked(state, pid, frame, &mut closed, &mut retired_space)
             };
+            drop(retired_space);
             closed.wake();
             if alive {
                 rearm_timer();

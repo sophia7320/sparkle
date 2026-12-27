@@ -1,3 +1,4 @@
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -60,6 +61,47 @@ impl FileObject {
             _ => {}
         }
     }
+}
+
+/// Global live endpoint counts per pipe/socket token: [writers, readers].
+static PIPE_ENDPOINTS: Mutex<BTreeMap<usize, [isize; 2]>> = Mutex::new(BTreeMap::new());
+
+fn adjust_endpoint(map: &mut BTreeMap<usize, [isize; 2]>, id: usize, slot: usize, delta: isize) {
+    let counts = map.entry(id).or_insert([0, 0]);
+    counts[slot] += delta;
+    if counts[0] <= 0 && counts[1] <= 0 {
+        map.remove(&id);
+    }
+}
+
+fn adjust_object_endpoints(object: &FileObject, delta: isize) {
+    let mut map = PIPE_ENDPOINTS.lock();
+    match object {
+        FileObject::PipeWrite(id) => adjust_endpoint(&mut map, *id, 0, delta),
+        FileObject::PipeRead(id) => adjust_endpoint(&mut map, *id, 1, delta),
+        FileObject::Socket(token) => adjust_endpoint(&mut map, *token, 0, delta),
+        FileObject::SocketPair {
+            read_id, write_id, ..
+        } => {
+            adjust_endpoint(&mut map, *read_id, 1, delta);
+            adjust_endpoint(&mut map, *write_id, 0, delta);
+        }
+        _ => {}
+    }
+}
+
+pub fn pipe_has_writer(id: usize) -> bool {
+    PIPE_ENDPOINTS
+        .lock()
+        .get(&id)
+        .is_some_and(|counts| counts[0] > 0)
+}
+
+pub fn pipe_has_reader(id: usize) -> bool {
+    PIPE_ENDPOINTS
+        .lock()
+        .get(&id)
+        .is_some_and(|counts| counts[1] > 0)
 }
 
 /// Wakeups and socket cleanup produced by closing descriptors; apply after
@@ -140,6 +182,9 @@ impl FdTable {
     /// Creates an independent fd table (fork) whose slots share descriptions.
     pub fn fork_clone(&self) -> Self {
         let slots = self.slots.lock().clone();
+        for slot in slots.iter().flatten() {
+            adjust_object_endpoints(&slot.object, 1);
+        }
         Self {
             slots: Arc::new(Mutex::new(slots)),
         }
@@ -171,6 +216,7 @@ impl FdTable {
         let mut slots = self.slots.lock();
         let upper = core::cmp::min(slots.len(), limit);
         if let Some(index) = (min..upper).find(|&index| slots[index].is_none()) {
+            adjust_object_endpoints(&object, 1);
             slots[index] = Some(FdSlot::new(object, cloexec));
             return Ok(index);
         }
@@ -181,6 +227,7 @@ impl FdTable {
         let needed = index + 1 - slots.len();
         slots.try_reserve(needed).map_err(|_| Errno::ENOMEM)?;
         slots.resize(index + 1, None);
+        adjust_object_endpoints(&object, 1);
         slots[index] = Some(FdSlot::new(object, cloexec));
         Ok(index)
     }
@@ -251,9 +298,15 @@ impl FdTable {
             slots.try_reserve(needed).map_err(|_| Errno::ENOMEM)?;
             slots.resize(fd + 1, None);
         }
-        Ok(slots[fd]
+        adjust_object_endpoints(&object, 1);
+        let replaced = slots[fd]
             .replace(FdSlot::new(object, cloexec))
-            .map(|slot| slot.object))
+            .map(|slot| slot.object);
+        drop(slots);
+        if let Some(old) = replaced.as_ref() {
+            adjust_object_endpoints(old, -1);
+        }
+        Ok(replaced)
     }
 
     /// Installs `object` at `fd` with `FD_CLOEXEC` cleared, returning the replaced slot if any.
@@ -262,20 +315,30 @@ impl FdTable {
     }
 
     pub fn close(&self, fd: usize) -> Option<FileObject> {
-        self.slots
+        let object = self
+            .slots
             .lock()
             .get_mut(fd)?
             .take()
-            .map(|slot| slot.object)
+            .map(|slot| slot.object);
+        if let Some(object) = object.as_ref() {
+            adjust_object_endpoints(object, -1);
+        }
+        object
     }
 
     pub fn drain(&self) -> Vec<FileObject> {
-        self.slots
+        let objects: Vec<FileObject> = self
+            .slots
             .lock()
             .drain(..)
             .flatten()
             .map(|slot| slot.object)
-            .collect()
+            .collect();
+        for object in &objects {
+            adjust_object_endpoints(object, -1);
+        }
+        objects
     }
 
     pub fn take_cloexec(&self) -> Vec<FileObject> {
@@ -287,6 +350,9 @@ impl FdTable {
                     closed.push(entry.object);
                 }
             }
+        }
+        for object in &closed {
+            adjust_object_endpoints(object, -1);
         }
         closed
     }

@@ -1,13 +1,27 @@
 //! Pipe wait queues and wakeup notifications.
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use ostd::mm::UserAddr;
 
+use crate::fs::fd::{pipe_has_reader, pipe_has_writer};
 use crate::fs::vfs::with_vfs;
 use crate::syscall::Errno;
 
-use super::{ProcState, TASK_MANAGER, find_proc_mut};
+use super::{ProcState, TASK_MANAGER, TaskManager, find_proc, find_proc_mut};
+
+static NET_POLL_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn note_net_poll_wait() {
+    NET_POLL_WAITERS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(super) fn note_net_poll_wake() {
+    let _ = NET_POLL_WAITERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        Some(value.saturating_sub(1))
+    });
+}
 
 pub struct PipeWait {
     pub id: usize,
@@ -17,14 +31,7 @@ pub struct PipeWait {
 }
 
 pub fn has_pipe_writer(id: usize) -> bool {
-    let guard = TASK_MANAGER.lock();
-    let Some(state) = guard.as_ref() else {
-        return false;
-    };
-    state
-        .procs
-        .values()
-        .any(|proc| proc.state != ProcState::Zombie && proc.fds.has_writer(id))
+    pipe_has_writer(id)
 }
 
 /// Marks the current process waiting for data from a pipe.
@@ -47,18 +54,12 @@ pub fn wait_pipe_read(id: usize, addr: UserAddr, len: usize) -> bool {
         len,
         write: false,
     });
+    state.register_pipe_waiter(current, id, false);
     true
 }
 
 pub fn has_pipe_reader(id: usize) -> bool {
-    let guard = TASK_MANAGER.lock();
-    let Some(state) = guard.as_ref() else {
-        return false;
-    };
-    state
-        .procs
-        .values()
-        .any(|proc| proc.state != ProcState::Zombie && proc.fds.has_reader(id))
+    pipe_has_reader(id)
 }
 
 pub fn wait_pipe_write(id: usize) -> bool {
@@ -83,11 +84,15 @@ pub fn wait_pipe_write(id: usize) -> bool {
     if let Some(ctx) = proc.ctx.as_deref_mut() {
         ctx.rewind_sepc(4);
     }
+    state.register_pipe_waiter(current, id, true);
     true
 }
 
 /// Wakes waiters registered on the loopback network event channel and poll waiters.
 pub fn wake_net_waiters() {
+    if NET_POLL_WAITERS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
         return;
@@ -100,12 +105,11 @@ pub fn wake_net_waiters() {
             proc.futex_deadline_ms = 0;
             proc.wake_grace = 4;
             pids.push(pid);
-        }
-    }
-    for (&pid, proc) in state.procs.iter_mut() {
-        if proc.state == ProcState::WaitingPoll {
+            note_net_poll_wake();
+        } else if proc.state == ProcState::WaitingPoll {
             proc.state = ProcState::Runnable;
             pids.push(pid);
+            note_net_poll_wake();
         }
     }
     for pid in pids {
@@ -117,38 +121,49 @@ fn notify_pipe_event() {
     crate::net::wake_net();
 }
 
+fn take_pipe_writer(state: &mut TaskManager, id: usize) -> Option<usize> {
+    loop {
+        let pid = state.take_pipe_waiter(id, true)?;
+        let valid = find_proc(state, pid).is_some_and(|proc| {
+            proc.state == ProcState::WaitingPipe
+                && proc
+                    .pending_pipe
+                    .as_ref()
+                    .is_some_and(|wait| wait.write && wait.id == id)
+        });
+        if valid {
+            return Some(pid);
+        }
+    }
+}
+
 pub fn wake_pipe_writers(id: usize) {
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
         return;
     };
     let mut pids: Vec<usize> = Vec::new();
-    if let Some(pid) = state.procs.iter().find_map(|(&pid, proc)| {
-        if proc.state != ProcState::WaitingPipe {
-            return None;
-        }
-        let wait = proc.pending_pipe.as_ref()?;
-        (wait.write && wait.id == id).then_some(pid)
-    }) {
+    if let Some(pid) = take_pipe_writer(state, id) {
         if let Some(proc) = find_proc_mut(state, pid) {
             proc.state = ProcState::Runnable;
             proc.pending_pipe = None;
         }
         pids.push(pid);
     }
-    for (&pid, proc) in state.procs.iter_mut() {
-        if proc.state == ProcState::WaitingFutex && proc.futex_addr == crate::net::WAKE_ID {
-            proc.state = ProcState::Runnable;
-            proc.futex_addr = 0;
-            proc.futex_deadline_ms = 0;
-            proc.wake_grace = 4;
-            pids.push(pid);
-        }
-    }
-    for (&pid, proc) in state.procs.iter_mut() {
-        if proc.state == ProcState::WaitingPoll {
-            proc.state = ProcState::Runnable;
-            pids.push(pid);
+    if NET_POLL_WAITERS.load(Ordering::Relaxed) != 0 {
+        for (&pid, proc) in state.procs.iter_mut() {
+            if proc.state == ProcState::WaitingFutex && proc.futex_addr == crate::net::WAKE_ID {
+                proc.state = ProcState::Runnable;
+                proc.futex_addr = 0;
+                proc.futex_deadline_ms = 0;
+                proc.wake_grace = 4;
+                pids.push(pid);
+                note_net_poll_wake();
+            } else if proc.state == ProcState::WaitingPoll {
+                proc.state = ProcState::Runnable;
+                pids.push(pid);
+                note_net_poll_wake();
+            }
         }
     }
     for pid in pids {
@@ -161,13 +176,7 @@ fn wake_pipe_writers_inner(id: usize) {
     let Some(state) = guard.as_mut() else {
         return;
     };
-    let Some(pid) = state.procs.iter().find_map(|(&pid, proc)| {
-        if proc.state != ProcState::WaitingPipe {
-            return None;
-        }
-        let wait = proc.pending_pipe.as_ref()?;
-        (wait.write && wait.id == id).then_some(pid)
-    }) else {
+    let Some(pid) = take_pipe_writer(state, id) else {
         return;
     };
     if let Some(proc) = find_proc_mut(state, pid) {
@@ -186,20 +195,26 @@ pub fn wake_pipe_readers(id: usize) {
 fn wake_pipe_readers_inner(id: usize) {
     loop {
         let waiter = {
-            let guard = TASK_MANAGER.lock();
-            let Some(state) = guard.as_ref() else {
+            let mut guard = TASK_MANAGER.lock();
+            let Some(state) = guard.as_mut() else {
                 return;
             };
-            state.procs.iter().find_map(|(&pid, proc)| {
-                if proc.state != ProcState::WaitingPipe {
-                    return None;
+            loop {
+                let Some(pid) = state.first_pipe_waiter(id, false) else {
+                    return;
+                };
+                let found = find_proc(state, pid).and_then(|proc| {
+                    if proc.state != ProcState::WaitingPipe {
+                        return None;
+                    }
+                    let wait = proc.pending_pipe.as_ref()?;
+                    (!wait.write && wait.id == id).then_some((pid, wait.addr, wait.len))
+                });
+                if let Some(found) = found {
+                    break Some(found);
                 }
-                let wait = proc.pending_pipe.as_ref()?;
-                if wait.write || wait.id != id {
-                    return None;
-                }
-                Some((pid, wait.addr, wait.len))
-            })
+                state.remove_pipe_waiter(pid, id, false);
+            }
         };
         let Some((pid, addr, len)) = waiter else {
             return;
@@ -258,6 +273,7 @@ fn finish_pipe_reader(id: usize, pid: usize, addr: UserAddr, data: &[u8], eof: b
     }
     proc.state = ProcState::Runnable;
     proc.pending_pipe = None;
+    state.remove_pipe_waiter(pid, id, false);
     state.enqueue(pid);
     drop(guard);
     if !data.is_empty() {

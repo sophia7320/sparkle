@@ -43,6 +43,7 @@ pub fn start_init() -> ! {
             next_pid: 2,
             next_seq: 0,
             deferred_space: None,
+            pipe_waiters: BTreeMap::new(),
         });
     }
     let entry = loaded.entry;

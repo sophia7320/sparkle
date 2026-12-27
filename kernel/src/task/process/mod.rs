@@ -38,7 +38,7 @@ pub use signal::{
 pub use timer::{get_real_timer, set_real_timer};
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BinaryHeap};
+use alloc::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -171,6 +171,7 @@ pub struct TaskManager {
     pub next_pid: usize,
     pub next_seq: u64,
     deferred_space: Option<SharedSpace>,
+    pipe_waiters: BTreeMap<(usize, bool), BTreeSet<usize>>,
 }
 
 // Keep the map lookup out of line: inlining this lookup miscompiles Option<&Process>
@@ -188,6 +189,37 @@ fn find_proc_mut(state: &mut TaskManager, pid: usize) -> Option<&mut Process> {
 static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>> = spin::Lazy::new(|| Mutex::new(None));
 
 impl TaskManager {
+    pub(super) fn register_pipe_waiter(&mut self, pid: usize, id: usize, write: bool) {
+        self.pipe_waiters
+            .entry((id, write))
+            .or_default()
+            .insert(pid);
+    }
+
+    pub(super) fn remove_pipe_waiter(&mut self, pid: usize, id: usize, write: bool) {
+        let key = (id, write);
+        let empty = {
+            let Some(set) = self.pipe_waiters.get_mut(&key) else {
+                return;
+            };
+            set.remove(&pid);
+            set.is_empty()
+        };
+        if empty {
+            self.pipe_waiters.remove(&key);
+        }
+    }
+
+    pub(super) fn first_pipe_waiter(&self, id: usize, write: bool) -> Option<usize> {
+        self.pipe_waiters.get(&(id, write))?.iter().next().copied()
+    }
+
+    pub(super) fn take_pipe_waiter(&mut self, id: usize, write: bool) -> Option<usize> {
+        let pid = self.first_pipe_waiter(id, write)?;
+        self.remove_pipe_waiter(pid, id, write);
+        Some(pid)
+    }
+
     fn enqueue(&mut self, pid: usize) {
         let Some(proc) = find_proc_mut(self, pid) else {
             return;

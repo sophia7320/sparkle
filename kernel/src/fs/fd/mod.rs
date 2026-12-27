@@ -26,7 +26,7 @@ pub use syscalls::{
     dup3_current, fcntl_current, ftruncate_current, lseek_current, pread_current, pwrite_current,
     read_current, set_cloexec_current, set_times_current, stat_current, write_current,
 };
-pub use table::{CloseEvents, FdTable, FileObject};
+pub use table::{CloseEvents, FdTable, FileObject, pipe_has_reader, pipe_has_writer};
 
 pub const MAX_FDS: usize = 1024;
 
