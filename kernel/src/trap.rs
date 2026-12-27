@@ -3,18 +3,18 @@ use ostd::hal::TrapFrame;
 /// Rust trap policy invoked by the architecture trap entry in `ostd`.
 #[unsafe(no_mangle)]
 pub extern "C" fn __sparkle_trap_rust(frame: &mut TrapFrame) {
+    if frame.is_timer_interrupt() {
+        crate::task::process::handle_timer_interrupt(frame);
+        return;
+    }
+
     if frame.is_write_page_fault() {
         let va = frame.stval();
         if crate::task::process::handle_page_fault(va) {
             return;
         }
-        log::error!(
-            "user page fault: cause={} sepc={:#x} stval={:#x}",
-            frame.cause(),
-            frame.sepc(),
-            frame.stval()
-        );
-        ostd::hal::exit(1);
+        crate::task::process::handle_user_fault(frame);
+        return;
     }
 
     if frame.is_syscall() {
@@ -34,15 +34,9 @@ pub extern "C" fn __sparkle_trap_rust(frame: &mut TrapFrame) {
         return;
     }
 
-    if !frame.is_write_page_fault() && crate::task::process::handle_lazy_page_fault(frame.stval()) {
+    if crate::task::process::handle_lazy_page_fault(frame.stval()) {
         return;
     }
 
-    log::error!(
-        "user trap: cause={} sepc={:#x} stval={:#x}",
-        frame.cause(),
-        frame.sepc(),
-        frame.stval()
-    );
-    ostd::hal::exit(1)
+    crate::task::process::handle_user_fault(frame);
 }

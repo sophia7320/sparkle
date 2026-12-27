@@ -1,8 +1,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use ostd::hal::{
-    ARCH_NAME, ELF_MACHINE, USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP,
-    USER_VA_LIMIT,
+    ARCH_NAME, ELF_MACHINE, SIGRETURN_TRAMPOLINE_BYTES, SIGRETURN_TRAMPOLINE_VA,
+    USER_STACK_INITIAL_OFFSET, USER_STACK_PAGES, USER_STACK_TOP, USER_VA_LIMIT,
 };
 use ostd::mm::{AddressSpace, MemoryAddr, PAGE_SIZE, UserAddr, UserPerm};
 
@@ -225,6 +225,18 @@ pub fn load_elf(
         .checked_sub(USER_STACK_PAGES * PAGE_SIZE)?;
     for page in (stack_start..USER_STACK_TOP.as_usize()).step_by(PAGE_SIZE) {
         if !space.map_user_page(UserAddr::from_usize(page), UserPerm::READ | UserPerm::WRITE) {
+            return None;
+        }
+    }
+    if !SIGRETURN_TRAMPOLINE_BYTES.is_empty() {
+        let page = SIGRETURN_TRAMPOLINE_VA.align_down_4k();
+        if !space.map_user_page(page, UserPerm::READ | UserPerm::WRITE) {
+            return None;
+        }
+        if !space.write_user(page, SIGRETURN_TRAMPOLINE_BYTES) {
+            return None;
+        }
+        if !space.set_user_page_perm(page, UserPerm::READ | UserPerm::EXEC) {
             return None;
         }
     }

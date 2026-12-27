@@ -15,6 +15,9 @@ const O_NONBLOCK: usize = 0x800;
 enum FdInfo {
     Invalid,
     Net(usize),
+    PipeRead(usize),
+    PipeWrite(usize),
+    SocketPair { read_id: usize, write_id: usize },
     Other,
 }
 
@@ -24,18 +27,6 @@ pub fn dispatch(num: u16, args: &SyscallArgs) -> Option<SyscallResult> {
         | 207 | 208 | 209 | 210 | 211 | 212 | 242 => {}
         _ => return None,
     }
-    let mut restored = *args;
-    if let Some(pid) = process::current_pid_value() {
-        if let Some(arg) = net::with_net(|state| state.wait_args.remove(&pid)) {
-            restored.args[0] = arg;
-            process::with_current_process(|proc| {
-                if let Some(ctx) = proc.ctx.as_mut() {
-                    ctx.set_syscall_return(arg as isize);
-                }
-            });
-        }
-    }
-    let args = &restored;
     match num {
         25 => fcntl_impl(args),
         57 => close_impl(args),
@@ -99,16 +90,9 @@ fn yield_now() {
 }
 
 fn block_retry_until(deadline_ms: u64) -> SyscallResult {
-    let Some(pid) = process::current_pid_value() else {
+    if process::current_pid_value().is_none() {
         return Err(Errno::EINVAL);
-    };
-    let original_arg =
-        process::with_current_process(|proc| proc.ctx.as_ref().map(|ctx| ctx.syscall_args()[0]))
-            .flatten()
-            .unwrap_or(0);
-    net::with_net(|state| {
-        state.wait_args.insert(pid, original_arg);
-    });
+    }
     process::with_current_process(|proc| {
         proc.state = process::ProcState::WaitingFutex;
         proc.futex_addr = net::WAKE_ID;
@@ -1115,31 +1099,49 @@ fn pselect6_impl(args: &SyscallArgs) -> SyscallResult {
     } else {
         vec![0u64; words]
     };
-    let pid = process::current_pid_value().ok_or(Errno::EINVAL)?;
+    let _pid = process::current_pid_value().ok_or(Errno::EINVAL)?;
     let now = ostd::hal::current_time_ms();
-    let existing = net::with_net(|state| state.select_deadlines.get(&pid).copied());
-    let deadline = match existing {
-        Some(deadline) => deadline,
-        None => {
-            let deadline = timeout.map(|ms| now.saturating_add(ms));
-            net::with_net(|state| {
-                state.select_deadlines.insert(pid, deadline);
-            });
-            deadline
-        }
+    let active = process::poll_wait_active();
+    let deadline = if active {
+        let stored = process::poll_wait_deadline_ms();
+        (stored != 0).then_some(stored)
+    } else {
+        timeout.map(|ms| now.saturating_add(ms))
     };
     let infos: Vec<FdInfo> = process::with_current_process(|proc| {
         (0..nfds)
             .map(|fd| match proc.get_fd(fd) {
                 None => FdInfo::Invalid,
-                Some(kind) => match net_token_of(kind) {
-                    Some(token) => FdInfo::Net(token),
-                    None => FdInfo::Other,
-                },
+                Some(kind) => {
+                    if let Some(token) = net_token_of(kind) {
+                        return FdInfo::Net(token);
+                    }
+                    match kind {
+                        FdKind::PipeRead(id) => FdInfo::PipeRead(*id),
+                        FdKind::PipeWrite(id) => FdInfo::PipeWrite(*id),
+                        FdKind::Socket { read_id, write_id } => FdInfo::SocketPair {
+                            read_id: *read_id,
+                            write_id: *write_id,
+                        },
+                        _ => FdInfo::Other,
+                    }
+                }
             })
             .collect()
     })
     .unwrap_or_else(|| (0..nfds).map(|_| FdInfo::Invalid).collect());
+    let pipe_readable = |id: usize| {
+        crate::fs::vfs::with_vfs(|vfs| vfs.pipe_poll(id))
+            .flatten()
+            .is_some_and(|poll| poll.readable)
+            || !process::has_pipe_writer(id)
+    };
+    let pipe_writable = |id: usize| {
+        !process::has_pipe_reader(id)
+            || crate::fs::vfs::with_vfs(|vfs| vfs.pipe_poll(id))
+                .flatten()
+                .is_some_and(|poll| poll.writable)
+    };
     let (read_out, write_out, ready) = net::with_net(|state| {
         let mut read_out = vec![0u64; words];
         let mut write_out = vec![0u64; words];
@@ -1159,6 +1161,12 @@ fn pselect6_impl(args: &SyscallArgs) -> SyscallResult {
                     want_read && socket_readable(state, *token),
                     want_write && socket_writable(state, *token),
                 ),
+                FdInfo::PipeRead(id) => (want_read && pipe_readable(*id), false),
+                FdInfo::PipeWrite(id) => (false, want_write && pipe_writable(*id)),
+                FdInfo::SocketPair { read_id, write_id } => (
+                    want_read && pipe_readable(*read_id),
+                    want_write && pipe_writable(*write_id),
+                ),
             };
             if read_ready {
                 read_out[word] |= bit;
@@ -1174,9 +1182,9 @@ fn pselect6_impl(args: &SyscallArgs) -> SyscallResult {
     });
     let expired = deadline.is_some_and(|deadline| now >= deadline);
     if ready > 0 || expired || timeout == Some(0) {
-        net::with_net(|state| {
-            state.select_deadlines.remove(&pid);
-        });
+        if active {
+            process::clear_poll_wait();
+        }
         if read_ptr != 0 {
             write_fdset(read_ptr, &read_out, words)?;
         }
@@ -1190,6 +1198,9 @@ fn pselect6_impl(args: &SyscallArgs) -> SyscallResult {
             yield_now();
         }
         return Ok(ready as isize);
+    }
+    if !active {
+        process::begin_poll_wait(deadline.unwrap_or(0));
     }
     block_retry_until(deadline.unwrap_or(0))
 }

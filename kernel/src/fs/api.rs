@@ -212,6 +212,11 @@ mod handlers {
     pub fn sys_statx(args: &SyscallArgs) -> SyscallResult {
         super::statx_impl(args)
     }
+
+    #[syscall(Msync, 227)]
+    pub fn sys_msync(_args: &SyscallArgs) -> SyscallResult {
+        Ok(0)
+    }
 }
 
 pub use handlers::*;
@@ -222,6 +227,7 @@ mod sys_impl {
     use crate::task::process::{FdKind, with_current_process};
     use alloc::string::{String, ToString};
     use alloc::vec;
+    use alloc::vec::Vec;
     use ostd::mm::{MemoryAddr, PAGE_SIZE, UserAddr};
 
     const AT_FDCWD: isize = -100;
@@ -883,9 +889,98 @@ mod sys_impl {
         Ok(0)
     }
 
+    fn ppoll_revents(kind: &FdKind, events: u16) -> u16 {
+        const POLLIN: u16 = 0x1;
+        const POLLOUT: u16 = 0x4;
+        const POLLERR: u16 = 0x8;
+        const POLLHUP: u16 = 0x10;
+        const POLLNVAL: u16 = 0x20;
+        match kind {
+            FdKind::PipeRead(id) => {
+                let Some(poll) = with_vfs(|vfs| vfs.pipe_poll(*id)).flatten() else {
+                    return POLLNVAL;
+                };
+                let mut rev = 0;
+                if events & POLLIN != 0 && poll.readable {
+                    rev |= POLLIN;
+                }
+                if !crate::task::process::has_pipe_writer(*id) {
+                    rev |= POLLHUP;
+                }
+                rev
+            }
+            FdKind::PipeWrite(id) => {
+                let Some(poll) = with_vfs(|vfs| vfs.pipe_poll(*id)).flatten() else {
+                    return POLLNVAL;
+                };
+                if !crate::task::process::has_pipe_reader(*id) {
+                    return POLLERR;
+                }
+                if events & POLLOUT != 0 && poll.writable {
+                    POLLOUT
+                } else {
+                    0
+                }
+            }
+            FdKind::Socket { read_id, write_id } if !crate::net::is_token(*write_id) => {
+                let Some(read_poll) = with_vfs(|vfs| vfs.pipe_poll(*read_id)).flatten() else {
+                    return POLLNVAL;
+                };
+                let mut rev = 0;
+                if events & POLLIN != 0 && read_poll.readable {
+                    rev |= POLLIN;
+                }
+                if !crate::task::process::has_pipe_writer(*read_id) {
+                    rev |= POLLHUP;
+                }
+                if !crate::task::process::has_pipe_reader(*write_id) {
+                    rev |= POLLERR;
+                } else if events & POLLOUT != 0
+                    && with_vfs(|vfs| vfs.pipe_poll(*write_id))
+                        .flatten()
+                        .is_some_and(|poll| poll.writable)
+                {
+                    rev |= POLLOUT;
+                }
+                rev
+            }
+            _ => events & (POLLIN | POLLOUT),
+        }
+    }
+
     pub fn ppoll_impl(args: &SyscallArgs) -> SyscallResult {
         let fds_addr = UserAddr::from_usize(args.args[0]);
         let nfds = args.args[1];
+        if nfds > 4096 {
+            return Err(Errno::EINVAL);
+        }
+        let timeout_ms = if args.args[2] != 0 {
+            let mut raw = [0u8; 16];
+            copy_from_user(UserAddr::from_usize(args.args[2]), &mut raw)?;
+            let sec = i64::from_le_bytes(raw[..8].try_into().unwrap());
+            let nsec = i64::from_le_bytes(raw[8..].try_into().unwrap());
+            if sec < 0 || nsec < 0 || nsec >= 1_000_000_000 {
+                return Err(Errno::EINVAL);
+            }
+            Some(
+                (sec as u64)
+                    .saturating_mul(1000)
+                    .saturating_add((nsec as u64).div_ceil(1_000_000)),
+            )
+        } else {
+            None
+        };
+        let active = crate::task::process::poll_wait_active();
+        let now_ms = ostd::hal::current_time_ms();
+        let deadline_ms = if active {
+            crate::task::process::poll_wait_deadline_ms()
+        } else {
+            match timeout_ms {
+                Some(ms) => now_ms.saturating_add(ms),
+                None => 0,
+            }
+        };
+        let mut entries = Vec::with_capacity(nfds);
         let mut ready = 0isize;
         for index in 0..nfds {
             let mut raw = [0u8; 8];
@@ -897,18 +992,36 @@ mod sys_impl {
             let events = u16::from_le_bytes([raw[4], raw[5]]);
             let revents = if fd < 0 {
                 0u16
-            } else if get_fd_kind(fd as usize).is_ok() {
-                events & (0x1 | 0x4)
             } else {
-                0x20
+                match get_fd_kind(fd as usize) {
+                    Ok(kind) => ppoll_revents(&kind, events),
+                    Err(_) => 0x20,
+                }
             };
             raw[6..8].copy_from_slice(&revents.to_le_bytes());
-            copy_to_user(slot, &raw)?;
             if revents != 0 {
                 ready += 1;
             }
+            entries.push((slot, raw));
         }
-        Ok(ready)
+        let expired = deadline_ms != 0 && now_ms >= deadline_ms;
+        if ready > 0 || expired {
+            if active {
+                crate::task::process::clear_poll_wait();
+            }
+            for (slot, raw) in entries {
+                copy_to_user(slot, &raw)?;
+            }
+            return Ok(ready);
+        }
+        if !active {
+            crate::task::process::begin_poll_wait(deadline_ms);
+        }
+        if crate::task::process::block_waiting_poll() {
+            Ok(0)
+        } else {
+            Err(Errno::EINVAL)
+        }
     }
 
     pub fn getcwd_impl(args: &SyscallArgs) -> SyscallResult {

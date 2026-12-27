@@ -214,17 +214,113 @@ mod handlers {
     }
 
     #[syscall(RtSigaction, 134)]
-    pub fn sys_rt_sigaction(_args: &SyscallArgs) -> SyscallResult {
+    pub fn sys_rt_sigaction(args: &SyscallArgs) -> SyscallResult {
+        let signo = args.args[0] as i32;
+        if !(1..=64).contains(&signo) || args.args[3] != 8 {
+            return Err(Errno::EINVAL);
+        }
+        let new_action = if args.args[1] != 0 {
+            let mut buf = [0u8; 32];
+            crate::mm::copy_from_user(ostd::mm::UserAddr::from_usize(args.args[1]), &mut buf)?;
+            Some(crate::task::process::SigAction {
+                handler: u64::from_le_bytes(buf[0..8].try_into().unwrap()) as usize,
+                flags: u64::from_le_bytes(buf[8..16].try_into().unwrap()) as usize,
+                restorer: u64::from_le_bytes(buf[16..24].try_into().unwrap()) as usize,
+                mask: u64::from_le_bytes(buf[24..32].try_into().unwrap()),
+            })
+        } else {
+            None
+        };
+        let old = crate::task::process::set_sigaction(signo, new_action)?;
+        if args.args[2] != 0 {
+            let mut buf = [0u8; 32];
+            buf[0..8].copy_from_slice(&(old.handler as u64).to_le_bytes());
+            buf[8..16].copy_from_slice(&(old.flags as u64).to_le_bytes());
+            buf[16..24].copy_from_slice(&(old.restorer as u64).to_le_bytes());
+            buf[24..32].copy_from_slice(&old.mask.to_le_bytes());
+            crate::mm::copy_to_user(ostd::mm::UserAddr::from_usize(args.args[2]), &buf)?;
+        }
         Ok(0)
     }
 
     #[syscall(RtSigprocmask, 135)]
-    pub fn sys_rt_sigprocmask(_args: &SyscallArgs) -> SyscallResult {
+    pub fn sys_rt_sigprocmask(args: &SyscallArgs) -> SyscallResult {
+        let how = args.args[0];
+        if how > 2 || args.args[3] != 8 {
+            return Err(Errno::EINVAL);
+        }
+        let set = if args.args[1] != 0 {
+            let mut buf = [0u8; 8];
+            crate::mm::copy_from_user(ostd::mm::UserAddr::from_usize(args.args[1]), &mut buf)?;
+            Some(u64::from_le_bytes(buf))
+        } else {
+            None
+        };
+        let old = crate::task::process::set_sigprocmask(how, set)?;
+        if args.args[2] != 0 {
+            crate::mm::copy_to_user(
+                ostd::mm::UserAddr::from_usize(args.args[2]),
+                &old.to_le_bytes(),
+            )?;
+        }
         Ok(0)
     }
 
     #[syscall(RtSigreturn, 139)]
     pub fn sys_rt_sigreturn(_args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::sigreturn_current()
+    }
+
+    fn read_timeval(raw: &[u8]) -> Result<u64, Errno> {
+        let sec = i64::from_le_bytes(raw[0..8].try_into().unwrap());
+        let usec = i64::from_le_bytes(raw[8..16].try_into().unwrap());
+        if sec < 0 || usec < 0 || usec >= 1_000_000 {
+            return Err(Errno::EINVAL);
+        }
+        Ok((sec as u64)
+            .saturating_mul(1_000_000)
+            .saturating_add(usec as u64))
+    }
+
+    fn read_itimerval(addr: usize) -> Result<(u64, u64), Errno> {
+        let mut buf = [0u8; 32];
+        crate::mm::copy_from_user(ostd::mm::UserAddr::from_usize(addr), &mut buf)?;
+        Ok((read_timeval(&buf[0..16])?, read_timeval(&buf[16..32])?))
+    }
+
+    fn write_itimerval(addr: usize, interval_us: u64, value_us: u64) -> Result<(), Errno> {
+        let mut buf = [0u8; 32];
+        for (slot, micros) in buf.chunks_mut(16).zip([interval_us, value_us]) {
+            slot[0..8].copy_from_slice(&((micros / 1_000_000) as i64).to_le_bytes());
+            slot[8..16].copy_from_slice(&((micros % 1_000_000) as i64).to_le_bytes());
+        }
+        crate::mm::copy_to_user(ostd::mm::UserAddr::from_usize(addr), &buf)
+    }
+
+    #[syscall(Getitimer, 102)]
+    pub fn sys_getitimer(args: &SyscallArgs) -> SyscallResult {
+        let (interval_us, remaining_us) =
+            crate::task::process::get_real_timer(args.args[0] as i32)?;
+        if args.args[1] == 0 {
+            return Err(Errno::EFAULT);
+        }
+        write_itimerval(args.args[1], interval_us, remaining_us)?;
+        Ok(0)
+    }
+
+    #[syscall(Setitimer, 103)]
+    pub fn sys_setitimer(args: &SyscallArgs) -> SyscallResult {
+        let which = args.args[0] as i32;
+        let new = if args.args[1] != 0 {
+            let (interval_us, value_us) = read_itimerval(args.args[1])?;
+            Some((interval_us, value_us))
+        } else {
+            None
+        };
+        let (old_interval, old_remaining) = crate::task::process::set_real_timer(which, new)?;
+        if args.args[2] != 0 {
+            write_itimerval(args.args[2], old_interval, old_remaining)?;
+        }
         Ok(0)
     }
 
