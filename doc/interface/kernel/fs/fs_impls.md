@@ -1,15 +1,15 @@
 # `kernel::fs::fs_impls`
 
-源文件：`fs/fs_impls/{mod,root,overlay,mem,procfs,devfs}.rs`。`fs_impls` 公开 `root`、`overlay`、`mem`、`procfs`、`devfs` 五个模块；除表中的额外公开方法外，各类型均实现 `crate::fs::vfs::Vfs`（签名见 `fs/vfs.md`）。所有内部字段均为私有；`&mut self` 操作由 `with_vfs` 的全局互斥锁串行化。
+源文件：`fs/fs_impls/{mod,root,overlay,mem,procfs,devfs}.rs`。`fs_impls` 公开 `root`、`overlay`、`mem`、`procfs`、`devfs` 五个模块；`RootFs` 实现 `crate::fs::vfs::Vfs`，各组件以固有方法提供具体文件系统操作并封装私有状态。所有内部字段均为私有；`RootFs` 将 `root`、`procfs`、`devfs`、`shm` 分别放入独立 `Mutex`，按路径路由后只锁对应组件，组件内部缓存与 ext4 访问另有自己的锁，不存在全局 VFS 互斥锁。
 
 ## `RootFs`（`root.rs`）
 
 ```rust
 pub struct RootFs {
-    root: Ext4Overlay,
-    procfs: ProcFs,
-    devfs: DevFs,
-    shm: MemVfs,
+    root: Mutex<Ext4Overlay>,
+    procfs: Mutex<ProcFs>,
+    devfs: Mutex<DevFs>,
+    shm: Mutex<MemVfs>,
 }
 impl RootFs {
     pub fn new(root: Ext4Overlay) -> Self;

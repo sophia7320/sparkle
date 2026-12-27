@@ -5,7 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec, Vfs};
+use crate::fs::vfs::{FileMeta, TimeSpec};
 
 static URANDOM_COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
 
@@ -63,16 +63,16 @@ fn inode_for(path: &str) -> u64 {
     }
 }
 
-impl Vfs for DevFs {
-    fn exists(&self, path: &str) -> bool {
+impl DevFs {
+    pub(crate) fn exists(&self, path: &str) -> bool {
         DEV_DIRS.contains(&path) || is_device(path)
     }
 
-    fn is_dir(&self, path: &str) -> bool {
+    pub(crate) fn is_dir(&self, path: &str) -> bool {
         DEV_DIRS.contains(&path)
     }
 
-    fn metadata(&self, path: &str) -> Option<FileMeta> {
+    pub(crate) fn metadata(&self, path: &str) -> Option<FileMeta> {
         if self.is_dir(path) {
             return Some(FileMeta {
                 inode: inode_for(path),
@@ -98,7 +98,7 @@ impl Vfs for DevFs {
         })
     }
 
-    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+    pub(crate) fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         if is_device(path) {
             Some(Vec::new())
         } else {
@@ -106,19 +106,7 @@ impl Vfs for DevFs {
         }
     }
 
-    fn create_file(&mut self, _path: &str) -> bool {
-        false
-    }
-
-    fn mkdir(&mut self, _path: &str) -> bool {
-        false
-    }
-
-    fn unlink(&mut self, _path: &str) -> Option<(Vec<u8>, FileMeta)> {
-        None
-    }
-
-    fn write_at(&mut self, path: &str, _offset: usize, data: &[u8]) -> Option<usize> {
+    pub(crate) fn write_at(&mut self, path: &str, _offset: usize, data: &[u8]) -> Option<usize> {
         if is_device(path) {
             Some(data.len())
         } else {
@@ -126,11 +114,11 @@ impl Vfs for DevFs {
         }
     }
 
-    fn truncate(&mut self, path: &str, _len: usize) -> bool {
+    pub(crate) fn truncate(&mut self, path: &str, _len: usize) -> bool {
         is_device(path)
     }
 
-    fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
+    pub(crate) fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
         match path {
             "/dev/null" | "/dev/tty" | "/dev/console" | "/dev/cpu_dma_latency" => Some(0),
             "/dev/zero" => {
@@ -150,7 +138,7 @@ impl Vfs for DevFs {
         }
     }
 
-    fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
+    pub(crate) fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
         match path {
             "/dev" => Some(vec![
                 ("null".to_string(), false),
@@ -168,21 +156,5 @@ impl Vfs for DevFs {
             "/dev/misc" => Some(vec![("rtc".to_string(), false)]),
             _ => None,
         }
-    }
-
-    fn create_pipe(&mut self) -> usize {
-        0
-    }
-
-    fn pipe_write(&mut self, _id: usize, _data: &[u8]) -> Option<usize> {
-        None
-    }
-
-    fn pipe_read(&mut self, _id: usize, _out: &mut [u8]) -> Option<usize> {
-        None
-    }
-
-    fn pipe_poll(&self, _id: usize) -> Option<PipePoll> {
-        None
     }
 }

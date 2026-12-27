@@ -5,7 +5,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec, Vfs};
+use crate::fs::vfs::{FileMeta, TimeSpec};
 use crate::task::process::{ProcInfo, current_pid_value, process_exists, process_snapshot};
 
 pub struct ProcFs;
@@ -135,19 +135,19 @@ fn slice_at(data: &[u8], offset: usize, out: &mut [u8]) -> usize {
     count
 }
 
-impl Vfs for ProcFs {
-    fn exists(&self, path: &str) -> bool {
+impl ProcFs {
+    pub(crate) fn exists(&self, path: &str) -> bool {
         path == "/proc"
             || matches!(path, "/proc/mounts" | "/proc/meminfo" | "/proc/uptime")
             || is_pid_dir(path)
             || content(path).is_some()
     }
 
-    fn is_dir(&self, path: &str) -> bool {
+    pub(crate) fn is_dir(&self, path: &str) -> bool {
         path == "/proc" || is_pid_dir(path)
     }
 
-    fn metadata(&self, path: &str) -> Option<FileMeta> {
+    pub(crate) fn metadata(&self, path: &str) -> Option<FileMeta> {
         if self.is_dir(path) {
             return Some(FileMeta {
                 inode: inode_for(path),
@@ -171,32 +171,20 @@ impl Vfs for ProcFs {
         })
     }
 
-    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+    pub(crate) fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         content(path)
     }
 
-    fn create_file(&mut self, _path: &str) -> bool {
-        false
-    }
-
-    fn mkdir(&mut self, _path: &str) -> bool {
-        false
-    }
-
-    fn unlink(&mut self, _path: &str) -> Option<(Vec<u8>, FileMeta)> {
+    pub(crate) fn write_at(&mut self, _path: &str, _offset: usize, _data: &[u8]) -> Option<usize> {
         None
     }
 
-    fn write_at(&mut self, _path: &str, _offset: usize, _data: &[u8]) -> Option<usize> {
-        None
-    }
-
-    fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
+    pub(crate) fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
         let data = content(path)?;
         Some(slice_at(&data, offset, out))
     }
 
-    fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
+    pub(crate) fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
         if path == "/proc" {
             let mut entries = vec![
                 ("mounts".to_string(), false),
@@ -219,21 +207,5 @@ impl Vfs for ProcFs {
             ("status".to_string(), false),
             ("cmdline".to_string(), false),
         ])
-    }
-
-    fn create_pipe(&mut self) -> usize {
-        0
-    }
-
-    fn pipe_write(&mut self, _id: usize, _data: &[u8]) -> Option<usize> {
-        None
-    }
-
-    fn pipe_read(&mut self, _id: usize, _out: &mut [u8]) -> Option<usize> {
-        None
-    }
-
-    fn pipe_poll(&self, _id: usize) -> Option<PipePoll> {
-        None
     }
 }

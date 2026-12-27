@@ -160,17 +160,17 @@ fs::api::dispatch
 
 内核单 hart 协作调度，全局锁与子系统锁为忙等自旋锁（`ostd::sync::Mutex`）：
 
-- 全局状态锁：`TASK_MANAGER`（`task/process.rs`）、`VFS`（`fs/vfs.rs`）、`NET`（`net/mod.rs`）。
+- 全局状态锁：`TASK_MANAGER`（`task/process.rs`）、`NET`（`net/mod.rs`）；VFS 全局对象为一次性 `spin::Once<Box<dyn Vfs>>`，无全局 VFS 锁。
 - fd/文件描述锁（`fs/fd.rs`）：全局 `OPEN_DESCRIPTIONS`；每 `FileDescription` 的 `inner: Mutex<FileDescInner>`；每脱链快照 `DetachedFile` 的 `Mutex<DetachedFile>`；每 `FdTable` 的 `slots: Arc<Mutex<Vec<Option<FdSlot>>>>`（`FdSlot { object, cloexec }`）。
 - 每地址空间锁：`SharedSpaceInner.mm`（`Mutex<MmState>`）与 `SharedSpaceInner.space`（`Mutex<AddressSpace>`），固定获取顺序为 `mm -> space`；`SharedSpace::with_user_read`/`with_user_write` 在持有 `mm` 和 `space` 时映射延迟页，随后释放 `mm`、保持 `space` 锁调用 `AddressSpace::with_user_*` 闭包。
 - 全局/描述锁顺序允许链：
-  - `FileDescription.inner -> VFS -> TASK_MANAGER`（`FileDescription` 的 `metadata`/`lseek`/读写/截断/mmap 在持有 inner 时调用 `with_vfs`；`ProcFs` 在 VFS 内读取任务表）；
+  - `FileDescription.inner -> RootFs 组件锁 -> TASK_MANAGER`（`FileDescription` 的 `metadata`/`lseek`/读写/截断/mmap 在持有 inner 时调用 `with_vfs`；`RootFs` 按路径锁 root/procfs/devfs/shm 之一，`ProcFs` 在 procfs 锁内读取任务表）；
   - `FileDescription.inner -> DetachedFile`（脱链描述访问共享数据/元数据）；
   - `TASK_MANAGER -> FdTable.slots`（`Process.fds` 的分配/查找/关闭/排空/扫描均在任务锁内或通过 `with_current_process` 进行）；
   - `NET -> TASK_MANAGER -> FdTable.slots`（`net` 闭包调用 `has_pipe_writer`、`fd::alloc_current`、`wake_net`/`prune_dead` 等；当前 `net` 闭包不调用 VFS）；
-  - `VFS -> TASK_MANAGER`（`ProcFs` 读取任务表）。
+  - `ProcFs -> TASK_MANAGER`（`RootFs` 持有 procfs 组件锁时读取任务表）。
 - `OPEN_DESCRIPTIONS` 不与 `FileDescription.inner` 或全局锁嵌套持有：`detach_path`/`rename_path` 先释放登记表锁再锁描述 inner，描述方法不获取登记表锁；`FdTable.slots` 方法不调用描述/全局锁。`CloseEvents::wake` 必须在释放 `TASK_MANAGER` 后调用；其内部可依次唤醒管道（`wake_pipe_*` -> `VFS`/`TASK_MANAGER`）、清理 net socket（`NET`）、调用 `net::wake_net()`（`TASK_MANAGER`）。当前不存在持有 `TASK_MANAGER` 再获取 `VFS`/`NET` 或 `FileDescription.inner` 的路径；`TASK_MANAGER` 相关函数在进入 VFS/网络处理前先释放任务锁（`execve_current` 读 VFS，`mmap_current` 释放任务锁后调用 `desc.mmap_data()`，`getdents64` 持有任务锁时仅调用 `SharedSpace::with_user_write`，`exit_current`/`kill_pid` 在锁外 `CloseEvents::wake`）。
-- 闭包限制：`with_vfs`、`with_net`、`with_current_process`、`FileDescription` 方法、`FdTable` 方法与 `AddressSpace::with_user_*` 的闭包在自旋锁持有期间执行，不得阻塞、睡眠或执行重 CPU 计算；`AddressSpace::with_user_*` 还持有内容页帧锁（见 `ostd` 文档）。
+- 闭包限制：`with_vfs` 本身不持锁，但其闭包内调用的 `RootFs` 路由与组件方法会持有对应组件/缓存自旋锁；`with_net`、`with_current_process`、`FileDescription` 方法、`FdTable` 方法与 `AddressSpace::with_user_*` 的闭包同样在自旋锁持有期间执行，不得阻塞、睡眠或执行重 CPU 计算；`AddressSpace::with_user_*` 还持有内容页帧锁（见 `ostd` 文档）。
 - 调度器 `finish_syscall`/`handle_timer_interrupt` 在释放 `TASK_MANAGER` 锁后才调用 `ostd::hal::busy_wait_ms` 等待最近的 alarm/sleep/futex/poll 截止时间、`CloseEvents::wake`/`wake_net` 唤醒等待者与 `rearm_timer` 重装 HAL 定时器；等待期间无任何全局锁。`rearm_timer` 在锁外调用 `ostd::hal::{set_next_timer_after_us, acknowledge_timer_interrupt}`；`start_init` 调用 `ostd::hal::enable_timer_interrupt()` 启用 supervisor timer。
 
 ## 当前实现限制与已知捷径

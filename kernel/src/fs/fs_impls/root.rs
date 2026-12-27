@@ -4,6 +4,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use ostd::sync::Mutex;
 
 use crate::fs::fs_impls::devfs::DevFs;
 use crate::fs::fs_impls::mem::MemVfs;
@@ -31,10 +32,10 @@ fn route(path: &str) -> Route {
 }
 
 pub struct RootFs {
-    root: Ext4Overlay,
-    procfs: ProcFs,
-    devfs: DevFs,
-    shm: MemVfs,
+    root: Mutex<Ext4Overlay>,
+    procfs: Mutex<ProcFs>,
+    devfs: Mutex<DevFs>,
+    shm: Mutex<MemVfs>,
 }
 
 impl RootFs {
@@ -42,15 +43,11 @@ impl RootFs {
         let mut shm = MemVfs::new();
         shm.mkdir("/shm");
         Self {
-            root,
-            procfs: ProcFs,
-            devfs: DevFs,
-            shm,
+            root: Mutex::new(root),
+            procfs: Mutex::new(ProcFs),
+            devfs: Mutex::new(DevFs),
+            shm: Mutex::new(shm),
         }
-    }
-
-    fn root_path(&self, path: &str) -> String {
-        self.root.resolve_path(path)
     }
 
     fn shm_path(path: &str) -> String {
@@ -68,10 +65,14 @@ impl Vfs for RootFs {
             return true;
         }
         match route(path) {
-            Route::Proc => self.procfs.exists(path),
-            Route::Dev => self.devfs.exists(path),
-            Route::Shm => self.shm.exists(&Self::shm_path(path)),
-            Route::Root => self.root.exists(&self.root_path(path)),
+            Route::Proc => self.procfs.lock().exists(path),
+            Route::Dev => self.devfs.lock().exists(path),
+            Route::Shm => self.shm.lock().exists(&Self::shm_path(path)),
+            Route::Root => {
+                let root = self.root.lock();
+                let mapped = root.resolve_path(path);
+                root.exists(&mapped)
+            }
         }
     }
 
@@ -80,69 +81,100 @@ impl Vfs for RootFs {
             return true;
         }
         match route(path) {
-            Route::Proc => self.procfs.is_dir(path),
-            Route::Dev => self.devfs.is_dir(path),
-            Route::Shm => self.shm.is_dir(&Self::shm_path(path)),
-            Route::Root => self.root.is_dir(&self.root_path(path)),
+            Route::Proc => self.procfs.lock().is_dir(path),
+            Route::Dev => self.devfs.lock().is_dir(path),
+            Route::Shm => self.shm.lock().is_dir(&Self::shm_path(path)),
+            Route::Root => {
+                let root = self.root.lock();
+                let mapped = root.resolve_path(path);
+                root.is_dir(&mapped)
+            }
         }
     }
 
     fn metadata(&self, path: &str) -> Option<FileMeta> {
         match route(path) {
-            Route::Proc => self.procfs.metadata(path),
-            Route::Dev => self.devfs.metadata(path),
-            Route::Shm => self.shm.metadata(&Self::shm_path(path)),
-            Route::Root => self.root.metadata(&self.root_path(path)),
+            Route::Proc => self.procfs.lock().metadata(path),
+            Route::Dev => self.devfs.lock().metadata(path),
+            Route::Shm => self.shm.lock().metadata(&Self::shm_path(path)),
+            Route::Root => {
+                let root = self.root.lock();
+                let mapped = root.resolve_path(path);
+                root.metadata(&mapped)
+            }
         }
     }
 
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         match route(path) {
-            Route::Proc => self.procfs.read_file(path),
-            Route::Dev => self.devfs.read_file(path),
-            Route::Shm => self.shm.read_file(&Self::shm_path(path)),
-            Route::Root => self.root.read_file(&self.root_path(path)),
+            Route::Proc => self.procfs.lock().read_file(path),
+            Route::Dev => self.devfs.lock().read_file(path),
+            Route::Shm => self.shm.lock().read_file(&Self::shm_path(path)),
+            Route::Root => {
+                let root = self.root.lock();
+                let mapped = root.resolve_path(path);
+                root.read_file(&mapped)
+            }
         }
     }
 
-    fn create_file(&mut self, path: &str) -> bool {
+    fn create_file(&self, path: &str) -> bool {
         match route(path) {
             Route::Proc | Route::Dev => false,
-            Route::Shm => self.shm.create_file(&Self::shm_path(path)),
-            Route::Root => self.root.create_file(&self.root_path(path)),
+            Route::Shm => self.shm.lock().create_file(&Self::shm_path(path)),
+            Route::Root => {
+                let mut root = self.root.lock();
+                let mapped = root.resolve_path(path);
+                root.create_file(&mapped)
+            }
         }
     }
 
-    fn mkdir(&mut self, path: &str) -> bool {
+    fn mkdir(&self, path: &str) -> bool {
         match route(path) {
             Route::Proc | Route::Dev => false,
-            Route::Shm => self.shm.mkdir(&Self::shm_path(path)),
-            Route::Root => self.root.mkdir(&self.root_path(path)),
+            Route::Shm => self.shm.lock().mkdir(&Self::shm_path(path)),
+            Route::Root => {
+                let mut root = self.root.lock();
+                let mapped = root.resolve_path(path);
+                root.mkdir(&mapped)
+            }
         }
     }
 
-    fn unlink(&mut self, path: &str) -> Option<(Vec<u8>, FileMeta)> {
+    fn unlink(&self, path: &str) -> Option<(Vec<u8>, FileMeta)> {
         match route(path) {
             Route::Proc | Route::Dev => None,
-            Route::Shm => self.shm.unlink(&Self::shm_path(path)),
-            Route::Root => self.root.unlink(&self.root.resolve_parent_path(path)),
+            Route::Shm => self.shm.lock().unlink(&Self::shm_path(path)),
+            Route::Root => {
+                let mut root = self.root.lock();
+                let mapped = root.resolve_parent_path(path);
+                root.unlink(&mapped)
+            }
         }
     }
 
-    fn remove_dir(&mut self, path: &str) -> bool {
+    fn remove_dir(&self, path: &str) -> bool {
         match route(path) {
             Route::Proc | Route::Dev => false,
-            Route::Shm => self.shm.remove_dir(&Self::shm_path(path)),
-            Route::Root => self.root.remove_dir(&self.root.resolve_parent_path(path)),
+            Route::Shm => self.shm.lock().remove_dir(&Self::shm_path(path)),
+            Route::Root => {
+                let mut root = self.root.lock();
+                let mapped = root.resolve_parent_path(path);
+                root.remove_dir(&mapped)
+            }
         }
     }
 
-    fn rename(&mut self, old: &str, new: &str) -> bool {
+    fn rename(&self, old: &str, new: &str) -> bool {
         let old_is_shm = matches!(route(old), Route::Shm);
         let new_is_shm = matches!(route(new), Route::Shm);
         if old_is_shm || new_is_shm {
             return if old_is_shm && new_is_shm {
-                self.shm.rename(&Self::shm_path(old), &Self::shm_path(new))
+                let mut shm = self.shm.lock();
+                let old_path = Self::shm_path(old);
+                let new_path = Self::shm_path(new);
+                shm.rename(&old_path, &new_path)
             } else {
                 false
             };
@@ -152,47 +184,73 @@ impl Vfs for RootFs {
         {
             return false;
         }
-        let old = self.root.resolve_parent_path(old);
-        let new = self.root.resolve_parent_path(new);
-        self.root.rename(&old, &new)
+        let mut root = self.root.lock();
+        let old = root.resolve_parent_path(old);
+        let new = root.resolve_parent_path(new);
+        root.rename(&old, &new)
     }
 
-    fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Option<usize> {
+    fn write_at(&self, path: &str, offset: usize, data: &[u8]) -> Option<usize> {
         match route(path) {
-            Route::Proc => self.procfs.write_at(path, offset, data),
-            Route::Dev => self.devfs.write_at(path, offset, data),
-            Route::Shm => self.shm.write_at(&Self::shm_path(path), offset, data),
-            Route::Root => self.root.write_at(&self.root_path(path), offset, data),
+            Route::Proc => self.procfs.lock().write_at(path, offset, data),
+            Route::Dev => self.devfs.lock().write_at(path, offset, data),
+            Route::Shm => self
+                .shm
+                .lock()
+                .write_at(&Self::shm_path(path), offset, data),
+            Route::Root => {
+                let mut root = self.root.lock();
+                let mapped = root.resolve_path(path);
+                root.write_at(&mapped, offset, data)
+            }
         }
     }
 
-    fn truncate(&mut self, path: &str, len: usize) -> bool {
+    fn truncate(&self, path: &str, len: usize) -> bool {
         match route(path) {
             Route::Proc => false,
-            Route::Dev => self.devfs.truncate(path, len),
-            Route::Shm => self.shm.truncate(&Self::shm_path(path), len),
-            Route::Root => self.root.truncate(&self.root_path(path), len),
+            Route::Dev => self.devfs.lock().truncate(path, len),
+            Route::Shm => self.shm.lock().truncate(&Self::shm_path(path), len),
+            Route::Root => {
+                let mut root = self.root.lock();
+                let mapped = root.resolve_path(path);
+                root.truncate(&mapped, len)
+            }
         }
     }
-    fn set_times(&mut self, path: &str, atime: Option<TimeSpec>, mtime: Option<TimeSpec>) -> bool {
+
+    fn set_times(&self, path: &str, atime: Option<TimeSpec>, mtime: Option<TimeSpec>) -> bool {
         match route(path) {
-            Route::Shm => self.shm.set_times(&Self::shm_path(path), atime, mtime),
-            Route::Root => self.root.set_times(&self.root_path(path), atime, mtime),
+            Route::Shm => self
+                .shm
+                .lock()
+                .set_times(&Self::shm_path(path), atime, mtime),
+            Route::Root => {
+                let mut root = self.root.lock();
+                let mapped = root.resolve_path(path);
+                root.set_times(&mapped, atime, mtime)
+            }
             Route::Proc | Route::Dev => false,
         }
     }
+
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
         match route(path) {
-            Route::Proc => self.procfs.read_at(path, offset, out),
-            Route::Dev => self.devfs.read_at(path, offset, out),
-            Route::Shm => self.shm.read_at(&Self::shm_path(path), offset, out),
-            Route::Root => self.root.read_at(&self.root_path(path), offset, out),
+            Route::Proc => self.procfs.lock().read_at(path, offset, out),
+            Route::Dev => self.devfs.lock().read_at(path, offset, out),
+            Route::Shm => self.shm.lock().read_at(&Self::shm_path(path), offset, out),
+            Route::Root => {
+                let root = self.root.lock();
+                let mapped = root.resolve_path(path);
+                root.read_at(&mapped, offset, out)
+            }
         }
     }
 
     fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
         if path == "/" {
-            let mut entries = self.root.list_dir("/")?;
+            let root = self.root.lock();
+            let mut entries = root.list_dir("/")?;
             if !entries.iter().any(|(name, _)| name == "proc") {
                 entries.push((String::from("proc"), true));
             }
@@ -202,27 +260,31 @@ impl Vfs for RootFs {
             return Some(entries);
         }
         match route(path) {
-            Route::Proc => self.procfs.list_dir(path),
-            Route::Dev => self.devfs.list_dir(path),
-            Route::Shm => self.shm.list_dir(&Self::shm_path(path)),
-            Route::Root => self.root.list_dir(&self.root_path(path)),
+            Route::Proc => self.procfs.lock().list_dir(path),
+            Route::Dev => self.devfs.lock().list_dir(path),
+            Route::Shm => self.shm.lock().list_dir(&Self::shm_path(path)),
+            Route::Root => {
+                let root = self.root.lock();
+                let mapped = root.resolve_path(path);
+                root.list_dir(&mapped)
+            }
         }
     }
 
-    fn create_pipe(&mut self) -> usize {
-        self.root.create_pipe()
+    fn create_pipe(&self) -> usize {
+        self.root.lock().create_pipe()
     }
 
-    fn pipe_write(&mut self, id: usize, data: &[u8]) -> Option<usize> {
-        self.root.pipe_write(id, data)
+    fn pipe_write(&self, id: usize, data: &[u8]) -> Option<usize> {
+        self.root.lock().pipe_write(id, data)
     }
 
-    fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize> {
-        self.root.pipe_read(id, out)
+    fn pipe_read(&self, id: usize, out: &mut [u8]) -> Option<usize> {
+        self.root.lock().pipe_read(id, out)
     }
 
     fn pipe_poll(&self, id: usize) -> Option<PipePoll> {
-        self.root.pipe_poll(id)
+        self.root.lock().pipe_poll(id)
     }
 }
 

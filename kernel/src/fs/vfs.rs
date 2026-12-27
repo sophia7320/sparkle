@@ -6,7 +6,6 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use ostd::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TimeSpec {
@@ -46,45 +45,40 @@ pub struct PipePoll {
 }
 
 /// Filesystem operations exposed to the kernel.
-pub trait Vfs: Send {
+pub trait Vfs: Send + Sync {
     fn exists(&self, path: &str) -> bool;
     fn is_dir(&self, path: &str) -> bool;
     fn metadata(&self, path: &str) -> Option<FileMeta>;
     fn read_file(&self, path: &str) -> Option<Vec<u8>>;
-    fn create_file(&mut self, path: &str) -> bool;
-    fn mkdir(&mut self, path: &str) -> bool;
-    fn unlink(&mut self, path: &str) -> Option<(Vec<u8>, FileMeta)>;
-    fn rename(&mut self, _old: &str, _new: &str) -> bool {
+    fn create_file(&self, path: &str) -> bool;
+    fn mkdir(&self, path: &str) -> bool;
+    fn unlink(&self, path: &str) -> Option<(Vec<u8>, FileMeta)>;
+    fn rename(&self, _old: &str, _new: &str) -> bool {
         false
     }
-    fn remove_dir(&mut self, _path: &str) -> bool {
+    fn remove_dir(&self, _path: &str) -> bool {
         false
     }
-    fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Option<usize>;
-    fn truncate(&mut self, _path: &str, _len: usize) -> bool {
+    fn write_at(&self, path: &str, offset: usize, data: &[u8]) -> Option<usize>;
+    fn truncate(&self, _path: &str, _len: usize) -> bool {
         false
     }
     /// Updates timestamps; `None` leaves that timestamp unchanged.
-    fn set_times(
-        &mut self,
-        _path: &str,
-        _atime: Option<TimeSpec>,
-        _mtime: Option<TimeSpec>,
-    ) -> bool {
+    fn set_times(&self, _path: &str, _atime: Option<TimeSpec>, _mtime: Option<TimeSpec>) -> bool {
         false
     }
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize>;
     fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>>;
-    fn create_pipe(&mut self) -> usize;
-    fn pipe_write(&mut self, id: usize, data: &[u8]) -> Option<usize>;
-    fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize>;
+    fn create_pipe(&self) -> usize;
+    fn pipe_write(&self, id: usize, data: &[u8]) -> Option<usize>;
+    fn pipe_read(&self, id: usize, out: &mut [u8]) -> Option<usize>;
     /// Queries buffered data and free capacity without consuming bytes.
     ///
     /// Returns `None` when pipe `id` does not exist.
     fn pipe_poll(&self, id: usize) -> Option<PipePoll>;
 }
 
-static VFS: spin::Lazy<Mutex<Option<Box<dyn Vfs>>>> = spin::Lazy::new(|| Mutex::new(None));
+static VFS: spin::Once<Box<dyn Vfs>> = spin::Once::new();
 
 pub fn normalize(cwd: &str, path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
@@ -112,12 +106,10 @@ pub fn normalize(cwd: &str, path: &str) -> String {
 
 /// Installs the active filesystem implementation.
 pub fn install(vfs: Box<dyn Vfs>) {
-    *VFS.lock() = Some(vfs);
+    let _ = VFS.call_once(|| vfs);
 }
 
-/// Runs `f` for the global VFS.
-pub fn with_vfs<R>(f: impl FnOnce(&mut dyn Vfs) -> R) -> Option<R> {
-    let mut guard = VFS.lock();
-    let vfs = guard.as_mut()?;
-    Some(f(vfs.as_mut()))
+/// Runs `f` for the installed VFS.
+pub fn with_vfs<R>(f: impl FnOnce(&dyn Vfs) -> R) -> Option<R> {
+    VFS.get().map(|vfs| f(vfs.as_ref()))
 }

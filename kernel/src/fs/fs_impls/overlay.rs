@@ -8,7 +8,7 @@ use ext4_view::Ext4;
 use ostd::sync::{Mutex, SingleHart};
 
 use crate::fs::fs_impls::mem::MemVfs;
-use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec, Vfs};
+use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec};
 
 const BASE_CACHE_LIMIT: usize = 4096;
 
@@ -88,7 +88,7 @@ impl Ext4Overlay {
         self.mem.resolve_parent_path(path)
     }
 
-    fn base_meta_direct(&self, path: &str) -> Option<FileMeta> {
+    pub(crate) fn base_meta_direct(&self, path: &str) -> Option<FileMeta> {
         self.ext4
             .get()
             .metadata(path)
@@ -96,16 +96,16 @@ impl Ext4Overlay {
             .map(|meta| base_meta(path, &meta))
     }
 
-    fn base_exists_direct(&self, path: &str) -> bool {
+    pub(crate) fn base_exists_direct(&self, path: &str) -> bool {
         self.base_meta_direct(path).is_some()
     }
 
-    fn base_is_dir_direct(&self, path: &str) -> bool {
+    pub(crate) fn base_is_dir_direct(&self, path: &str) -> bool {
         self.base_meta_direct(path)
             .is_some_and(|meta| meta.mode & 0o170000 == 0o040000)
     }
 
-    fn map_base_path(&self, path: &str) -> String {
+    pub(crate) fn map_base_path(&self, path: &str) -> String {
         if let Some(cached) = self.map_cache.lock().get(path) {
             return cached.clone();
         }
@@ -118,7 +118,7 @@ impl Ext4Overlay {
         mapped
     }
 
-    fn base_meta_cached(&self, path: &str) -> Option<FileMeta> {
+    pub(crate) fn base_meta_cached(&self, path: &str) -> Option<FileMeta> {
         if let Some(cached) = self.meta_cache.lock().get(path) {
             return *cached;
         }
@@ -135,7 +135,7 @@ impl Ext4Overlay {
         meta
     }
 
-    fn map_base_path_uncached(&self, path: &str) -> String {
+    pub(crate) fn map_base_path_uncached(&self, path: &str) -> String {
         if self.base_meta_direct(path).is_some() {
             return path.to_string();
         }
@@ -185,16 +185,16 @@ impl Ext4Overlay {
         path.to_string()
     }
 
-    fn base_exists(&self, path: &str) -> bool {
+    pub(crate) fn base_exists(&self, path: &str) -> bool {
         self.base_meta_cached(path).is_some()
     }
 
-    fn base_is_dir(&self, path: &str) -> bool {
+    pub(crate) fn base_is_dir(&self, path: &str) -> bool {
         self.base_meta_cached(path)
             .is_some_and(|meta| meta.mode & 0o170000 == 0o040000)
     }
 
-    fn combined_is_dir(&self, path: &str) -> bool {
+    pub(crate) fn combined_is_dir(&self, path: &str) -> bool {
         if self.whiteouts.contains(path) {
             return false;
         }
@@ -204,7 +204,7 @@ impl Ext4Overlay {
         self.base_is_dir(path)
     }
 
-    fn ensure_parent_dirs(&mut self, path: &str) -> bool {
+    pub(crate) fn ensure_parent_dirs(&mut self, path: &str) -> bool {
         let parent = parent_path(path);
         if parent == "/" {
             return true;
@@ -233,7 +233,7 @@ impl Ext4Overlay {
         true
     }
 
-    fn base_list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
+    pub(crate) fn base_list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
         let mapped = self.map_base_path(path);
         let ext4 = self.ext4.get();
         let entries = ext4.read_dir(&mapped).ok()?;
@@ -252,7 +252,7 @@ impl Ext4Overlay {
         Some(result)
     }
 
-    fn materialize_base_file(&mut self, path: &str) -> bool {
+    pub(crate) fn materialize_base_file(&mut self, path: &str) -> bool {
         if self.mem.exists(path) {
             return !self.mem.is_dir(path);
         }
@@ -272,8 +272,8 @@ impl Ext4Overlay {
     }
 }
 
-impl Vfs for Ext4Overlay {
-    fn exists(&self, path: &str) -> bool {
+impl Ext4Overlay {
+    pub(crate) fn exists(&self, path: &str) -> bool {
         if self.whiteouts.contains(path) {
             return false;
         }
@@ -283,11 +283,11 @@ impl Vfs for Ext4Overlay {
         self.base_exists(path)
     }
 
-    fn is_dir(&self, path: &str) -> bool {
+    pub(crate) fn is_dir(&self, path: &str) -> bool {
         self.combined_is_dir(path)
     }
 
-    fn metadata(&self, path: &str) -> Option<FileMeta> {
+    pub(crate) fn metadata(&self, path: &str) -> Option<FileMeta> {
         if self.whiteouts.contains(path) {
             return None;
         }
@@ -297,7 +297,7 @@ impl Vfs for Ext4Overlay {
         self.base_meta_cached(path)
     }
 
-    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+    pub(crate) fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         if self.whiteouts.contains(path) {
             return None;
         }
@@ -308,7 +308,7 @@ impl Vfs for Ext4Overlay {
         self.ext4.get().read(&mapped).ok()
     }
 
-    fn create_file(&mut self, path: &str) -> bool {
+    pub(crate) fn create_file(&mut self, path: &str) -> bool {
         if self.exists(path) {
             return !self.is_dir(path);
         }
@@ -318,7 +318,7 @@ impl Vfs for Ext4Overlay {
         self.mem.create_file(path)
     }
 
-    fn mkdir(&mut self, path: &str) -> bool {
+    pub(crate) fn mkdir(&mut self, path: &str) -> bool {
         if self.exists(path) {
             return false;
         }
@@ -328,7 +328,7 @@ impl Vfs for Ext4Overlay {
         self.mem.mkdir(path)
     }
 
-    fn unlink(&mut self, path: &str) -> Option<(Vec<u8>, FileMeta)> {
+    pub(crate) fn unlink(&mut self, path: &str) -> Option<(Vec<u8>, FileMeta)> {
         let base = self.base_exists(path);
         let (data, meta) = if self.mem.exists(path) {
             if self.mem.is_dir(path) {
@@ -349,7 +349,7 @@ impl Vfs for Ext4Overlay {
         Some((data, meta))
     }
 
-    fn remove_dir(&mut self, path: &str) -> bool {
+    pub(crate) fn remove_dir(&mut self, path: &str) -> bool {
         if path == "/" {
             return false;
         }
@@ -374,7 +374,7 @@ impl Vfs for Ext4Overlay {
         true
     }
 
-    fn rename(&mut self, old: &str, new: &str) -> bool {
+    pub(crate) fn rename(&mut self, old: &str, new: &str) -> bool {
         if old == new {
             return self.exists(old);
         }
@@ -403,7 +403,7 @@ impl Vfs for Ext4Overlay {
         true
     }
 
-    fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Option<usize> {
+    pub(crate) fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Option<usize> {
         if self.whiteouts.contains(path) {
             return None;
         }
@@ -418,7 +418,7 @@ impl Vfs for Ext4Overlay {
         self.mem.write_at(path, offset, data)
     }
 
-    fn truncate(&mut self, path: &str, len: usize) -> bool {
+    pub(crate) fn truncate(&mut self, path: &str, len: usize) -> bool {
         if !self.exists(path) || self.is_dir(path) {
             return false;
         }
@@ -428,7 +428,12 @@ impl Vfs for Ext4Overlay {
         self.mem.truncate(path, len)
     }
 
-    fn set_times(&mut self, path: &str, atime: Option<TimeSpec>, mtime: Option<TimeSpec>) -> bool {
+    pub(crate) fn set_times(
+        &mut self,
+        path: &str,
+        atime: Option<TimeSpec>,
+        mtime: Option<TimeSpec>,
+    ) -> bool {
         if self.whiteouts.contains(path) || !self.exists(path) {
             return false;
         }
@@ -447,7 +452,7 @@ impl Vfs for Ext4Overlay {
         self.mem.set_times(path, atime, mtime)
     }
 
-    fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
+    pub(crate) fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
         if self.whiteouts.contains(path) {
             return Some(0);
         }
@@ -461,7 +466,7 @@ impl Vfs for Ext4Overlay {
         file.read_bytes(out).ok()
     }
 
-    fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
+    pub(crate) fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
         let base_entries = self.base_list_dir(path);
         let overlay_entries = self.mem.list_dir(path);
         if base_entries.is_none() && overlay_entries.is_none() {
@@ -487,19 +492,19 @@ impl Vfs for Ext4Overlay {
         Some(merged.into_iter().collect())
     }
 
-    fn create_pipe(&mut self) -> usize {
+    pub(crate) fn create_pipe(&mut self) -> usize {
         self.mem.create_pipe()
     }
 
-    fn pipe_write(&mut self, id: usize, data: &[u8]) -> Option<usize> {
+    pub(crate) fn pipe_write(&mut self, id: usize, data: &[u8]) -> Option<usize> {
         self.mem.pipe_write(id, data)
     }
 
-    fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize> {
+    pub(crate) fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize> {
         self.mem.pipe_read(id, out)
     }
 
-    fn pipe_poll(&self, id: usize) -> Option<PipePoll> {
+    pub(crate) fn pipe_poll(&self, id: usize) -> Option<PipePoll> {
         self.mem.pipe_poll(id)
     }
 }

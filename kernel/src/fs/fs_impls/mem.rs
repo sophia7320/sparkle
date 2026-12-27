@@ -4,7 +4,7 @@
 //! kernel block layer is still read-only. The root is snapshotted into kernel
 //! memory at boot, and all subsequent mutation stays in this tree.
 
-use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec, Vfs};
+use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -143,7 +143,7 @@ impl MemVfs {
         work
     }
 
-    fn parent_is_dir(&self, path: &str) -> bool {
+    pub(crate) fn parent_is_dir(&self, path: &str) -> bool {
         if path == "/" {
             return true;
         }
@@ -153,16 +153,16 @@ impl MemVfs {
     }
 }
 
-impl Vfs for MemVfs {
-    fn exists(&self, path: &str) -> bool {
+impl MemVfs {
+    pub(crate) fn exists(&self, path: &str) -> bool {
         self.nodes.contains_key(path)
     }
 
-    fn is_dir(&self, path: &str) -> bool {
+    pub(crate) fn is_dir(&self, path: &str) -> bool {
         self.nodes.get(path).is_some_and(|node| node.is_dir)
     }
 
-    fn metadata(&self, path: &str) -> Option<FileMeta> {
+    pub(crate) fn metadata(&self, path: &str) -> Option<FileMeta> {
         let node = self.nodes.get(path)?;
         Some(FileMeta {
             inode: node.inode,
@@ -175,7 +175,7 @@ impl Vfs for MemVfs {
         })
     }
 
-    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+    pub(crate) fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         let node = self.nodes.get(path)?;
         if node.is_dir {
             return None;
@@ -183,7 +183,7 @@ impl Vfs for MemVfs {
         Some(node.data.clone())
     }
 
-    fn create_file(&mut self, path: &str) -> bool {
+    pub(crate) fn create_file(&mut self, path: &str) -> bool {
         if let Some(node) = self.nodes.get(path) {
             return !node.is_dir;
         }
@@ -207,7 +207,7 @@ impl Vfs for MemVfs {
         true
     }
 
-    fn mkdir(&mut self, path: &str) -> bool {
+    pub(crate) fn mkdir(&mut self, path: &str) -> bool {
         if self.nodes.contains_key(path) || !self.parent_is_dir(path) {
             return false;
         }
@@ -228,7 +228,7 @@ impl Vfs for MemVfs {
         true
     }
 
-    fn unlink(&mut self, path: &str) -> Option<(Vec<u8>, FileMeta)> {
+    pub(crate) fn unlink(&mut self, path: &str) -> Option<(Vec<u8>, FileMeta)> {
         let node = self.nodes.get(path)?;
         if node.is_dir {
             return None;
@@ -246,7 +246,7 @@ impl Vfs for MemVfs {
         }))
     }
 
-    fn remove_dir(&mut self, path: &str) -> bool {
+    pub(crate) fn remove_dir(&mut self, path: &str) -> bool {
         if !self.is_dir(path) || path == "/" {
             return false;
         }
@@ -258,7 +258,7 @@ impl Vfs for MemVfs {
         true
     }
 
-    fn rename(&mut self, old: &str, new: &str) -> bool {
+    pub(crate) fn rename(&mut self, old: &str, new: &str) -> bool {
         if old == new {
             return self.nodes.contains_key(old);
         }
@@ -284,7 +284,7 @@ impl Vfs for MemVfs {
         true
     }
 
-    fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Option<usize> {
+    pub(crate) fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Option<usize> {
         let node = self.nodes.get_mut(path)?;
         if node.is_dir {
             return None;
@@ -300,7 +300,7 @@ impl Vfs for MemVfs {
         Some(data.len())
     }
 
-    fn truncate(&mut self, path: &str, len: usize) -> bool {
+    pub(crate) fn truncate(&mut self, path: &str, len: usize) -> bool {
         let Some(node) = self.nodes.get_mut(path) else {
             return false;
         };
@@ -314,7 +314,12 @@ impl Vfs for MemVfs {
         true
     }
 
-    fn set_times(&mut self, path: &str, atime: Option<TimeSpec>, mtime: Option<TimeSpec>) -> bool {
+    pub(crate) fn set_times(
+        &mut self,
+        path: &str,
+        atime: Option<TimeSpec>,
+        mtime: Option<TimeSpec>,
+    ) -> bool {
         let Some(node) = self.nodes.get_mut(path) else {
             return false;
         };
@@ -330,7 +335,7 @@ impl Vfs for MemVfs {
         true
     }
 
-    fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
+    pub(crate) fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
         let node = self.nodes.get(path)?;
         if node.is_dir || offset >= node.data.len() {
             return Some(0);
@@ -341,7 +346,7 @@ impl Vfs for MemVfs {
         Some(count)
     }
 
-    fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
+    pub(crate) fn list_dir(&self, path: &str) -> Option<Vec<(String, bool)>> {
         if !self.is_dir(path) {
             return None;
         }
@@ -364,7 +369,7 @@ impl Vfs for MemVfs {
         Some(entries)
     }
 
-    fn create_pipe(&mut self) -> usize {
+    pub(crate) fn create_pipe(&mut self) -> usize {
         let id = self.next_pipe;
         self.next_pipe += 1;
         self.pipes.insert(id, Pipe {
@@ -373,7 +378,7 @@ impl Vfs for MemVfs {
         id
     }
 
-    fn pipe_write(&mut self, id: usize, data: &[u8]) -> Option<usize> {
+    pub(crate) fn pipe_write(&mut self, id: usize, data: &[u8]) -> Option<usize> {
         let pipe = self.pipes.get_mut(&id)?;
         let free = PIPE_CAPACITY.saturating_sub(pipe.data.len());
         let count = core::cmp::min(free, data.len());
@@ -381,7 +386,7 @@ impl Vfs for MemVfs {
         Some(count)
     }
 
-    fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize> {
+    pub(crate) fn pipe_read(&mut self, id: usize, out: &mut [u8]) -> Option<usize> {
         let pipe = self.pipes.get_mut(&id)?;
         let count = core::cmp::min(pipe.data.len(), out.len());
         out[..count]
@@ -391,7 +396,7 @@ impl Vfs for MemVfs {
         Some(count)
     }
 
-    fn pipe_poll(&self, id: usize) -> Option<PipePoll> {
+    pub(crate) fn pipe_poll(&self, id: usize) -> Option<PipePoll> {
         let pipe = self.pipes.get(&id)?;
         Some(PipePoll {
             readable: !pipe.data.is_empty(),
