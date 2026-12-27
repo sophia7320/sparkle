@@ -19,8 +19,9 @@
 2. `PteMeta.writable` 表示逻辑写权限，与硬件写位分离；`cow=true` 的页在 PTE 写入与权限更新时硬件写位保持清除（riscv64 `PTE_W`、loongarch64 `PTE_D`）。
 3. `resolve_cow` 只允许解析逻辑 `writable` 的 COW 页；只读 COW 页即使经 `mprotect`/重映射更新权限也保持硬件写位清除，直到解析完成。
 4. `shared=true` 标记经 `map_shared_frame` 建立的真正共享映射（SysV 共享内存），不参与 COW；`fork` 时父子双方保持共享与原权限。
-5. `map_shared_frame(va, perm, frame)`：将已分配帧以 `cow=false, shared=true` 映射到向下页对齐的 `va`；要求该地址尚无有效叶项且 `va < USER_VA_LIMIT`；按 `perm` 编码 PTE（含 `WRITE` 则置硬件写位）；失败返回 `false`；不自行刷新 TLB。
-6. 硬件页表不维护 VMA 树；进程共享层的 `MmState` 保存 `LazyVma` 权限范围、`resident` 与 `shm_regions`（见 [vm.md](vm.md)）。页面权限、COW、`shared` 与 dirty 状态仍以叶 PTE 元数据为唯一硬件依据。
+5. `fork` 通过 `fork_table` 递归匹配父页表结构，直接分配或复用子页表页；`fork_leaf_table` 在一个叶页写锁周期内扫描父叶页并写入子 PTE/元数据，同时完成父页 COW 标记，避免每个叶页重新从根遍历页表。
+6. `map_shared_frame(va, perm, frame)`：将已分配帧以 `cow=false, shared=true` 映射到向下页对齐的 `va`；要求该地址尚无有效叶项且 `va < USER_VA_LIMIT`；按 `perm` 编码 PTE（含 `WRITE` 则置硬件写位）；失败返回 `false`；不自行刷新 TLB。
+7. 硬件页表不维护 VMA 树；进程共享层的 `MmState` 保存 `LazyVma` 权限范围、`resident` 与 `shm_regions`（见 [vm.md](vm.md)）。页面权限、COW、`shared` 与 dirty 状态仍以叶 PTE 元数据为唯一硬件依据。
 
 ## TLB 与激活
 
@@ -35,7 +36,7 @@
 
 - 每个 `TablePage` 拥有独立 `RwLock<()>`。
 - 读取表项、解析页表路径在目标页表页读锁下完成；修改 PTE、读写 `PteMeta` 在目标页表页写锁下完成。
-- `read_entry`、`write_entry`、`write_entry_meta`、`update_entry_perm`、`mark_cow` 是页表页锁的访问边界。
+- `read_entry`、`write_entry`、`write_entry_meta`、`update_entry_perm`、`fork_leaf_table` 是页表页锁的访问边界；`fork` 在子叶页写锁下直接写入子 PTE 与 `PteMeta`，并在父叶页写锁下清除可写 PTE 的写位、设置 `meta.cow=true`。
 - 叶页表解析在读取帧 `Arc<FrameTracker>` 后释放页表页锁；页表页锁不跨入用户访问闭包。
 
 ## 用户内存访问闭包

@@ -78,9 +78,19 @@ impl TablePage {
     }
 
     fn read_pte(&self, entry_index: usize) -> u64 {
-        let addr = self.phys_addr().add(entry_index * 8).as_usize();
+        Self::read_pte_at(self.phys_addr(), entry_index)
+    }
+
+    fn read_pte_at(phys: PhysAddr, entry_index: usize) -> u64 {
+        let addr = phys.add(entry_index * 8).as_usize();
         // SAFETY: entry_index is within the allocated page-table page.
         unsafe { (addr as *const u64).read_volatile() }
+    }
+
+    fn write_pte_at(phys: PhysAddr, entry_index: usize, value: u64) {
+        let addr = phys.add(entry_index * 8).as_usize();
+        // SAFETY: entry_index is within the allocated page-table page.
+        unsafe { (addr as *mut u64).write_volatile(value) }
     }
 }
 
@@ -366,17 +376,6 @@ impl AddressSpace {
         self.write_entry_meta(table0, Self::index(raw, 0), pte, meta)
     }
 
-    fn mark_cow(&mut self, table_index: usize, entry_index: usize, pte: u64) {
-        let table = &mut self.tables[table_index];
-        let _guard = table.lock.write();
-        let addr = table.phys_addr().add(entry_index * 8).as_usize();
-        // SAFETY: entry index is within the allocated page-table page.
-        unsafe { (addr as *mut u64).write_volatile(pte) }
-        if let Some(meta_vec) = table.meta.as_mut() {
-            meta_vec[entry_index].cow = true;
-        }
-    }
-
     pub fn resolve_cow(&mut self, va: UserAddr) -> bool {
         let va = va.align_down_4k();
         let raw = va.as_usize();
@@ -482,7 +481,7 @@ impl AddressSpace {
     /// Creates a copy-on-write child address space.
     pub fn fork(&mut self) -> Option<Self> {
         let mut child = Self::new()?;
-        self.fork_table(&mut child, 0, ActivePaging::LEVELS - 1, 0)?;
+        self.fork_table(&mut child, 0, 0, ActivePaging::LEVELS - 1)?;
         flush_tlb();
         Some(child)
     }
@@ -491,58 +490,93 @@ impl AddressSpace {
         &mut self,
         child: &mut Self,
         table: usize,
+        child_table: usize,
         level: usize,
-        base: usize,
     ) -> Option<()> {
+        if level == 0 {
+            return self.fork_leaf_table(child, table, child_table);
+        }
         for entry in 0..ENTRIES_PER_TABLE {
-            if level == 0 {
-                let (pte, frame, writable, shared) = {
-                    let page_table = &self.tables[table];
-                    let _guard = page_table.lock.read();
-                    let pte = page_table.read_pte(entry);
-                    if !ActivePaging::is_valid(pte) || !ActivePaging::is_user(pte) {
-                        continue;
-                    }
-                    let Some(meta_vec) = page_table.meta.as_ref() else {
-                        continue;
-                    };
-                    let meta = &meta_vec[entry];
-                    let Some(frame) = meta.frame.clone() else {
-                        continue;
-                    };
-                    (pte, frame, meta.writable, meta.shared)
-                };
-                let va = UserAddr::from_usize(base | (entry << 12));
-                let mut perm = ActivePaging::pte_perm(pte);
-                if writable {
-                    perm |= UserPerm::WRITE;
-                } else {
-                    perm &= !UserPerm::WRITE;
-                }
-                if shared {
-                    if !child.map_shared_page(va, perm, frame, false, true) {
-                        return None;
-                    }
-                    continue;
-                }
-                if !child.map_shared_page(va, perm, frame, true, false) {
-                    return None;
-                }
-                self.mark_cow(table, entry, ActivePaging::clear_write(pte));
-            } else {
-                let pte = self.read_entry(table, entry);
-                if !ActivePaging::is_table(pte) {
-                    continue;
-                }
-                let Some(phys) = ActivePaging::table_phys(pte) else {
-                    continue;
-                };
-                let Some(next_table) = self.table_index(phys) else {
-                    continue;
-                };
-                let next_base = base | (entry << (12 + INDEX_BITS * level));
-                self.fork_table(child, next_table, level - 1, next_base)?;
+            let pte = self.read_entry(table, entry);
+            if !ActivePaging::is_table(pte) {
+                continue;
             }
+            let Some(phys) = ActivePaging::table_phys(pte) else {
+                continue;
+            };
+            let Some(next_table) = self.table_index(phys) else {
+                continue;
+            };
+            let child_next = child.ensure_child(child_table, entry)?;
+            self.fork_table(child, next_table, child_next, level - 1)?;
+        }
+        Some(())
+    }
+
+    fn fork_leaf_table(
+        &mut self,
+        child: &mut Self,
+        table: usize,
+        child_table: usize,
+    ) -> Option<()> {
+        if self.tables[table].meta.is_none() {
+            return Some(());
+        }
+        if !child.tables[child_table].ensure_meta() {
+            return None;
+        }
+        let parent_phys = self.tables[table].phys_addr();
+        let child_phys = child.tables[child_table].phys_addr();
+        let parent_page = &mut self.tables[table];
+        let child_page = &mut child.tables[child_table];
+        let _parent_guard = parent_page.lock.write();
+        let _child_guard = child_page.lock.write();
+        let Some(parent_meta) = parent_page.meta.as_mut() else {
+            return Some(());
+        };
+        let Some(child_meta) = child_page.meta.as_mut() else {
+            return None;
+        };
+        for entry in 0..ENTRIES_PER_TABLE {
+            let pte = TablePage::read_pte_at(parent_phys, entry);
+            if !ActivePaging::is_valid(pte) || !ActivePaging::is_user(pte) {
+                continue;
+            }
+            let meta = &mut parent_meta[entry];
+            let Some(frame) = meta.frame.as_ref().cloned() else {
+                continue;
+            };
+            let mut perm = ActivePaging::pte_perm(pte);
+            if meta.writable {
+                perm |= UserPerm::WRITE;
+            } else {
+                perm &= !UserPerm::WRITE;
+            }
+            let mut child_pte = ActivePaging::encode_leaf(frame.phys_addr(), perm);
+            if meta.shared {
+                child_meta[entry] = PteMeta {
+                    frame: Some(frame),
+                    writable: meta.writable,
+                    cow: false,
+                    shared: true,
+                    dirty: false,
+                };
+            } else {
+                child_pte = ActivePaging::clear_write(child_pte);
+                let parent_pte = ActivePaging::clear_write(pte);
+                if parent_pte != pte {
+                    TablePage::write_pte_at(parent_phys, entry, parent_pte);
+                }
+                meta.cow = true;
+                child_meta[entry] = PteMeta {
+                    frame: Some(frame),
+                    writable: meta.writable,
+                    cow: true,
+                    shared: false,
+                    dirty: false,
+                };
+            }
+            TablePage::write_pte_at(child_phys, entry, child_pte);
         }
         Some(())
     }

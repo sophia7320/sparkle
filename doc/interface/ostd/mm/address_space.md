@@ -195,13 +195,13 @@ struct PteMeta {
   - `pub(crate) fn ensure_child(&mut self, parent: usize, entry: usize) -> Option<usize>`：PTE 为 0 时分配子页表页、写入 `encode_table` 并压入 `tables`；否则要求 `is_table` 并通过 `table_phys` 查找已有表项索引；冲突或 OOM 返回 `None`。
   - `write_entry_meta`：在页表页写锁下同时写 PTE 与 `PteMeta`（先 `ensure_meta`，失败则不安装 PTE）。
   - `update_entry_perm`：写锁下读取 `meta.cow`，若为 COW 页则 `ActivePaging::clear_write(value)`，写 PTE 并更新 `meta.writable`。
-  - `leaf_location`/`find_leaf`/`frame_for_va`/`map_shared_page(va, perm, frame, cow, shared)`/`mark_cow`/`fork_table`：通用遍历、真共享与 COW 辅助；`table_index` 按物理地址在 `tables` 中线性查找子页表。
+  - `leaf_location`/`find_leaf`/`frame_for_va`/`map_shared_page(va, perm, frame, cow, shared)`/`fork_table`/`fork_leaf_table`：通用遍历、真共享与 COW 辅助；`fork_table` 递归匹配父页表结构并直接构造子页表，`fork_leaf_table` 在父/子叶页写锁下直接写入子 PTE 与 `PteMeta` 并清除父 COW 页硬件写位；`table_index` 按物理地址在 `tables` 中线性查找子页表。
 
 ## 不变量
 
 - 每个有效用户叶项的 `PteMeta::frame` 持有 `Arc<FrameTracker>`；`unmap_user_page`/替换后旧引用释放，帧在最后一个引用释放时归还分配器。
 - 所有 PTE 与 `PteMeta` 修改在对应 `TablePage::lock` 写锁下完成；读取在页表页读锁下完成；PTE 页内容经 `read_volatile`/`write_volatile` 访问。
-- 任何映射修改（`map_user_page`、`set_user_page_perm`、`unmap_user_page`、`resolve_cow`、`fork`）完成后调用 `flush_tlb()`；`map_shared_frame` 只安装 PTE/元数据、不自行刷新 TLB（`fork` 在整体复制完成后统一刷新）。
+- 任何映射修改（`map_user_page`、`set_user_page_perm`、`unmap_user_page`、`resolve_cow`、`fork`）完成后调用 `flush_tlb()`；`fork` 在整体复制完成后统一刷新，`map_shared_frame` 只安装 PTE/元数据、不自行刷新 TLB。
 - 内核 identity 映射（riscv64 `Arch::map_kernel` 建立）不带用户标志且无 `PteMeta::frame`，不被用户页操作（要求 `is_user`）修改或解除；`fork` 跳过非用户项，子空间由 `new()` 重建内核映射。
 - COW 保护：fork 后普通用户页父子双方硬件写位均被清除（`clear_write`）；`meta.cow == true` 的页即使经 `map_user_page`/`set_user_page_perm` 扩展权限也保持硬件不可写，直到 `resolve_cow` 安装私有页。`shared=true` 的页不标记 COW，fork 后父子双方保持原来的共享与写权限。
 - 写访问不产生非共享物理页的可写别名：`with_user_write` 先逐页 `resolve_cow` 并要求逻辑可写，且拒绝区间内重复 PFN；只读共享页因 `meta.writable == false` 无法解析 COW（写路径失败）。`shared=true` 映射按设计允许多个地址空间对同一物理帧的可写共享，同一进程单次 `with_user_write` 缓冲区内仍拒绝重复 PFN。
