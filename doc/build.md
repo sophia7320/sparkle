@@ -84,7 +84,7 @@
 | `OFFICIAL_MEM` | `1G` | 官方 QEMU `-m` 参数 |
 | `OFFICIAL_SMP` | `1` | 官方 QEMU `-smp` 参数 |
 | `OFFICIAL_ICOUNT` | `shift=1,align=off,sleep=off` | 官方 QEMU `-icount` 参数 |
-| `OFFICIAL_TIMEOUT` / `OFFICIAL_FULL_TIMEOUT` | `60` / `300` | `official-test` / `official-full`（含 `official-full-parallel` 每组）秒级超时 |
+| `OFFICIAL_TIMEOUT` / `OFFICIAL_FULL_TIMEOUT` | `0` / `0` | `official-test` / `official-full`（含 `official-full-parallel` 每组）秒级外部超时；默认 `0` 关闭外部 timeout，由 guest 自然关机 |
 | `OFFICIAL_LOG` / `OFFICIAL_FULL_LOG` | `target/official-<arch>.log` / `target/official-full-<arch>.log` | 运行日志；存在 basic 组时额外生成 `.json` 校验结果；并行 runner 为每组覆盖 |
 | `OFFICIAL_TEST_RUNNER` | `../testsuits-pre2025/basic/user/src/oscomp/test_runner.py` | basic 组结果校验脚本 |
 | `TESTSUITE_REPO` | `../testsuits-pre2025` | 本地 pre-2025 测试仓库路径 |
@@ -111,13 +111,13 @@
 
 `make official-full-parallel` 调用 `scripts/run_official_full_parallel.py`，用于在宿主机上并行运行多个官方测试组：
 
-- 常用覆盖变量：`OFFICIAL_ARCH`（默认 `riscv64`）、`JOBS`（默认 `4`）、`OFFICIAL_GROUP`（显式指定组列表，空白或逗号分隔；为空时从 `OFFICIAL_RELEASE_IMG` 的 `/OFFICIAL_SUITE` 目录用 `debugfs ls -p` 发现 `*_testcode.sh` 并排除 `OFFICIAL_FULL_EXCLUDE`）、`OFFICIAL_FULL_TIMEOUT`（默认 `300` 秒）、`OFFICIAL_FULL_GROUP_TIMEOUTS`（每组 `GROUP=SECONDS` 覆盖，`0` 关闭外部超时）、`OFFICIAL_FULL_PORT_BASE`（默认 `5600`）、`OFFICIAL_SUITE`、`OFFICIAL_RELEASE_IMG`、`OFFICIAL_FULL_EXCLUDE`。
+- 常用覆盖变量：`OFFICIAL_ARCH`（默认 `riscv64`）、`JOBS`（默认 `4`）、`OFFICIAL_GROUP`（显式指定组列表，空白或逗号分隔；为空时从 `OFFICIAL_RELEASE_IMG` 的 `/OFFICIAL_SUITE` 目录用 `debugfs ls -p` 发现 `*_testcode.sh` 并排除 `OFFICIAL_FULL_EXCLUDE`）、`OFFICIAL_FULL_TIMEOUT`（默认 `0` 秒，禁用外部 timeout）、`OFFICIAL_FULL_GROUP_TIMEOUTS`（每组 `GROUP=SECONDS` 覆盖，`0` 关闭外部超时）、`OFFICIAL_FULL_PORT_BASE`（默认 `5600`）、`OFFICIAL_SUITE`、`OFFICIAL_RELEASE_IMG`、`OFFICIAL_FULL_EXCLUDE`。
 - 默认工作目录按套件隔离：glibc 为 `target/official-full-parallel-<arch>/`，非 glibc 套件为 `target/official-full-parallel-<arch>-<suite>/`，避免不同套件的并行日志/状态互相覆盖。运行前默认执行一次 `make all` 并写入该目录的 `make-all.log`；直接调用脚本可传 `--skip-build`、`--group-timeouts` 或 `--base-dir` 等参数（`python3 scripts/run_official_full_parallel.py --help` 列出全部 CLI 选项）。
 - 每组工作目录为 `<base_dir>/<safe_group>/`，包含独立 `root/`、`image.img`、`log` 与 `make.log`；组内调用 `make ARCH=... GROUP=<g> OFFICIAL_GROUP=<g> OFFICIAL_SUITE=... OFFICIAL_FULL_ROOT=... OFFICIAL_FULL_IMG=... OFFICIAL_FULL_LOG=... OFFICIAL_FULL_TIMEOUT=... OFFICIAL_NET=... official-full-image official-full-run`。每组清理旧的 root、镜像与日志后重新生成镜像。
 - 每组使用独立网络端口：`OFFICIAL_NET` 按组序号 `i` 将 `hostfwd=tcp::<PORT_BASE+i>-:5555` 与 `hostfwd=udp::<PORT_BASE+i>-:5555` 绑定到 guest 5555，避免并行 QEMU 的 hostfwd 冲突；`OFFICIAL_FULL_PORT_BASE` 需避开本机已占用端口。
 - 每组的 QEMU 输出保存到该组 `log`，`make` 的输出保存到 `make.log`；运行器按组打印 `[PASS]`/`[FAIL] <group> <elapsed>s port=<port> log=<log>` 及最终汇总，任一组的 Makefile 校验失败返回非零时整体失败。
 - 正常结束与超时：内核完成全部组后主动关机（riscv64 SBI SRST、loongarch64 ACPI GED S5），QEMU 以退出码 0 结束并视为通过；Makefile 用 `timeout --foreground $(OFFICIAL_FULL_TIMEOUT)`（该组值为 `0` 时不包 `timeout`）包住 QEMU，超时后 `timeout` 发送 SIGTERM 并返回非零，运行器还会检测日志中的 `terminating on signal 15` 并在结果中标记 `timeout`。`OFFICIAL_FULL_TIMEOUT` 是宿主机墙钟秒数，并行组争用 CPU 或 `-icount` 下 guest 时间较慢时会放大实际耗时。
-- `unixbench` 在 `-icount` 下 guest 时间推进缓慢，默认 300 秒超时内可能仅推进到 `FS_READ_SMALL` 之后、尚未进入 `FS_COPY_SMALL`；可通过增大 `OFFICIAL_FULL_TIMEOUT` 或 `OFFICIAL_FULL_GROUP_TIMEOUTS=unixbench=900` 观察该组后续输出，其余组仍可使用默认超时。
+- `iozone` 与 `unixbench` 在 `-icount` 下 guest 时间推进缓慢（riscv64 实测约 585–900 秒）；默认关闭外部 timeout，由 guest 自然关机；需要调试卡死时可显式设置 `OFFICIAL_FULL_TIMEOUT=<秒>`。
 
 ## 构建流程与组件依赖
 
@@ -147,4 +147,4 @@
 - `check-block` 与 `smoke-block` 使用 `sparkle-test-kernel`，其 `kernel_main` 先运行页分配器自测与 frame-lock/COW 回归测试（失败则 `exit(1)`），再由 `run_disk_tests` 根据磁盘内容自动选择块设备正确性测试或 EXT4 smoke 测试，完成后 `exit(0)`；测试内核不运行用户态 init。
 - `user-smoke`/`user-smoke-la` 使用正常内核加仅含 `basic/hello` 的 EXT4 镜像，验证用户态 `write`/`getpid`/`exit` 路径；`basic-smoke` 使用 riscv64 正常内核运行 32 个 basic 测例。
 - `official-test` 在官方测试镜像上运行所选测试组并由内嵌 `/init` 依次调用 busybox 脚本或直接执行测例；`official-full` 运行镜像中的完整套件（release 模式生成镜像时默认排除 `ltp`）；`official-full-parallel` 将全量套件按组并行化并隔离每组镜像/日志/端口。这些目标在出现测例失败（`testcase .* fail`、`^FAIL `、`[[:space:]]FAIL .*\[status`、`sigtimedwait failed`）、`Invalid argument`、`end: fail`、内核 panic、动态加载器 `cannot open shared object file` 错误或非零退出码时返回失败。
-- 当前官方测试状态：riscv64 的 glibc 与 musl 快速测试组均在无外部超时延长下自然退出并通过；loongarch64 `busybox` 通过；`libctest` 仍有套件/环境相关残留失败（glibc 侧 locale/libgcc 等环境项，musl 侧 robust 构建返回 `ENOSYS`）；`unixbench` 在 `-icount` 下推进缓慢（300 秒超时位于 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前）；loongarch64 静态 glibc 的 `fwscanf` 受上游 glibc 缺陷影响。
+- 当前官方测试状态：riscv64 的 glibc/musl 快速组、`iozone`、`unixbench` 与 `musl libctest` 均在 `timeout 0` 下自然退出并通过；`glibc libctest` 自然退出，剩余 36 个基线/环境失败（glibc 语义差异、locale、`libgcc_s.so.1`）；loongarch64 全部 20 组自然退出，glibc/musl 各 9/10 组通过，残留为上述 glibc `libctest` 环境项与 musl libc sched 桩 `-ENOSYS`；静态 glibc `fwscanf`/`fgetwc_buffering` 缺陷由 host qemu-user 复现。

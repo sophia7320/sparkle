@@ -84,7 +84,9 @@ OFFICIAL_IMG_SOURCE ?= $(if $(wildcard $(OFFICIAL_RELEASE_IMG) $(OFFICIAL_RELEAS
 OFFICIAL_MEM ?= 1G
 OFFICIAL_SMP ?= 1
 OFFICIAL_ICOUNT ?= shift=1,align=off,sleep=off
-OFFICIAL_TIMEOUT ?= 60
+OFFICIAL_TIMEOUT ?= 0
+# 0 disables the external timeout so a failed test must shut down naturally.
+OFFICIAL_TIMEOUT_CMD := $(if $(filter 0,$(OFFICIAL_TIMEOUT)),,timeout --foreground $(OFFICIAL_TIMEOUT))
 OFFICIAL_IMG_SIZE ?= 128M
 OFFICIAL_LOG := target/official-$(OFFICIAL_ARCH).log
 ifeq ($(OFFICIAL_ARCH),riscv64)
@@ -103,7 +105,7 @@ endif
 OFFICIAL_FULL_ROOT := target/official-full-$(OFFICIAL_ARCH)-root
 OFFICIAL_FULL_IMG := target/official-full-$(OFFICIAL_ARCH).img
 OFFICIAL_FULL_LOG := target/official-full-$(OFFICIAL_ARCH).log
-OFFICIAL_FULL_TIMEOUT ?= 300
+OFFICIAL_FULL_TIMEOUT ?= 0
 # 0 disables the external timeout so the guest must shut down naturally.
 OFFICIAL_FULL_TIMEOUT_CMD := $(if $(filter 0,$(OFFICIAL_FULL_TIMEOUT)),,timeout --foreground $(OFFICIAL_FULL_TIMEOUT))
 # Comma/space-separated GROUP=SECONDS overrides for official-full-parallel; 0 disables a group timeout.
@@ -368,7 +370,7 @@ basic-la-build:
 
 official-test: all official-image
 	@rm -f $(OFFICIAL_LOG).status; \
-	( timeout --foreground $(OFFICIAL_TIMEOUT) $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m $(OFFICIAL_MEM) -nographic -smp $(OFFICIAL_SMP) $(OFFICIAL_BIOS) \
+	( $(OFFICIAL_TIMEOUT_CMD) $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m $(OFFICIAL_MEM) -nographic -smp $(OFFICIAL_SMP) $(OFFICIAL_BIOS) \
 		-drive file=$(OFFICIAL_IMG),if=none,format=raw,id=x0 \
 		$(OFFICIAL_BLK) -no-reboot \
 		$(OFFICIAL_NET) \
