@@ -190,12 +190,12 @@ struct PteMeta {
 
 - 通用索引：`INDEX_BITS = 9`、`ENTRIES_PER_TABLE = 512`；`index(raw, level) = (raw >> (12 + 9 * level)) & 511`。`LEVELS` 由 `PagingArch` 提供（riscv64 3 级 Sv39；loongarch64 4 级）。
 - 内部方法（私有或 `pub(crate)`）：
-  - `pub(crate) fn read_entry(&self, table_index: usize, entry_index: usize) -> u64`：页表页读锁下 volatile 读 PTE。
+  - `pub(crate) fn read_entry(&self, table_index: usize, entry_index: usize) -> u64`：页表页读锁下 volatile 读 PTE（通用单表项读取；`fork_table` 的非叶层改为父表读锁下批量收集子分支后再递归）。
   - `pub(crate) fn write_entry(&mut self, table_index: usize, entry_index: usize, value: u64)`：页表页写锁下 volatile 写 PTE（供后端 `map_kernel` 建立内核映射）。
   - `pub(crate) fn ensure_child(&mut self, parent: usize, entry: usize) -> Option<usize>`：PTE 为 0 时分配子页表页、写入 `encode_table` 并压入 `tables`；否则要求 `is_table` 并通过 `table_phys` 查找已有表项索引；冲突或 OOM 返回 `None`。
   - `write_entry_meta`：在页表页写锁下同时写 PTE 与 `PteMeta`（先 `ensure_meta`，失败则不安装 PTE）。
   - `update_entry_perm`：写锁下读取 `meta.cow`，若为 COW 页则 `ActivePaging::clear_write(value)`，写 PTE 并更新 `meta.writable`。
-  - `leaf_location`/`find_leaf`/`frame_for_va`/`map_shared_page(va, perm, frame, cow, shared)`/`fork_table`/`fork_leaf_table`：通用遍历、真共享与 COW 辅助；`fork_table` 递归匹配父页表结构并直接构造子页表，`fork_leaf_table` 在父/子叶页写锁下直接写入子 PTE 与 `PteMeta` 并清除父 COW 页硬件写位；`table_index` 按物理地址在 `tables` 中线性查找子页表。
+  - `leaf_location`/`find_leaf`/`frame_for_va`/`map_shared_page(va, perm, frame, cow, shared)`/`fork_table`/`fork_leaf_table`：通用遍历、真共享与 COW 辅助；`fork_table` 递归匹配父页表结构并直接构造子页表（非叶层在父表读锁下一次性收集所有子表分支，避免逐项取锁），`fork_leaf_table` 在父/子叶页写锁下直接写入子 PTE 与 `PteMeta` 并清除父 COW 页硬件写位；`table_index` 按物理地址在 `tables` 中线性查找子页表。
 
 ## 不变量
 
