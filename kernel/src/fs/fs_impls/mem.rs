@@ -23,7 +23,7 @@ struct VNode {
     ctime: TimeSpec,
 }
 
-const PIPE_CAPACITY: usize = 16 * 1024;
+pub(crate) const PIPE_CAPACITY: usize = 16 * 1024;
 
 struct Pipe {
     data: VecDeque<u8>,

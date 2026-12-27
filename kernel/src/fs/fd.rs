@@ -1046,7 +1046,8 @@ pub fn write_current(fd: usize, addr: UserAddr, len: usize) -> SyscallResult {
 }
 
 fn read_pipe(id: usize, addr: UserAddr, len: usize, nonblock: bool) -> SyscallResult {
-    let mut buf = vec![0u8; core::cmp::min(len, 4096)];
+    use crate::fs::fs_impls::mem::PIPE_CAPACITY;
+    let mut buf = vec![0u8; core::cmp::min(len, PIPE_CAPACITY)];
     let count = with_vfs(|vfs| vfs.pipe_read(id, &mut buf))
         .flatten()
         .ok_or(Errno::EBADF)?;
@@ -1064,7 +1065,7 @@ fn read_pipe(id: usize, addr: UserAddr, len: usize, nonblock: bool) -> SyscallRe
 
 fn write_pipe(id: usize, addr: UserAddr, len: usize, nonblock: bool) -> SyscallResult {
     let mut total = 0usize;
-    let mut chunk = [0u8; 256];
+    let mut chunk = [0u8; 4096];
     while total < len {
         let want = core::cmp::min(len - total, chunk.len());
         let va = addr.checked_add(total).ok_or(Errno::EFAULT)?;
