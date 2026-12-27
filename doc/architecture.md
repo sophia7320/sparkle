@@ -160,10 +160,10 @@
 - 内容页帧锁只保护页框内容；页表页内容、PTE 与 `PteMeta` 仍由页表页锁保护。用户内容页帧的生命周期由 `PteMeta` 中的 `Arc<FrameTracker>` 维持，COW 共享页被多个页表项共同引用；锁表本身不负责帧的分配、回收或引用计数。
 - 用户内存访问顺序（`SharedSpace::with_user_read`/`with_user_write` 与底层 `AddressSpace` 闭包接口）：
   1. 进程共享层先在 `MmState` 锁下调用 `map_lazy_range`，按 `LazyVma` 权限将请求范围内尚未驻留的匿名页映射为真实页（读访问要求 VMA 具有 `READ` 或 `WRITE`，写访问要求 `WRITE`；无法满足时返回 `None`）；随后进入地址空间闭包接口。
-  2. 地址空间侧校验地址范围不越过 `USER_VA_LIMIT`（以及 `checked_add` 溢出）；按页拆分，每页在叶页表读锁下解析并 `clone` 该页关联的 `FrameTracker`（`Arc`），随后释放页表锁。写访问在解析前对每页调用 `resolve_cow`，若遇到可写 COW 页先完成复制并安装私有可写页，只读页则失败。
+  2. 地址空间侧校验地址范围不越过 `USER_VA_LIMIT`（以及 `checked_add` 溢出）；按页拆分，单页范围直接解析该页并以其内容页帧锁和栈上单元素切片调用闭包（不分配 `Vec`）；多页范围每页在叶页表读锁下解析并 `clone` 该页关联的 `FrameTracker`（`Arc`），随后释放页表锁。写访问在解析前对每页调用 `resolve_cow`，若遇到可写 COW 页先完成复制并安装私有可写页，只读页则失败。
   3. 收集各页 PFN，写访问要求同一缓冲区中各页 PFN 互不重复（否则返回 `None`，避免创建指向同一物理页的多个 `&mut` 切片别名）；读访问对 PFN 排序去重；写访问还校验去重后数量与页数相等。
   4. 按 PFN 升序依次获取内容页帧锁的读 guard（读接口）或写 guard（写接口），保持到闭包结束；`FrameTracker` 的 `Arc` 防止页框在闭包期间被释放。
- 5. 按页构造 `&[&[u8]]` / `&mut [&mut [u8]]` 切片数组并交给闭包（`with_user_read<R>(&self, addr, len, impl FnOnce(&[&[u8]]) -> R)`、`with_user_write<R>(&mut self, addr, len, impl FnOnce(&mut [&mut [u8]]) -> R)`）；切片跨页不保证物理连续，类型转换在 `ostd` 之外按切片处理，不能跨切片直接 cast。闭包内禁止阻塞 I/O、重 CPU 计算或再次进入用户态拷贝；锁为自旋锁。
+ 5. 多页时按页构造 `&[&[u8]]` / `&mut [&mut [u8]]` 切片数组并交给闭包（`with_user_read<R>(&self, addr, len, impl FnOnce(&[&[u8]]) -> R)`、`with_user_write<R>(&mut self, addr, len, impl FnOnce(&mut [&mut [u8]]) -> R)`）；切片跨页不保证物理连续，类型转换在 `ostd` 之外按切片处理，不能跨切片直接 cast。闭包内禁止阻塞 I/O、重 CPU 计算或再次进入用户态拷贝；锁为自旋锁。
 - `read_user`/`write_user` 是上述闭包接口在单段字节 buffer 上的便利封装；内核 `copy_from_user`/`copy_to_user` 和 `getdents64` 等路径均通过当前进程的 `SharedSpace`/`AddressSpace` 使用闭包接口访问用户内存，不向调用者返回裸物理地址，例如 `getdents64` 通过 `with_user_write` 写入目录项。`SharedSpace`/`AddressSpace::with_user_*` 的返回值为 `Option<R>`，越界、未映射、缺少读/写权限、未分配元数据或页表查询失败时返回 `None`。
 
 ### COW、fork 与虚存系统调用

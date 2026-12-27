@@ -63,16 +63,21 @@ pub type SyscallResult = Result<isize, Errno>;
 
 pub fn read_user_cstring(addr: ostd::mm::UserAddr) -> Option<alloc::string::String> {
     use alloc::string::String;
-    use ostd::mm::MemoryAddr;
+    use ostd::mm::{MemoryAddr, PAGE_SIZE};
     let mut bytes = alloc::vec::Vec::new();
-    for offset in 0..256usize {
-        let mut byte = [0u8; 1];
+    let mut offset = 0usize;
+    let mut chunk = [0u8; 256];
+    while offset < 256 {
         let va = addr.checked_add(offset)?;
-        crate::mm::copy_from_user(va, &mut byte).ok()?;
-        if byte[0] == 0 {
+        let page_off = va.as_usize() & (PAGE_SIZE - 1);
+        let len = core::cmp::min(256 - offset, PAGE_SIZE - page_off);
+        crate::mm::copy_from_user(va, &mut chunk[..len]).ok()?;
+        if let Some(end) = chunk[..len].iter().position(|&byte| byte == 0) {
+            bytes.extend_from_slice(&chunk[..end]);
             return String::from_utf8(bytes).ok();
         }
-        bytes.push(byte[0]);
+        bytes.extend_from_slice(&chunk[..len]);
+        offset += len;
     }
     None
 }

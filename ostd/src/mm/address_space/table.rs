@@ -538,6 +538,23 @@ impl AddressSpace {
         }
         let mut entries = Vec::new();
         let pages = (end - (addr_usize & !(PAGE_SIZE - 1))).div_ceil(PAGE_SIZE);
+        if pages == 1 {
+            let va = UserAddr::from_usize(addr_usize);
+            if !self.resolve_cow(va) {
+                return None;
+            }
+            let (frame, offset) = self.frame_for_va(VirtAddr::from_usize(addr_usize), true)?;
+            let pfn_addr = PhysAddr::from_usize(frame.pfn() * PAGE_SIZE);
+            let guard = frame_lock::lock_for(pfn_addr).map(|lock| lock.write())?;
+            let ptr = frame.phys_addr().add(offset).as_usize() as *mut u8;
+            // SAFETY: the content-frame write lock and frame Arc are held for
+            // the duration of the closure.
+            let slice = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
+            let mut buffers = [slice];
+            let result = f(&mut buffers);
+            drop(guard);
+            return Some(result);
+        }
         entries.try_reserve(pages).ok()?;
         let mut start = addr_usize;
         while start < end {
@@ -591,6 +608,19 @@ impl AddressSpace {
         }
         let mut entries = Vec::new();
         let pages = (end - (addr_usize & !(PAGE_SIZE - 1))).div_ceil(PAGE_SIZE);
+        if pages == 1 {
+            let (frame, offset) = self.frame_for_va(VirtAddr::from_usize(addr_usize), false)?;
+            let pfn_addr = PhysAddr::from_usize(frame.pfn() * PAGE_SIZE);
+            let guard = frame_lock::lock_for(pfn_addr).map(|lock| lock.read())?;
+            let ptr = frame.phys_addr().add(offset).as_usize() as *const u8;
+            // SAFETY: the content-frame read lock and frame Arc are held for
+            // the duration of the closure.
+            let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+            let buffers = [slice];
+            let result = f(&buffers);
+            drop(guard);
+            return Some(result);
+        }
         entries.try_reserve(pages).ok()?;
         let mut start = addr_usize;
         while start < end {

@@ -155,10 +155,10 @@ impl AddressSpace {
 
 - `with_user_read(addr, len, f)`：
   - `len == 0`：以空切片数组调用 `f`。
-  - 否则检查 `addr + len` 不溢出且 `<= USER_VA_LIMIT`；按页拆分（首页从 `addr & !(PAGE_SIZE - 1)` 起算页数，每段 `chunk = min(end - start, PAGE_SIZE - page_off)`），逐页经 `frame_for_va(va, false)` 翻译：要求有效、用户页、`pte_perm` 含 `READ` 且有元数据帧引用。
+  - 否则检查 `addr + len` 不溢出且 `<= USER_VA_LIMIT`；按页拆分（首页从 `addr & !(PAGE_SIZE - 1)` 起算页数，每段 `chunk = min(end - start, PAGE_SIZE - page_off)`），单页范围直接获取内容页帧读锁并以栈上单元素切片数组调用 `f`，跳过 `Vec` 分配与排序去重；多页路径逐页经 `frame_for_va(va, false)` 翻译：要求有效、用户页、`pte_perm` 含 `READ` 且有元数据帧引用。
   - 收集按 PFN 去重排序后的内容页帧读锁（`frame_lock::lock_for(pfn * PAGE_SIZE).map(|l| l.read())`，任一页缺少受管内容锁返回 `None`）；在锁与 `Arc` 引用持有期间，从物理直接映射构造 `&[u8]` 页切片数组并调用 `f`；返回 `Some(f(&buffers))`。
 - `with_user_write(addr, len, f)`：
-  - 形式同上但要求 `&mut self`、`UserPerm::WRITE`；每页先 `resolve_cow`（非可写页/非 COW 页返回 `false` 导致整体 `None`），再 `frame_for_va(va, true)`。
+  - 形式同上但要求 `&mut self`、`UserPerm::WRITE`；单页范围先 `resolve_cow` 后直接取内容页帧写锁并以栈上单元素可变切片数组调用 `f`，无堆分配；多页路径每页先 `resolve_cow`（非可写页/非 COW 页返回 `false` 导致整体 `None`），再 `frame_for_va(va, true)`。
   - 若区间内出现重复 PFN（同一物理页被多个虚拟页映射）则返回 `None`（避免重叠可变切片）。
   - 按 PFN 升序对去重后的每页获取内容页帧写锁；在锁与 `Arc` 持有期间构造 `&mut [u8]` 切片数组并调用 `f`；返回 `Some(f(&mut buffers))`。
 - 两个闭包接口的切片仅在 `f` 调用期间有效；调用返回后内容锁守卫与帧引用释放。闭包内不得执行阻塞 I/O、可能触发缺页的访问或重 CPU 计算。
@@ -219,4 +219,4 @@ struct PteMeta {
 ## 零成本
 
 - 页表操作直接读写硬件 PTE，无影子页表；`PagingArch` 为编译期静态分派（`Arch` 关联函数），无虚表或运行时架构判断。
-- 每页表页元数据在首次写入叶项时一次性分配 512 项；`with_user_*` 按页数线性进行 `Arc` 克隆、锁获取与小 `Vec` 分配，闭包内不复制用户数据；`read_user`/`write_user` 为逐字节复制封装。
+- 每页表页元数据在首次写入叶项时一次性分配 512 项；`with_user_*` 的常见单页路径不分配堆内存，多页路径按页数线性进行 `Arc` 克隆、锁获取与小 `Vec` 分配，闭包内不复制用户数据；`read_user`/`write_user` 为逐字节复制封装。

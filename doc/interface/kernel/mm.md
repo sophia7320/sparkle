@@ -29,7 +29,7 @@ pub fn copy_to_user(addr: UserAddr, data: &[u8]) -> Result<(), Errno>;
 
 - `copy_from_user`：`space.with_user_read(addr, data.len(), |buffers: &[&[u8]]| ...)`，把逐页只读切片按字节 `zip` 复制到 `data`；闭包检查全部目标字节已填充；无当前进程/无地址空间、跨页范围越界或权限不足、`with_user_read` 返回 `None` 或未消费完字节时返回 `Err(Errno::EFAULT)`。
 - `copy_to_user`：`space.with_user_write(addr, data.len(), |buffers: &mut [&mut [u8]]| ...)`，把 `data` 按字节写入逐页可变切片；闭包检查全部源字节已消费；失败返回 `Err(Errno::EFAULT)`。
-- 语义：`with_user_read`/`with_user_write` 在进入页切片闭包前完成 `MmState::map_lazy_range`（需求分页）与 `AddressSpace` 页映射锁/内容页帧锁获取；闭包在当前进程 `Slot` 与页帧锁持有期间仅做逐字节复制，不阻塞。`data.len()==0` 时 `AddressSpace::with_user_*` 直接以空切片调用闭包，但仍要求存在当前进程与地址空间，否则返回 `EFAULT`。
+- 语义：`with_user_read`/`with_user_write` 在进入页切片闭包前完成 `MmState::map_lazy_range`（需求分页）与 `AddressSpace` 页映射锁/内容页帧锁获取；闭包在当前进程 `Slot` 与页帧锁持有期间仅做逐字节复制，不阻塞。`data.len()==0` 时 `AddressSpace::with_user_*` 直接以空切片调用闭包，但仍要求存在当前进程与地址空间，否则返回 `EFAULT`。单页范围（`pages == 1`）使用栈上单元素切片数组与单页帧锁直接调用闭包，不分配 `Vec`。
 - 零成本说明：按页切片通过迭代器 `for`/`zip` 展开，不分配中间缓冲区；错误统一映射为 `EFAULT`。
 
 ## `mm::api`
