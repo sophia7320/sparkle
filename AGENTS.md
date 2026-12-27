@@ -19,7 +19,7 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 
 - `ostd/`：操作系统标准库。封装启动流程、体系结构相关代码、底层硬件访问以及全部 `unsafe` 代码，并向上提供安全接口。
 - `kernel/`：内核主体。使用安全 Rust 编写，只通过 `ostd` 的安全接口访问硬件与底层资源。
-- 内存管理、调度、进程、VFS、系统调用等组件按 crate 拆分，保持边界清晰。
+- 内存管理、调度、进程、VFS、系统调用等组件按子系统划分，保持边界清晰。
 
 `unsafe` 只允许出现在 `ostd` 中。`kernel` 及后续组件不得直接使用 `unsafe`；确需底层能力时，在 `ostd` 中封装后再暴露安全接口。
 
@@ -51,7 +51,7 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 - 内核输出测试结果后必须主动关机（riscv64 通过 SBI SRST，loongarch64 通过 ACPI GED S5），使 QEMU 进程退出。
 - 评测 clone 仓库时会过滤所有隐藏文件与目录；构建不得依赖 `.cargo` 等隐藏目录，如确需使用需改名并在 Makefile 中处理。
 - 构建期间禁止在线下载依赖，禁止提交二进制第三方库；第三方库必须以源码形式随仓库提交。
-- 当前内核支持 riscv64 与 loongarch64 启动、用户态执行、多级页表与 trap、supervisor timer 中断与用户态定时抢占、需求分页匿名 `mmap`（单次上限 `FRAME_POOL_BYTES/8`、跳过内核 identity VA、退出空间延迟释放）、线程共享地址空间与生命周期、信号（`SigAction` 线程组广播/屏蔽字/pending/`sig_codes`/`sig_pids`/altstack、`rt_sig*`、`rt_sigtimedwait`、`rt_sigframe`/trampoline、`SIGSEGV`/`SIGCHLD`/`SIGALRM`、致命信号终止线程组）、robust futex 退出处理、`RLIMIT_NOFILE`/`prlimit64`、`ITIMER_REAL`（`getitimer`/`setitimer`）与阻塞等待 `EINTR`、共享 `FileDescription`/`FdSlot`/`FdTable`/`FileObject` fd 层（`FD_CLOEXEC`、`fcntl` FD/FL flags、`O_CLOEXEC`/`O_NONBLOCK`、`utimensat`/时间戳、`readv`/`writev`）与解除链接文件快照保留、`ppoll`/`pselect6` 就绪与超时、`/dev/shm`、EXT4 overlay（`ld-musl-*` 解释器映射、`/dev/cpu_dma_latency`）、loopback IPv4/IPv6 TCP/UDP（`iperf` 6/6）、内存/进程/VFS 系统调用及内嵌 `/init` 测试驱动；`virtio-net` 仅实现设备探测、特性协商与队列基础，尚未接入网络栈。官方测试流程由 `official-test`/`official-full`/`official-full-parallel` 覆盖（并行 runner 按套件隔离工作目录/日志）；riscv64 的 glibc 与 musl 快速组自然通过，loongarch64 `busybox` 通过；`libctest` 残留 glibc/locale/libgcc 环境项及 musl robust 构建 `ENOSYS`；`unixbench` 在 `-icount` 下 300 秒超时位于 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前；loongarch64 静态 glibc 的 `fwscanf` 受上游 glibc 缺陷影响。
+- 当前内核支持 riscv64 与 loongarch64 启动、用户态执行、多级页表与 trap、supervisor timer 中断与用户态定时抢占、需求分页匿名 `mmap`（单次非保留上限固定 20 MiB、跳过内核 identity VA、退出空间延迟释放）、线程共享地址空间与生命周期、信号（`SigAction` 线程组广播/屏蔽字/pending/`sig_codes`/`sig_pids`/altstack、`rt_sig*`、`rt_sigtimedwait`、`rt_sigframe`/trampoline、`SIGSEGV`/`SIGCHLD`/`SIGALRM`、致命信号终止线程组）、robust futex 退出处理、`RLIMIT_NOFILE`/`prlimit64`、`ITIMER_REAL`（`getitimer`/`setitimer`）与阻塞等待 `EINTR`、共享 `FileDescription`/`FdSlot`/`FdTable`/`FileObject` fd 层（`FD_CLOEXEC`、`fcntl` FD/FL flags、`O_CLOEXEC`/`O_NONBLOCK`、`utimensat`/时间戳、`readv`/`writev`）与解除链接文件快照保留、`ppoll`/`pselect6` 就绪与超时、`/dev/shm`、EXT4 overlay（`ld-musl-*` 解释器映射、`/dev/cpu_dma_latency`）、loopback IPv4/IPv6 TCP/UDP（`iperf` 6/6）、内存/进程/VFS 系统调用及内嵌 `/init` 测试驱动；`virtio-net` 仅实现设备探测、特性协商与队列基础，尚未接入网络栈。官方测试流程由 `official-test`/`official-full`/`official-full-parallel` 覆盖（并行 runner 按套件隔离工作目录/日志）；两架构单次启动全量 glibc 11 组均自然关机（`glibc libctest` 保留 36 个基线/环境失败）；riscv64 glibc/musl 全量组与 loongarch64 glibc 全量组自然退出；Stage 10 双架构 glibc 分组（`basic,busybox,lua,libcbench,lmbench,netperf,cyclictest`）自然关机通过；`iozone`/`unixbench` 在 `-icount` 下推进较慢，默认关闭外部 timeout；loongarch64 静态 glibc 的 `fwscanf`/`fgetwc_buffering` 受上游 glibc 缺陷影响，loongarch64 musl `cyclictest` 受 rootfs musl libc 调度参数系统调用缺失影响但自然退出。
 - 已知限制：单 hart，无 SMP 与内核抢占；信号为单 pending 位无排队、无 `sigaltstack` 系统调用/`SA_RESTART`/`sigwaitinfo`、无作业停止/继续控制；解除链接保留是路径键控的内存快照而非真实 inode 引用（无硬链接/nlink 共享）；文件写入只保存在内存 overlay，不回写块设备；`execve` 使用传入 `envp`（为空时默认 `PATH=...`，`ARCH_NAME` 经 auxv `AT_PLATFORM` 提供）；`wait4` 状态仅写 `exit_code << 8` 四字节；`prlimit64` 仅 `RLIMIT_NOFILE` 约束 fd 分配；`mlock`/`munlock`/`munlockall` 恒成功、`mlockall`/`mlock2` 仅校验 flags；robust list 最多遍历 128 项且仅置 `FUTEX_OWNER_DIED`。
 
 ## 目录结构

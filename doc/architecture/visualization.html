@@ -673,8 +673,8 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
       <div class="stats">
         <div class="stat"><div class="num">2</div><div class="label">目标架构：riscv64 · loongarch64</div></div>
         <div class="stat"><div class="num">6</div><div class="label">workspace crate：ostd / kernel / virtio / console / syscall-macros / tests</div></div>
-        <div class="stat"><div class="num">120</div><div class="label">已注册独立编号系统调用（7 个子系统 API 模块）</div></div>
-        <div class="stat"><div class="num">256<small>MiB</small></div><div class="label">默认物理页池；内容页帧锁表容量与之匹配</div></div>
+        <div class="stat"><div class="num">122</div><div class="label">独立编号系统调用（共 123 个分派注册项 · 7 个子系统 API 模块）</div></div>
+        <div class="stat"><div class="num">256<small>MiB</small></div><div class="label">Makefile 默认物理页池（未设置环境变量回退 128 MiB）；内容页帧锁表容量与编译期配置匹配</div></div>
       </div>
 
       <div class="sub-head"><h3>设计原则</h3><span class="hint">与 <a href="README.md">架构文档</a> 一致</span></div>
@@ -842,7 +842,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
                 <g class="dia-node" data-node="kernel-apis" tabindex="0" role="button" aria-label="子系统 api 模块">
                   <rect x="685" y="240" width="210" height="62" rx="10"/>
                   <text class="nt" x="790" y="262" text-anchor="middle">子系统 api.rs 模块</text>
-                  <text class="ns" x="790" y="279" text-anchor="middle">fs 40 · mm 13 · task 50</text>
+                  <text class="ns" x="790" y="279" text-anchor="middle">fs 41 · mm 13 · task 52</text>
                   <text class="ns" x="790" y="294" text-anchor="middle">net 15 · sync 1 · syscall 1</text>
                 </g>
                 <g class="dia-node" data-node="kernel-logging-panic" tabindex="0" role="button" aria-label="logging 与 panic">
@@ -1087,7 +1087,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
         <div class="grid" data-grid="kernel-driver-grid"></div>
       </div>
       <div class="group-block">
-        <div class="group-title"><h3>文件系统 fs</h3><p>VFS trait、只读 EXT4、内存 overlay、RootFs / ProcFs / DevFs、FdSeam 与 40 个文件系统独立编号 syscall</p></div>
+        <div class="group-title"><h3>文件系统 fs</h3><p>VFS trait、只读 EXT4、内存 overlay、RootFs / ProcFs / DevFs、FdSeam 与 41 个文件系统注册编号 syscall（含与 net 共享的 Socket 198）</p></div>
         <div class="grid" data-grid="kernel-fs-grid"></div>
       </div>
       <div class="group-block">
@@ -1095,7 +1095,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
         <div class="grid" data-grid="kernel-task-grid"></div>
       </div>
       <div class="group-block">
-        <div class="group-title"><h3>环回网络 net</h3><p>进程内 IPv4/IPv6 TCP/UDP socket 栈、15 个网络 syscall 与供 fs::fd 调用的 socket 辅助</p></div>
+        <div class="group-title"><h3>环回网络 net</h3><p>进程内 IPv4/IPv6 TCP/UDP socket 栈、15 个 socket 注册编号（含共享 Socket 198）与供 fs::fd 调用的 socket 辅助</p></div>
         <div class="grid" data-grid="kernel-net-grid"></div>
       </div>
 
@@ -1122,14 +1122,14 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
       <div class="section-head">
         <div class="eyebrow">Syscalls</div>
         <h2 id="syscalls-title">系统调用覆盖与分派</h2>
-        <p class="lead">共 121 个独立编号的系统调用（122 个处理函数；<code>Socket</code> 198 由 <code>fs::api</code> 包装并与 <code>net::api</code> 分派共享），分布在 7 个子系统 API 模块（独立编号数：<code>fs</code> 40、<code>net</code> 15、<code>mm</code> 13、<code>task</code> 51、<code>hal</code> 0、<code>sync</code> 1、<code>syscall</code> 1）；每个模块由 <code>#[syscall_api]</code> 生成枚举与 <code>match</code> 分派函数，<code>dispatch(num, args)</code> 按 <code>fs → net → mm → task → hal → sync → syscall</code> 顺序查询直到命中。编号与名称在同一模块内由宏校验唯一性。</p>
+        <p class="lead">共 <strong>122 个独立编号</strong>、<strong>122 个处理函数</strong>（<strong>123 个分派注册项</strong>：<code>fs</code> 41、<code>net</code> 15、<code>mm</code> 13、<code>task</code> 52、<code>hal</code> 0、<code>sync</code> 1、<code>syscall</code> 1；<code>Socket</code> 198 由 <code>fs::api</code> 包装并与 <code>net::api</code> 分派共享，<code>net</code> 的 <code>Accept</code> 202 与 <code>Accept4</code> 242 复用 <code>accept_impl</code>）。下方按 122 个独立编号唯一展示（无重复项；<code>Socket</code> 198 归入 <code>fs</code> 组，<code>net</code> 组展示其余 14 个独有编号）。每个模块由 <code>#[syscall_api]</code> 生成枚举与 <code>match</code> 分派函数，<code>dispatch(num, args)</code> 按 <code>fs → net → mm → task → hal → sync → syscall</code> 顺序查询直到命中。编号与名称在同一模块内由宏校验唯一性。</p>
       </div>
       <div class="sys-chain" aria-label="系统调用分派顺序">
         <span class="chain-label">dispatch 顺序：</span>
-        <button type="button" data-sys-group="fs">fs <span style="color:var(--muted)">40</span></button><span class="chain-arrow">→</span>
-        <button type="button" data-sys-group="net">net <span style="color:var(--muted)">15</span></button><span class="chain-arrow">→</span>
+        <button type="button" data-sys-group="fs">fs <span style="color:var(--muted)">41</span></button><span class="chain-arrow">→</span>
+        <button type="button" data-sys-group="net" title="net 共注册 15 个编号；Socket 198 与 fs 共享并列于 fs 组">net <span style="color:var(--muted)">14</span></button><span class="chain-arrow">→</span>
         <button type="button" data-sys-group="mm">mm <span style="color:var(--muted)">13</span></button><span class="chain-arrow">→</span>
-        <button type="button" data-sys-group="task">task <span style="color:var(--muted)">50</span></button><span class="chain-arrow">→</span>
+        <button type="button" data-sys-group="task">task <span style="color:var(--muted)">52</span></button><span class="chain-arrow">→</span>
         <button type="button" data-sys-group="hal">hal <span style="color:var(--muted)">0</span></button><span class="chain-arrow">→</span>
         <button type="button" data-sys-group="sync">sync <span style="color:var(--muted)">1</span></button><span class="chain-arrow">→</span>
         <button type="button" data-sys-group="syscall">syscall <span style="color:var(--muted)">1</span></button>
@@ -1137,7 +1137,9 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
       </div>
       <div class="sys-controls">
         <input id="syscallFilter" class="filter-input" type="search" placeholder="筛选系统调用名称或编号…" aria-label="筛选系统调用名称或编号" autocomplete="off" spellcheck="false">
-        <span class="sys-count" id="syscallCount">显示 120 / 120</span>
+        <button class="mini-btn" type="button" id="sysExpandAll">展开全部</button>
+        <button class="mini-btn" type="button" id="sysCollapseAll">折叠全部</button>
+        <span class="sys-count" id="syscallCount" aria-live="polite">显示 122 / 122</span>
       </div>
       <div id="syscallGroups"></div>
       <div class="callout warn" style="margin-top: 18px;">
@@ -1177,14 +1179,14 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
         <table>
           <thead><tr><th>Makefile 变量</th><th>环境变量</th><th>默认值</th><th>作用</th></tr></thead>
           <tbody>
-            <tr><td><code>FRAME_POOL_MB</code></td><td><code>SPARKLE_FRAME_POOL_MB</code></td><td><code>256</code></td><td>物理页池大小（MiB），决定 <code>ram_range()</code> 与内容页帧锁表 <code>FRAME_LOCKS</code> 容量</td></tr>
+            <tr><td><code>FRAME_POOL_MB</code></td><td><code>SPARKLE_FRAME_POOL_MB</code></td><td><code>256</code><br><span style="color:var(--muted);font-size:11px">cargo 未设置回退 128</span></td><td>物理页池大小（MiB），决定 <code>ram_range()</code> 与内容页帧锁表 <code>FRAME_LOCKS</code> 容量（loongarch64 实际受 0x10000000 边界限制）</td></tr>
             <tr><td><code>HEAP_MB</code></td><td><code>SPARKLE_HEAP_MB</code></td><td><code>48</code></td><td>静态内核堆大小（MiB）</td></tr>
             <tr><td><code>FRAME_CACHE_PAGES</code></td><td><code>SPARKLE_FRAME_CACHE_PAGES</code></td><td><code>256</code></td><td>单页 <code>FrameTracker</code> 回收缓存容量（页）</td></tr>
             <tr><td><code>DMA_POOL_KB</code></td><td><code>SPARKLE_DMA_POOL_KB</code></td><td><code>64</code></td><td>静态 DMA 池大小（KiB）</td></tr>
           </tbody>
         </table>
       </div>
-      <p class="diagram-note">物理页池基址：riscv64 <code>0x84000000</code>（默认覆盖 <code>0x84000000..0x8c000000</code>），loongarch64 <code>0x04000000</code>（<code>0x04000000..0x0c000000</code>）。<code>ostd/build.rs</code> 声明 <code>rerun-if-env-changed</code> 并注入默认值；源码未设置时使用相同默认值。</p>
+      <p class="diagram-note">物理页池基址：riscv64 <code>0x84000000</code>，loongarch64 <code>0x04000000</code>。Makefile 默认 256 MiB 配置下，riscv64 覆盖 <code>0x84000000..0x94000000</code>；loongarch64 受 <code>0x10000000</code> MMIO 边界限制，实际覆盖 <code>0x04000000..0x10000000</code>（192 MiB）。<code>ostd/build.rs</code> 声明 <code>rerun-if-env-changed</code>；直接 cargo 未设置环境变量时 <code>SPARKLE_FRAME_POOL_MB</code> 回退 128 MiB，其余默认值为 48 MiB 堆、256 页缓存、64 KiB DMA 池。</p>
 
       <div class="sub-head"><h3>Make 目标与测试层次</h3><span class="hint">详细参数见 doc/build.md</span></div>
       <div class="table-wrap">
@@ -1205,6 +1207,13 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
         </table>
       </div>
       <p class="diagram-note">并行测试变量：<code>JOBS ?= 4</code>、<code>OFFICIAL_FULL_PORT_BASE ?= 5600</code>；<code>scripts/run_official_full_parallel.py</code> 未指定 <code>--groups</code> 时从 release 镜像经 <code>debugfs -R "ls -p /&lt;suite&gt;"</code> 发现 <code>*_testcode.sh</code> 组并排除 <code>--exclude</code>；除 <code>--skip-build</code> 外先执行 <code>make all</code>，用 <code>ThreadPoolExecutor</code> 并发运行各组并清理 <code>MAKEFLAGS/MFLAGS/MAKELEVEL</code> 环境，QEMU hostfwd 端口为 <code>port_base + index</code>（TCP/UDP 映射到 <code>:5555</code>）。</p>
+
+      <div class="sub-head"><h3>当前验证与性能（glibc）</h3><span class="hint">Stage 10 最终验证 · 详细数据见 doc/architecture/testing.md</span></div>
+      <div class="cards cards-3">
+        <div class="info-card"><h4>双架构 7 组验证</h4><p><code>basic</code>、<code>busybox</code>、<code>lua</code>、<code>libcbench</code>、<code>lmbench</code>、<code>netperf</code>、<code>cyclictest</code> 在 riscv64 与 loongarch64 均自然关机（<code>status 0</code>），无 panic 或加载错误；全量 glibc 11 组在两架构均自然关机，<code>glibc libctest</code> 保留 36 个基线失败。</p></div>
+        <div class="info-card"><h4>lmbench（riscv64 / loongarch64，µs）</h4><p>simple syscall 5.17 / 4.64；stat 23.71 / 26.26；fstat 20.59 / 23.59；open/close 28.69 / 26.85；select 100 fd 39.09 / 35.58；pipe 85.75 / 79.59；fork+exit 446.92 / 1023.17；fork+execve 556.70 / 1127.20。</p></div>
+        <div class="info-card"><h4>阶段对比</h4><p>Stage 8（VFS 路径/打开/管道）、Stage 9（fork 子页表直接构造）与 Stage 10（timer/wakeup 快路径）的完整对比表与验证日志说明见 <a href="testing.md">testing.md</a>。</p></div>
+      </div>
 
       <div class="sub-head"><h3>测试内容与内嵌 /init 驱动</h3></div>
       <div class="cards cards-3">
@@ -1277,7 +1286,7 @@ const NODES = {
       '由 ELF64 加载器按 ET_EXEC / ET_DYN 与 PT_INTERP 加载静态或动态链接程序。',
       '用户栈虚拟范围 256 页（1 MiB，USER_STACK_PAGES），栈顶 USER_STACK_TOP = 0x7fff_f000；立即映射顶部 16 页（USER_STACK_EAGER_PAGES），其余栈页由 SharedSpace 懒分配 VMA 在首次访问时映射零页；初始帧包含 argc/argv/envp/auxv。'
     ],
-    interfaces: ['系统调用 ABI 与 Linux 兼容；路径字符串上限 256 字节，argv 上限 32 项。'],
+    interfaces: ['系统调用 ABI 与 Linux 兼容；路径字符串上限 256 字节，argv/envp 最多 255 项（最多读取 256 个指针槽）。'],
     limits: ['ELF 使用固定装载基址（主程序 0x100000、解释器 0x20000000）且仅支持单个 PT_INTERP 解释器。']
   },
   'syscall-abi': {
@@ -1391,7 +1400,7 @@ const NODES = {
     summary: 'ostd::config（私有模块）提供 parse_usize 等编译期环境变量解析辅助；ostd/build.rs 将 Makefile 导出的 SPARKLE_* 变量注入编译环境并声明 rerun-if-env-changed，源码在 option_env! 缺失时使用默认值。',
     files: ['ostd/src/config.rs', 'ostd/build.rs'],
     duties: [
-      '解析 FRAME_POOL_MB=256、HEAP_MB=48、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 对应的 SPARKLE_* 环境变量。',
+      '解析 FRAME_POOL_MB（Makefile 默认 256；未设置环境变量时 ostd/build.rs/源码回退 128）、HEAP_MB=48、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 对应的 SPARKLE_* 环境变量。',
       '与 Makefile 变量同名映射，构建前修改会改变编译期常量。',
       '为内容页帧锁表容量与静态池大小提供统一的编译期数值。'
     ],
@@ -1436,7 +1445,7 @@ const NODES = {
     summary: 'FRAME_LOCKS 是长度 FRAME_POOL_BYTES / PAGE_SIZE 的全局静态 RwLock<()> 数组。init(start, end) 记录池基址与页数并断言不超过锁表容量；lock_for(phys) 以 (phys - pool_base) / PAGE_SIZE 直接索引，无运行时分配、无查表，池外返回 None。self_check 校验范围、相邻页索引不混叠、读写互斥与池外无锁。',
     files: ['ostd/src/mm/frame_lock.rs', 'ostd/src/mm/mod.rs'],
     duties: [
-      '编译期确定锁表容量，与默认 256 MiB 物理页池匹配（65536 项）。',
+      '编译期确定锁表容量：Makefile 默认 256 MiB 配置下 65536 项；环境变量未设置时回退 128 MiB（32768 项）。',
       'lock_for 直接按物理页框号索引，O(1) 获取且不分配内存。',
       'frame_lock_self_check 提供范围、索引、读写互斥与池外边界的自检。',
       '只保护用户内容页内容；页表页内容与 PteMeta 由页表页锁保护。'
@@ -1458,7 +1467,7 @@ const NODES = {
       'map_user_page / set_user_page_perm / unmap_user_page / resolve_cow / fork 完成后均 flush_tlb()；update_entry_perm 对 meta.cow 页调用 ActivePaging::clear_write 保持硬件写位清除。',
       'resolve_cow 仅解析 meta.writable 的逻辑可写 COW 页：分配零填充新页、复制旧页、以 pte_perm | WRITE 编码私有叶项并置 cow=false / writable=true / dirty=true；非 COW 页仅检查硬件写权限。',
       'map_shared_frame(va, perm, frame) 以 cow=false、shared=true、无 clear_write 安装已分配 FrameTracker 的真共享映射（不自行 flush_tlb）；只读映射 writable=false 拒绝写访问。',
-      'fork(&mut self) 新建 AddressSpace 并递归遍历用户有效叶项：meta.shared=true 的页经 map_shared_page(..., cow=false, shared=true) 在子表保持同帧与原权限，父表不改动；其余页经 map_shared_page(..., cow=true, shared=false)，父子双方均 clear_write 并标记 cow=true；只读页 writable=false 保持不可写，结束刷新 TLB。',
+      'fork(&mut self) 新建 AddressSpace，经 fork_table 递归匹配父页表结构并由 ensure_child 直接分配/复用子页表页，叶层 fork_leaf_table 同时持有父/子叶页写锁一次扫描：meta.shared=true 的页直接写子 PTE/元数据（cow=false/shared=true，同帧同权限），父表不改动；其余页写子 PTE（clear_write）与 cow=true 元数据，父 PTE 在同一父叶页写锁内 clear_write 并置 meta.cow=true；只读页 writable=false 保持不可写，结束刷新 TLB。',
       'with_user_read / with_user_write：校验 USER_VA_LIMIT 与 checked_add，按页经 frame_for_va 取得 FrameTracker Arc；读按 PFN 排序去重并取帧读锁，写要求 PFN 互不重复并取帧写锁；按 PFN 升序持锁至闭包结束，构造按页 &[u8] / &mut [u8] 切片（len == 0 以空切片调用闭包）。'
     ],
     interfaces: [
@@ -1501,7 +1510,7 @@ const NODES = {
     summary: 'ostd::hal 集中管理平台差异并按目标架构导出统一接口：常量、串口、关机、时间、内存图、设备探测、TrapFrame、信号帧/定时器原语，以及指向当前平台 PagingArch 实现（Arch）的 paging 模块路径。非裸机目标选择 host 回退。',
     files: ['ostd/src/hal/mod.rs', 'ostd/src/hal/signal.rs'],
     duties: [
-      '常量：PAGE_SIZE=4096、FRAME_POOL_MB（默认 256）、FRAME_POOL_BYTES、ARCH_NAME、ELF_MACHINE、USER_MODE_SUPPORTED、CLONE_TLS_ARG、CLONE_CHILD_TID_ARG、USER_VA_LIMIT、USER_STACK_TOP、USER_STACK_PAGES=256（1 MiB）、USER_STACK_INITIAL_OFFSET=16。',
+      '常量：PAGE_SIZE=4096、FRAME_POOL_MB（Makefile 默认 256；环境变量未设置时回退 128）、FRAME_POOL_BYTES、ARCH_NAME、ELF_MACHINE、USER_MODE_SUPPORTED、CLONE_TLS_ARG、CLONE_CHILD_TID_ARG、USER_VA_LIMIT、USER_STACK_TOP、USER_STACK_PAGES=256（1 MiB）、USER_STACK_INITIAL_OFFSET=16。',
       '函数：console_write/console_write_bytes、exit、halt、fence、flush_tlb、busy_wait_ms、current_time_us/ms、ram_range、kernel_identity_range、mmio_identity_range、virtio_mmio_slots、pci_ecam、pci_mmio_window。',
       '导出 TrapFrame、RT_SIGFRAME_SIZE / UC_OFFSET、SIGRETURN_TRAMPOLINE_VA/BYTES、encode/decode_rt_sigframe 与 enable/acknowledge/set_next_timer_after_us。',
       '平台选择通过私有别名 platform（use <arch> as platform）；在 ostd 内部导出 paging（platform::paging，即实现 PagingArch 的 Arch）、enter_user_root 与 switch_root。PageTable/RootPageNumber 不从 hal 导出，由 ostd::mm 重导出。'
@@ -1538,7 +1547,7 @@ const NODES = {
       '内存：ram_range() = 0x04000000 .. min(0x04000000+FRAME_POOL_BYTES, 0x10000000)（低端 RAM 结束于 0x10000000，后续为 MMIO）；kernel_identity_range() = 0x00200000..max(0x06000000, min(0x04000000+FRAME_POOL_BYTES, 0x10000000))；mmio_identity_range() = 0x10000000..0x80000000；PagingArch::map_kernel 使用默认实现，用户页表不复制内核 identity 映射（低地址直映由启动期 DMW0 完成）。',
       '页表与地址空间：paging::Arch 实现 PagingArch（LEVELS=4 四级页表，PTE 位 V/D/PLVL/PLVH/MATL/NR/NX，clear_write 清除 PTE_D）；USER_VA_LIMIT = 1 << 47；TrapFrame 保存 32 个寄存器与 era/prmd/estat/badv；trap 入口在 32 KiB trap 栈；页错误检测 PIS 与 PME；flush_tlb 使用 dbar 0、invtlb 0x0、dbar 0。',
       '设备：virtio_mmio_slots() 为空；pci_ecam() = 0x20000000（长 0x08000000），pci_mmio_window() = 0x40000000（长 0x40000000）；ELF_MACHINE=258；CLONE_TLS_ARG=4，CLONE_CHILD_TID_ARG=3。',
-      '时间与信号：rdtime.d 与 cpucfg 报告的频率；rt_sigframe 576 字节（128 字节 siginfo + 448 字节 ucontext），trampoline VA 0x3f_ffff_f000 为 ori a7,zero,139; syscall 0；定时器通过 ECFG.TIMER、TCFG 与 TICLR 使能/应答/编程。'
+      '时间与信号：rdtime.d 与 cpucfg 报告的频率（timer_frequency_hz 首次计算后缓存到静态原子值，mul/div 为 0 回退 100 MHz，结果至少为 1）；rt_sigframe 576 字节（128 字节 siginfo + 448 字节 ucontext），trampoline VA 0x3f_ffff_f000 为 ori a7,zero,139; syscall 0；定时器通过 ECFG.TIMER、TCFG 与 TICLR 使能/应答/编程。'
     ],
     interfaces: ['实现 ostd::hal 公共接口；loongarch64 paging::Arch 实现 PagingArch（LEVELS=4、PTE 编码/权限位/clear_write，map_kernel 默认）。'],
     notes: ['信号帧与定时器 HAL 原语由 kernel 的信号投递、rt_sigreturn 与 supervisor timer 抢占路径直接使用。']
@@ -1575,12 +1584,12 @@ const NODES = {
     title: '定时器中断 HAL 原语', kind: 'HAL 原语', layerLabel: 'ostd / HAL', tab: 'ostd',
     status: '已实现并接入调度', statusKind: 'ok',
     short: 'enable / acknowledge / set_next_timer_after_us 已驱动内核 supervisor timer 抢占与超时唤醒。',
-    summary: 'HAL 在 riscv64 与 loongarch64 上实现 enable_timer_interrupt、acknowledge_timer_interrupt 与 set_next_timer_after_us。内核 start_init 使能 supervisor timer；rearm_timer 按 alarm/sleep/futex/poll 最近截止时间重装；handle_timer_interrupt 应答中断、处理到期事件、投递 pending 信号并可抢占用户态任务。',
+    summary: 'HAL 在 riscv64 与 loongarch64 上实现 enable_timer_interrupt、acknowledge_timer_interrupt 与 set_next_timer_after_us。内核 start_init 使能 supervisor timer；rearm_timer 选择 alarm/sleep/futex/poll/sigwait 最近截止时间与当前可运行进程可投递 pending 信号的 5 ms tick 中最早值重装（两者均无时不读取时钟并解除 timer）；handle_timer_interrupt 应答中断、处理到期事件、投递 pending 信号并可抢占用户态任务。',
     files: ['ostd/src/hal/riscv64/mod.rs', 'ostd/src/hal/loongarch64/mod.rs', 'ostd/src/hal/mod.rs'],
     duties: [
       'riscv64：使能 sie.STIE，通过 SBI set_timer 编程下一次截止时间，应答时 sbi_set_timer(u64::MAX) 解除定时器。',
       'loongarch64：操作 ECFG.TIMER、TCFG 与 TICLR CSR 使能、编程并应答一次性定时器。',
-      '内核 process::rearm_timer 在最早的 alarm（ITIMER_REAL）、sleep、futex 或 poll 截止时间前编程 timer；handle_timer_interrupt 先 acknowledge 再处理到期/信号/重调度。',
+      '内核 process::rearm_timer 在最早的 alarm（ITIMER_REAL）、sleep、futex、poll、sigwait 截止时间与可投递信号 tick 中取最早值编程 timer；无截止且无信号 tick 时不读取时钟并确认解除 timer；expire_timers_locked 经局部 LazyClock 仅在实际存在定时器时读取时钟；handle_timer_interrupt 先 acknowledge 再处理到期/信号/重调度。',
       '与 busy_wait_ms、current_time_us/ms 共同构成时间相关 HAL 原语。'
     ],
     interfaces: ['enable_timer_interrupt()、acknowledge_timer_interrupt()、set_next_timer_after_us(delta_us)。'],
@@ -1666,7 +1675,7 @@ const NODES = {
     duties: [
       'dispatch(num, args) 顺序：fs::api → net::api → mm::api → task::api → hal::api → sync::api → syscall::api；全部 None 返回 Errno::ENOSYS。',
       'sparkle_syscall_dispatch(num, a0..a5)：usize 转 u16 失败返回 ENOSYS；成功结果返回值，错误返回 err.as_isize()。',
-      'read_user_cstring 最多读取 256 字节；read_user_argv 最多 32 项，经 mm::copy_from_user 访问用户内存。',
+      'read_user_cstring 最多读取 256 字节；read_user_string_array 供 argv/envp 使用，最多读取 256 个指针槽（255 项字符串），经 mm::copy_from_user 访问用户内存。',
       '重导出 sparkle_syscall_macros 的 syscall 与 syscall_api 宏；api.rs 注册 Syslog 116；Errno 包含 EINTR=4，供信号打断阻塞系统调用返回。'
     ],
     interfaces: ['pub fn dispatch(num: u16, args: &SyscallArgs) -> SyscallResult；extern "C" fn sparkle_syscall_dispatch(...) -> isize。'],
@@ -1684,15 +1693,15 @@ const NODES = {
   'kernel-apis': {
     title: '子系统 api.rs 模块', kind: 'API 注册汇总', layerLabel: 'kernel', tab: 'kernel',
     status: '已实现', statusKind: 'ok',
-    short: '7 个 API 模块共 121 个独立编号 syscall（122 个处理函数），过程宏生成枚举与 match 分派。',
+    short: '7 个 API 模块共 122 个独立编号 syscall（122 个处理函数、123 个分派注册项），过程宏生成枚举与 match 分派。',
     summary: '每个子系统目录暴露 api.rs，使用 #[syscall_api] 标注内联模块并以 #[syscall(Name, Num)] 标注处理函数。宏为模块生成 enum Syscall { Name = Num, ... } 与 dispatch(num, args) -> Option<SyscallResult>，校验模块内名称与编号唯一；无处理函数的模块生成空 enum 与始终返回 None 的 dispatch。',
     files: ['kernel/src/fs/api.rs', 'kernel/src/mm/api.rs', 'kernel/src/task/api.rs', 'kernel/src/net/api.rs', 'kernel/src/hal/api.rs', 'kernel/src/sync/api.rs', 'kernel/src/syscall/api.rs'],
     duties: [
-      'fs：40 个独立编号（文件、目录、fd/FdSeam、管道、stat、truncate、mount、Pselect6 72、Ppoll 73、Msync 227 等）；另有 Socket 198 包装与 net 分派共享（共 41 个处理函数）。',
+      'fs：41 个注册编号/处理函数（文件、目录、fd/FdSeam、管道、stat、truncate、mount、Pselect6 72、Ppoll 73、Msync 227、Socket 198 等；Socket 198 与 net 分派共享）。',
       'mm：13 个（Brk 214、Munmap 215、Mmap 222、Mprotect 226、Mlock 228/Munlock 229/Mlockall 230/Munlockall 231/Mlock2 284、Shmget 194/Shmctl 195/Shmat 196/Shmdt 197）。',
-      'task：50 个（进程/线程、clone/exec/wait/exit、时间与睡眠、Getitimer 102/Setitimer 103、真实 RtSig* 与 kill、Setsid 157、Getrusage 165、凭证/调度占位等）。',
-      'net：15 个（Socket/Bind/Listen/Accept/Connect/Getsockname/Getpeername/Sendto/Recvfrom/Setsockopt/Getsockopt/Shutdown/Sendmsg/Recvmsg/Accept4）；不注册 pselect6/setsid/getrusage。',
-      'hal：0 个（空模块）；sync：1 个（Futex 98）；syscall：1 个（Syslog 116）。独立编号合计 120 个（处理函数 121 个）。'
+      'task：52 个（进程/线程、clone/exec/wait/exit、时间与睡眠、Getitimer 102/Setitimer 103、真实 RtSig* 与 kill、Setsid 157、Getrusage 165、凭证/调度占位等）。',
+      'net：15 个注册编号（含共享 Socket 198；独有 14 个：Bind 200..Recvmsg 212 与 Accept4 242，202/242 共用 accept_impl）；不注册 pselect6/setsid/getrusage。',
+      'hal：0 个（空模块）；sync：1 个（Futex 98）；syscall：1 个（Syslog 116）。分派注册项合计 123 个，覆盖 122 个独立编号、对应 122 个不同处理函数（fs 41 + net 14 + mm 13 + task 52 + sync 1 + syscall 1）。'
     ],
     interfaces: ['每模块 dispatch(num, args) -> Option<SyscallResult>；由 kernel/src/syscall/mod.rs 按顺序组合。'],
     notes: ['宏实现位于 syscall-macros/src/lib.rs；不依赖链接段注册。']
@@ -1779,7 +1788,7 @@ const NODES = {
     duties: [
       'Vfs 操作：exists、is_dir、metadata、read_file、create_file、mkdir、unlink（返回移交的 Option<(Vec<u8>, FileMeta)>）、rename、remove_dir、write_at、truncate、read_at、list_dir。',
       '管道操作：create_pipe、pipe_write、pipe_read、pipe_poll（返回 PipePoll { readable, writable } 非消费式就绪快照）。',
-      'FileMeta { inode, size, mode, nlink } 与 normalize(cwd, path) 路径规范化。',
+      'FileMeta { inode, size, mode, nlink } 与 normalize(cwd, path) 路径规范化（按 cwd.len()+path.len()+1 预留容量单次构造）。Ext4Overlay/MemVfs 的 resolve_path 返回 Cow<str>：已规范化路径借用，否则单次 normalize 生成 owned String。',
       'install(vfs) 通过 call_once 安装一次；with_vfs 读取一次性全局对象，不持全局锁。'
     ],
     interfaces: ['pub trait Vfs: Send + Sync（方法均 &self）；with_vfs、normalize、install；PipePoll。'],
@@ -1808,7 +1817,7 @@ const NODES = {
     duties: [
       '基础只读访问经 SingleHart<Ext4> 与内存树 MemVfs 组合；whiteout 记录被删除的基础路径。',
       '首次写入/截断/重命名基础文件时从 EXT4 物化到内存 overlay。',
-      '路径解析：/bin、/lib、/lib64、/usr/lib、/usr/lib64 到套件目录（/glibc 或 /musl）的别名映射，及 /bin/* 到套件 busybox 的回退。',
+      '路径解析：resolve_path 返回 Cow<str>（已规范化路径零分配借用，否则单次 normalize）；/bin、/lib、/lib64、/usr/lib、/usr/lib64 到套件目录（/glibc 或 /musl）的别名映射，及 /bin/* 到套件 busybox 的回退。',
       '支持 create/mkdir/unlink/rename/remove_dir/write_at/truncate/read_at/list_dir 与 pipe 操作透传。'
     ],
     interfaces: ['Ext4Overlay 固有方法；由 RootFs root 互斥锁保护，路由非 /proc、/dev 路径。'],
@@ -1835,8 +1844,8 @@ const NODES = {
     summary: 'MemVfs 使用 BTreeMap<String, VNode> 保存目录与文件内容、inode 与权限，支持创建、按偏移写入扩展与 truncate（补零或截断）、含子树的重命名、删除及管道队列。',
     files: ['kernel/src/fs/fs_impls/mem.rs', 'kernel/src/fs/fs_impls/overlay.rs'],
     duties: [
-      '目录/文件节点与内容读写、偏移扩展补零、截断、重命名子树、删除。',
-      '管道队列 VecDeque<u8>，每管道容量 16 KiB；pipe_poll 非消费式查询可读/可写。',
+      '目录/文件节点与内容读写、偏移扩展补零、截断、重命名子树、删除；resolve_path 对已规范化路径返回 Cow::Borrowed，否则 Cow::Owned；VNode 不保存符号链接目标。',
+      '管道队列 VecDeque<u8>，每管道容量 16 KiB；pipe_poll 非消费式查询可读/可写；管道读先 pipe_poll，<=256 B 用栈缓冲，否则按 min(len,16 KiB) 堆缓冲。',
       '作为 Ext4Overlay 的可写层，承载物化后的文件与新建项。'
     ],
     interfaces: ['MemVfs 固有方法与管道队列；由 RootFs shm/root 互斥锁保护。'],
@@ -1895,16 +1904,16 @@ const NODES = {
     notes: ['fs::api 的 openat 创建 FileDescription/FileObject 并 alloc 到当前进程 FdTable；unlink/rename 在 VFS 操作后同步 detach/rename 路径注册表；poll/select 经 poll_revents/select_ready 统一计算 pipe/socketpair/socket 就绪。']
   },
   'kernel-fs-api': {
-    title: 'fs::api · 41 个文件系统处理函数（40 个独立编号）', kind: 'API 模块', layerLabel: 'kernel', tab: 'kernel',
+    title: 'fs::api · 41 个文件系统注册编号（含共享 Socket 198）', kind: 'API 模块', layerLabel: 'kernel', tab: 'kernel',
     status: '已实现', statusKind: 'ok',
-    short: '路径/目录/fd/管道/stat/truncate/mount/Pselect6/Ppoll/Msync 等 40 个独立编号（含 Socket 198 包装共 41 个处理函数）。',
-    summary: 'kernel/src/fs/api.rs 通过 #[syscall_api] 注册 41 个处理函数（40 个独立编号；Socket 198 包装转发 net::api::dispatch(198)），覆盖路径操作、文件描述符、管道、目录遍历、元数据、截断、预读预写、poll/select、msync 与挂载兼容入口；fd 操作委托 fs::fd 的 FdSeam 统一分派。',
+    short: '路径/目录/fd/管道/stat/truncate/mount/Pselect6/Ppoll/Msync 等 41 个注册编号（含与 net 共享的 Socket 198）。',
+    summary: 'kernel/src/fs/api.rs 通过 #[syscall_api] 注册 41 个注册编号/处理函数（含与 net 共享的 Socket 198 包装，转发 net::api::dispatch(198)），覆盖路径操作、文件描述符、管道、目录遍历、元数据、截断、预读预写、poll/select、msync 与挂载兼容入口；fd 操作委托 fs::fd 的 FdSeam 统一分派。',
     files: ['kernel/src/fs/api.rs', 'kernel/src/fs/fd.rs'],
     duties: [
       '已注册：GetCwd 17、Dup 23、Dup3 24、Fcntl 25、Ioctl 29、MkdirAt 34、UnlinkAt 35、RenameAt 38、Umount2 39、Mount 40、Statfs 43、Fstatfs 44、Truncate 45、Ftruncate 46、FaccessAt 48、Chdir 49、OpenAt 56、Close 57、Pipe2 59、GetDents64 61、Lseek 62、Read 63、Write 64、Readv 65、Writev 66、Pread64 67、Pwrite64 68、Pselect6 72、Ppoll 73、Readlinkat 78、NewFstatat 79、Fstat 80、Fsync 82、Fdatasync 83、UtimensAt 88、Socket 198（包装转发 net::api::dispatch）、SocketPair 199、RenameAt2 276、Msync 227、Statx 291、FaccessAt2 439。',
       'openat 创建 FileDescription 并分配 FdTable 槽；O_TRUNC 调用 Vfs::truncate；O_TMPFILE | O_DIRECTORY 在 /tmp 下创建 .tmpfile-<pid>-<seq> 后立即 Vfs::unlink 并 detach_path 为匿名快照；socketpair 生成双向有界管道并在 FdTable 中保存 SocketPair。',
       'unlinkat 使用 Vfs::unlink 移交的 (data, meta) 在存在打开描述时调用 fd::detach_path；renameat 成功后调用 fd::rename_path；dup/dup3/fork 共享 FileDescription 的偏移与状态标志，CLONE_FILES 共享 FdTable 槽表。',
-      'Pselect6/Ppoll：经 process::begin_poll_wait/block_waiting_poll/block_retry_until 与 WaitingPoll 阻塞重试；经 fd::select_ready/poll_revents 计算 pipe、socketpair 与 net socket 就绪，普通文件/std fd 对请求的读写即视为就绪；不处理 sigmask 与 except 监控。',
+      'Pselect6/Ppoll：两者共享 poll_active/poll_deadline_ms 与 process::begin_poll_wait；Ppoll 经 WaitingPoll + block_waiting_poll 阻塞重试，Pselect6 经 WaitingFutex + net::WAKE_ID + block_retry_until 阻塞重试；经 fd::select_ready/poll_revents 计算 pipe、socketpair 与 net socket 就绪，普通文件/std fd 对请求的读写即视为就绪；不处理 sigmask 与 except 监控。',
       'Msync 直接成功；Fsync/Fdatasync 直接成功；Mount/Umount2 只校验目录存在；Statfs/Fstatfs 返回固定 ext4 魔数 0xef53；Readlinkat 对缺失路径返回 ENOENT、对现有路径返回 EINVAL；Ioctl 除 RTC 外返回 ENOTTY。'
     ],
     interfaces: [
@@ -1921,7 +1930,7 @@ const NODES = {
     title: 'task · 任务子系统入口', kind: 'kernel 子系统', layerLabel: 'kernel', tab: 'kernel',
     status: '已实现', statusKind: 'ok',
     short: 'run_init：确保 /tmp 存在，读取并加载 /init 为 PID 1，start_init 使能 timer 并进入用户态。',
-    summary: 'kernel/src/task 提供进程/线程管理、FdTable 共享（CLONE_FILES）、supervisor timer 抢占调度、真实信号与 ITIMER_REAL、ELF64 加载、init 启动与 50 个任务相关系统调用。task::run_init 确保 /tmp 存在后经 process::start_init 加载 /init、使能 timer 中断并进入用户态。',
+    summary: 'kernel/src/task 提供进程/线程管理、FdTable 共享（CLONE_FILES）、supervisor timer 抢占调度、真实信号与 ITIMER_REAL、ELF64 加载、init 启动与 52 个任务相关系统调用。task::run_init 确保 /tmp 存在后经 process::start_init 加载 /init、使能 timer 中断并进入用户态。',
     files: ['kernel/src/task/mod.rs', 'kernel/src/task/init.rs', 'kernel/src/task/process.rs', 'kernel/src/task/elf.rs', 'kernel/src/task/api.rs'],
     duties: [
       'run_init() 检查 /tmp 目录，不存在则创建，然后调用 process::start_init()。',
@@ -1939,15 +1948,15 @@ const NODES = {
     duties: [
       'TaskManager：procs: BTreeMap<usize, Box<Process>>、queue: BinaryHeap<SchedEntry>（priority 降序、seq FIFO、pid 升序）、current、next_pid、next_seq；start_init 建立 PID 1，调用 ostd::hal::enable_timer_interrupt() 使能 supervisor timer。',
       'Process：pid、tgid、ppid、state、exit_code、space、ctx: Option<Box<TrapFrame>>、cwd、comm、exe_path、fds: FdTable、等待字段、poll_active/poll_deadline_ms、sig_actions[65]、sig_mask、sig_pending、altstack、alarm_next_us/alarm_interval_us、clear_child_tid、resched/jump_to_user、priority、in_queue。',
-      'SharedSpace 持有 Mutex<AddressSpace> 与 Mutex<MmState>；CLONE_VM 共享地址空间、CLONE_THREAD 共享 tgid、CLONE_FILES 共享同一 FdTable（否则 fork_clone 共享 FileDescription）；fork 创建 COW 独立地址空间并克隆 MmState，execve 替换新空间、清空信号处置/pending/altstack/poll 但保留 sig_mask。',
-      '调度：状态 Runnable/WaitingChild/WaitingPipe/Sleeping/WaitingFutex/WaitingPoll/Zombie；系统调用边界协作切换 + supervisor timer 中断抢占用户态（handle_timer_interrupt 交付 pending 信号并切换进程）；rearm_timer 按 alarm/sleep/futex/poll 最早 deadline 重装；无可运行任务且有 deadline 时 busy_wait_ms 等最近截止时间。',
+      'SharedSpace 持有 Mutex<AddressSpace> 与 Mutex<MmState>；CLONE_VM 共享地址空间、CLONE_THREAD 共享 tgid、CLONE_FILES 共享同一 FdTable（否则 fork_clone 共享 FileDescription）；fork 经 AddressSpace::fork 的 fork_table/fork_leaf_table 直接构造子页表（COW 独立地址空间）并克隆 MmState，execve 替换新空间、清空信号处置/pending/altstack/poll 但保留 sig_mask。',
+      '调度：状态 Runnable/WaitingChild/WaitingPipe/Sleeping/WaitingFutex/WaitingPoll/WaitingSignal/Zombie；系统调用边界协作切换 + supervisor timer 中断抢占用户态（handle_timer_interrupt 交付 pending 信号并切换进程）；rearm_timer 按 alarm/sleep/futex/poll/sigwait 最早 deadline 与可投递信号 tick 重装，两者皆无时不读取时钟；expire_timers_locked 经 LazyClock 按需读取一次时钟并仅收集转入 Runnable 的 pid；无可运行任务且有 deadline 时 busy_wait_ms 等最近截止时间。',
       '信号与定时：sig_actions/mask/pending 位图、SIGKILL/SIGSTOP 不可捕获、默认忽略 {SIGCHLD,SIGCONT,SIGURG,SIGWINCH}、deliver_pending_locked 用 encode_rt_sigframe 写用户栈并设置 a0..a2/ra/sp/sepc，sigreturn_current 用 decode_rt_sigframe 恢复；阻塞等待可被信号打断返回 EINTR；ITIMER_REAL 到期置 SIGALRM，interval 重新装；SIGCHLD 仅在父进程自定义处理时通知；SIGSEGV 由 handle_user_fault 投递或强制终止。',
       '虚存：brk、匿名需求分页 mmap（MAP_ANONYMOUS，addr==0 或非 MAP_FIXED 重叠时从 mmap_next 起始的 allocate_mmap_addr 扫描空闲区间并跳过内核 identity；仅 addr==0 推进 mmap_next）、MAP_FIXED 先 unmap_range、文件描述符映射经 FileObject::File(desc).mmap_data()（含 DetachedFile 快照）、munmap/mprotect 逐页更新并刷新 TLB；用户访问闭包按需映射 lazy VMA 并解析 COW。SysV 共享内存由全局 SHM_TABLE 与 shmget/shmctl(仅 IPC_RMID)/shmat/shmdt 实现：shmget 急切分配零页帧，shmat 经 map_shared_frame 挂接并登记 MmState.shm_regions，shmdt 解除本进程挂接，fork 克隆 shm_regions 且共享帧保持真正共享。',
       '生命周期/等待：exit_current 若当前 FdTable 未与其他存活进程共享（!shares_fd_table）则 drain fds 并记录 CloseEvents，线程立即移除；普通进程退置 Zombie、唤醒父进程 wait4 并通知 SIGCHLD；kill/tkill/tgkill 按处置/屏蔽投递 pending，默认终止或 SIGKILL 走 force_kill_locked；wait4 支持指定 pid、-1、WNOHANG 且可被信号打断 EINTR；clear_child_tid 写 0 并 futex_wake；futex 睡眠等待由 timer 截止时间唤醒。'
     ],
     interfaces: [
       'with_current_process、prepare_syscall、finish_syscall、handle_timer_interrupt、handle_user_fault、handle_page_fault、handle_lazy_page_fault、start_init、rearm_timer。',
-      'task::process::{clone_current, wait4_current, exit_current, kill_pid, sleep_current, futex_wait/wake/requeue, block_retry_until, poll_wait_active/deadline/begin/clear/block_waiting_poll, set_sigaction/set_sigprocmask/sigreturn_current, set_real_timer/get_real_timer}。'
+      'task::process::{clone_current, wait4_current, exit_current, kill_pid, sleep_current, futex_wait/wake/requeue, block_retry_until, poll_wait_active/deadline/begin/clear/block_waiting_poll, wake_net_waiters, wake_pipe_writers/wake_pipe_readers, set_sigaction/set_sigprocmask/sigreturn_current, set_real_timer/get_real_timer}。'
     ],
     limits: [
       '单 hart：timer 中断仅抢占用户态单 hart 任务，无 SMP/内核抢占；无任务可运行时可能忙等最近 deadline。',
@@ -1961,15 +1970,15 @@ const NODES = {
     title: '信号与定时器引擎（process/signal）', kind: 'kernel 核心', layerLabel: 'kernel', tab: 'kernel',
     status: '已实现', statusKind: 'ok',
     short: 'pending/处置/屏蔽、rt_sigframe 投递与 sigreturn、ITIMER_REAL 与 supervisor timer 抢占。',
-    summary: 'task::process 的信号与定时器实现：维护每进程 [SigAction;65]、sig_mask、sig_pending 位图、altstack、alarm_next_us/alarm_interval_us；load_elf 为每地址空间映射 R+X 的 SIGRETURN_TRAMPOLINE_VA 页；投递时经 HAL encode_rt_sigframe 写用户栈并跳转 handler、ra=trampoline；rt_sigreturn 经 decode_rt_sigframe 恢复；supervisor timer 驱动 ITIMER_REAL/睡眠/futex/poll 到期并抢占用户态。',
+    summary: 'task::process 的信号与定时器实现：维护每进程 [SigAction;65]、sig_mask、sig_pending 位图、altstack、alarm_next_us/alarm_interval_us；load_elf 为每地址空间映射 R+X 的 SIGRETURN_TRAMPOLINE_VA 页；投递时经 HAL encode_rt_sigframe 写用户栈并跳转 handler、ra=trampoline；rt_sigreturn 经 decode_rt_sigframe 恢复；supervisor timer 驱动 ITIMER_REAL/睡眠/futex/poll/sigwait 到期并抢占用户态。',
     files: ['kernel/src/task/process.rs', 'kernel/src/trap.rs', 'ostd/src/hal/signal.rs', 'ostd/src/hal/riscv64/signal.rs', 'ostd/src/hal/loongarch64/signal.rs', 'kernel/src/task/elf.rs'],
     duties: [
       'SigAction { handler, flags, restorer, mask }：handler 0=SIG_DFL、1=SIG_IGN；识别 SA_ONSTACK(0x0800_0000) 与 SA_NODEFER(0x4000_0000)；restorer 仅保存回传，固定使用 HAL trampoline；SIGKILL/SIGSTOP 不可捕获或忽略。',
       'deliver_pending_locked：选择最低位未屏蔽 pending（SIGKILL 强制）；默认终止或 SIGKILL 走 force_kill_locked；忽略默认忽略信号；在用户栈（或 altstack）按 16B 对齐分配 RT_SIGFRAME_SIZE，encode_rt_sigframe 写入 siginfo/ucontext/FP 清零并 space.write_user；设 a0=signo、a1=frame、a2=ucontext、ra=SIGRETURN_TRAMPOLINE_VA、sepc=handler、sp=frame；按 SA_NODEFER/action.mask 更新 sig_mask。',
       'sigreturn_current：从当前 ctx.sp() 读取 RT_SIGFRAME_SIZE 字节并 decode_rt_sigframe 恢复寄存器/PC/mask/altstack；解码失败 exit_current(139)；成功设 jump_to_user；execve 清空 sig_actions/sig_pending/altstack/poll 状态并保留 sig_mask。',
-      'rearm_timer：取所有非 Zombie 进程 alarm_next_us、Sleeping sleep_until_ms、WaitingFutex futex_deadline_ms、WaitingPoll poll_deadline_ms 最早值，调用 HAL set_next_timer_after_us；无 deadline 时 acknowledge_timer_interrupt。',
-      'handle_timer_interrupt：acknowledge、清 TIMER_ARMED_DEADLINE、expire_timers_locked（ITIMER_REAL 置 SIGALRM/重装 interval；睡眠/futex/poll 到期；未屏蔽 pending 打断阻塞状态为 EINTR），交付信号并选最高优先级可运行任务抢占，必要时 busy_wait_ms 到最近 deadline，然后 rearm_timer。',
-      '阻塞 syscall 的 EINTR：interrupt_blocked_proc 对 Sleeping/WaitingFutex/WaitingPipe/WaitingPoll/WaitingChild 设置 ctx 返回值 EINTR=4，并按需 advance_sepc(4) 撤销 rewind；等待原语包括 pipe_poll / WaitingPoll、net block_retry（WaitingFutex + WAKE_ID）。'
+      'rearm_timer：在锁内取所有非 Zombie 进程 alarm_next_us、Sleeping sleep_until_ms、WaitingFutex futex_deadline_ms、WaitingPoll poll_deadline_ms、WaitingSignal sigwait_deadline_ms 最早值，并检查当前 Runnable 进程是否有可投递 pending 信号（有则候选 5 ms tick）；两者皆无时不读取时钟并确认解除 timer，否则按需调用 HAL set_next_timer_after_us。',
+      'handle_timer_interrupt：acknowledge、清 TIMER_ARMED_DEADLINE、expire_timers_locked（LazyClock 按需读时钟；ITIMER_REAL 置 SIGALRM/重装 interval；睡眠/futex/poll/sigwait 到期；未屏蔽 pending 打断阻塞状态为 EINTR；仅收集转入 Runnable 的 pid 入队），交付信号并选最高优先级可运行任务抢占，必要时 busy_wait_ms 到最近 deadline，然后 rearm_timer。',
+      '阻塞 syscall 的 EINTR：interrupt_blocked_proc 对 Sleeping/WaitingFutex/WaitingPipe/WaitingPoll/WaitingChild/WaitingSignal 设置 ctx 返回值 EINTR=4，并按需 advance_sepc(4) 撤销 rewind；等待原语包括 pipe_poll / WaitingPoll、net block_retry（WaitingFutex + WAKE_ID）。'
     ],
     interfaces: [
       'set_sigaction(signo, Option<SigAction>)、set_sigprocmask(how, Option<u64>)、sigreturn_current()、set_real_timer(which, new)/get_real_timer(which)。',
@@ -1995,16 +2004,16 @@ const NODES = {
       'auxv 提供 AT_PHDR、AT_PHENT、AT_PHNUM、AT_PAGESZ、AT_BASE、AT_ENTRY、AT_EXECFN 等，并在失败时返回 None 由 execve 映射 EINVAL/ENOEXEC。'
     ],
     interfaces: ['load_elf、LoadedElf、is_elf、setup_user_stack。'],
-    limits: ['固定装载基址与单个 PT_INTERP 解释器；路径/字符串读取上限 256 字节，argv 上限 32 项。']
+    limits: ['固定装载基址与单个 PT_INTERP 解释器；路径/字符串读取上限 256 字节，argv/envp 最多 255 项（最多读取 256 个指针槽）。']
   },
   'kernel-task-api': {
-    title: 'task::api · 50 个进程/时间/信号/定时 syscall', kind: 'API 模块', layerLabel: 'kernel', tab: 'kernel',
+    title: 'task::api · 52 个进程/时间/信号/定时 syscall', kind: 'API 模块', layerLabel: 'kernel', tab: 'kernel',
     status: '已实现（信号/定时器；凭证与调度部分占位）', statusKind: 'ok',
     short: '进程/线程、clone/exec/wait/exit、真实 RtSig*/kill、ITIMER_REAL、时间与睡眠、Setsid/Getrusage、调度参数。',
-    summary: 'kernel/src/task/api.rs 通过 #[syscall_api] 注册 50 个系统调用，覆盖进程与线程标识、退出与等待、调度让出、clone/execve、真实信号处置/掩码/返回、kill/tkill/tgkill、getitimer/setitimer（ITIMER_REAL）、时间与睡眠、setsid/getrusage、凭证与调度参数占位。',
+    summary: 'kernel/src/task/api.rs 通过 #[syscall_api] 注册 52 个系统调用，覆盖进程与线程标识、退出与等待、调度让出、clone/execve、真实信号处置/掩码/返回、kill/tkill/tgkill、getitimer/setitimer（ITIMER_REAL）、时间与睡眠、setsid/getrusage、凭证与调度参数占位。',
     files: ['kernel/src/task/api.rs'],
     duties: [
-      '已注册：GetPid 172、GetTid 178、GetPpid 173、Exit 93、ExitGroup 94、SchedYield 124、Clone 220、Execve 221、Wait4 260、Times 153、Uname 160、GetTimeOfDay 169、GetUid 174、GetEuid 175、GetGid 176、GetEgid 177、SetUid 146、SetGid 144、SetReUid 145、SetReGid 143、SetResUid 147、SetResGid 149、SetTidAddress 96、SetRobustList 99、GetRobustList 100、RtSigaction 134、RtSigprocmask 135、RtSigreturn 139、RtSigsuspend 133、Getitimer 102、Setitimer 103、ClockGettime 113、ClockGetres 114、ClockNanosleep 115、Prlimit64 261、GetRandom 278、Kill 129、Tkill 130、Tgkill 131、Sysinfo 179、SchedSetParam 118、SchedSetScheduler 119、SchedGetScheduler 120、SchedGetParam 121、SchedSetAffinity 122、SchedGetAffinity 123、SchedGetPriorityMax 125、SchedGetPriorityMin 126、Nanosleep 101、Setsid 157、Getrusage 165。',
+      '已注册：GetPid 172、GetTid 178、GetPpid 173、Exit 93、ExitGroup 94、SchedYield 124、Clone 220、Execve 221、Wait4 260、Times 153、Uname 160、GetTimeOfDay 169、GetUid 174、GetEuid 175、GetGid 176、GetEgid 177、SetUid 146、SetGid 144、SetReUid 145、SetReGid 143、SetResUid 147、SetResGid 149、SetTidAddress 96、SetRobustList 99、GetRobustList 100、RtSigaction 134、RtSigprocmask 135、RtSigreturn 139、RtSigsuspend 133、RtSigtimedwait 137、Getitimer 102、Setitimer 103、ClockGettime 113、ClockGetres 114、ClockNanosleep 115、Prlimit64 261、GetRandom 278、Kill 129、Tkill 130、Tgkill 131、Sysinfo 179、SchedSetParam 118、SchedSetScheduler 119、SchedGetScheduler 120、SchedGetParam 121、SchedSetAffinity 122、SchedGetAffinity 123、SchedGetPriorityMax 125、SchedGetPriorityMin 126、Nanosleep 101、Setsid 157、Getrusage 165。',
       'RtSigaction 读写 32 字节 sigaction 布局（handler/flags/restorer/mask，sigsetsize=8）；RtSigprocmask how 0/1/2；RtSigreturn 经 process::sigreturn_current 解码用户栈 rt_sigframe，失败 exit_current(139)；kill/tkill/tgkill 按处置与屏蔽置 pending 或默认终止/SIGKILL。',
       'Getitimer/Setitimer 仅支持 ITIMER_REAL（which==0），读写 32 字节 itimerval（两个 i64 timeval），驱动 alarm_next_us/alarm_interval_us 与 SIGALRM；到期由 supervisor timer 中断触发。',
       'nanosleep/clock_nanosleep 记录 Sleeping 截止时间，timer 到期唤醒；阻塞等待可被未屏蔽信号打断返回 EINTR=4；GetRandom 使用时间与原子计数器混合 xorshift 伪随机（最多 256 B 块）；Times/Sysinfo/Uname/Prlimit64/Getrusage/Setsid 为简化/固定语义；凭证与 sched_* 多为占位。'
@@ -2191,14 +2200,14 @@ const CRATES = [
 
 const SYSCALL_GROUPS = [
   {
-    id: 'fs', title: 'fs · 文件系统与 FdSeam', node: 'kernel-fs-api',
-    desc: 'VFS、FdTable/FileObject/FileDescription 统一 fd 分派、管道、pselect6/ppoll、stat/truncate、msync 与挂载兼容；由 fs/api.rs 以过程宏注册 41 个处理函数（40 个独立编号）。',
+    id: 'fs', title: 'fs · 文件系统与 FdSeam（41 个注册编号）', node: 'kernel-fs-api',
+    desc: 'VFS、FdTable/FileObject/FileDescription 统一 fd 分派、管道、pselect6/ppoll、stat/truncate、msync 与挂载兼容；由 fs/api.rs 以过程宏注册 41 个编号/处理函数（含与 net 共享的 Socket 198）。',
     items: [
       ['GetCwd', 17], ['Dup', 23], ['Dup3', 24], ['Fcntl', 25], ['Ioctl', 29], ['MkdirAt', 34], ['UnlinkAt', 35], ['RenameAt', 38],
       ['Umount2', 39], ['Mount', 40], ['Statfs', 43], ['Fstatfs', 44], ['Truncate', 45], ['Ftruncate', 46], ['FaccessAt', 48], ['Chdir', 49],
       ['OpenAt', 56], ['Close', 57], ['Pipe2', 59], ['GetDents64', 61], ['Lseek', 62], ['Read', 63], ['Write', 64], ['Readv', 65], ['Writev', 66],
       ['Pread64', 67], ['Pwrite64', 68], ['Pselect6', 72], ['Ppoll', 73], ['Readlinkat', 78], ['NewFstatat', 79], ['Fstat', 80], ['Fsync', 82], ['Fdatasync', 83],
-      ['UtimensAt', 88], ['SocketPair', 199], ['Msync', 227], ['RenameAt2', 276], ['Statx', 291], ['FaccessAt2', 439]
+      ['UtimensAt', 88], ['Socket', 198], ['SocketPair', 199], ['Msync', 227], ['RenameAt2', 276], ['Statx', 291], ['FaccessAt2', 439]
     ]
   },
   {
@@ -2208,22 +2217,22 @@ const SYSCALL_GROUPS = [
   },
   {
     id: 'task', title: 'task · 进程、信号、定时器与兼容占位', node: 'kernel-task-api',
-    desc: '进程/线程标识、clone/execve/wait4/exit、真实信号 RtSig*/kill、ITIMER_REAL、时间与睡眠、Setsid/Getrusage、调度参数与凭证占位；由 task/api.rs 注册 50 个。',
+    desc: '进程/线程标识、clone/execve/wait4/exit、真实信号 RtSig*/kill、ITIMER_REAL、时间与睡眠、Setsid/Getrusage、调度参数与凭证占位；由 task/api.rs 注册 52 个。',
     items: [
       ['GetPid', 172], ['GetTid', 178], ['GetPpid', 173], ['Exit', 93], ['ExitGroup', 94], ['SchedYield', 124], ['Clone', 220], ['Execve', 221],
       ['Wait4', 260], ['Times', 153], ['Uname', 160], ['GetTimeOfDay', 169], ['GetUid', 174], ['GetEuid', 175], ['GetGid', 176], ['GetEgid', 177],
       ['SetUid', 146], ['SetGid', 144], ['SetReUid', 145], ['SetReGid', 143], ['SetResUid', 147], ['SetResGid', 149], ['SetTidAddress', 96], ['SetRobustList', 99], ['GetRobustList', 100],
-      ['RtSigaction', 134], ['RtSigprocmask', 135], ['RtSigreturn', 139], ['RtSigsuspend', 133], ['Getitimer', 102], ['Setitimer', 103], ['ClockGettime', 113], ['ClockGetres', 114], ['ClockNanosleep', 115],
+      ['RtSigaction', 134], ['RtSigprocmask', 135], ['RtSigreturn', 139], ['RtSigsuspend', 133], ['RtSigtimedwait', 137], ['Getitimer', 102], ['Setitimer', 103], ['ClockGettime', 113], ['ClockGetres', 114], ['ClockNanosleep', 115],
       ['Prlimit64', 261], ['GetRandom', 278], ['Kill', 129], ['Tkill', 130], ['Tgkill', 131], ['Sysinfo', 179], ['SchedSetParam', 118], ['SchedSetScheduler', 119],
       ['SchedGetScheduler', 120], ['SchedGetParam', 121], ['SchedSetAffinity', 122], ['SchedGetAffinity', 123], ['SchedGetPriorityMax', 125], ['SchedGetPriorityMin', 126], ['Nanosleep', 101],
       ['Setsid', 157], ['Getrusage', 165]
     ]
   },
   {
-    id: 'net', title: 'net · loopback 网络（15 个 socket syscall）', node: 'kernel-net-api',
-    desc: '仅 socket/bind/listen/accept/connect/send/recv/msg/options/shutdown 共 15 个独立编号；fd 读写/fcntl/close 经 fs::fd 路由到 net::api crate 内部辅助，pselect6/ppoll 在 fs::api，setsid/getrusage 在 task::api。',
+    id: 'net', title: 'net · loopback 网络（15 个注册编号，独有 14 个）', node: 'kernel-net-api',
+    desc: '手工分派 15 个 socket 编号（Socket 198 与 fs 共享并列于 fs 组，下方列出 net 独有 14 个；Accept 202 与 Accept4 242 复用 accept_impl）；支持 socket/bind/listen/accept/connect/send/recv/msg/options/shutdown；fd 读写/fcntl/close 经 fs::fd 路由到 net::api crate 内部辅助，pselect6/ppoll 在 fs::api，setsid/getrusage 在 task::api。',
     items: [
-      ['Socket', 198], ['Bind', 200], ['Listen', 201], ['Accept', 202], ['Connect', 203], ['Getsockname', 204], ['Getpeername', 205], ['Sendto', 206],
+      ['Bind', 200], ['Listen', 201], ['Accept', 202], ['Connect', 203], ['Getsockname', 204], ['Getpeername', 205], ['Sendto', 206],
       ['Recvfrom', 207], ['Setsockopt', 208], ['Getsockopt', 209], ['Shutdown', 210], ['Sendmsg', 211], ['Recvmsg', 212], ['Accept4', 242]
     ]
   },

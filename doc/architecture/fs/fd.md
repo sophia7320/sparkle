@@ -42,6 +42,7 @@
 ### `openat` / `open` / `O_TMPFILE`
 
 - 解析 `O_NONBLOCK`/`O_CLOEXEC` 并分别设置文件状态标志与 fd 槽 `FD_CLOEXEC`。
+- 打开已有路径时先做一次 `Vfs::metadata` 判定目录/文件/缺失，再按需 `truncate` 或 `create_file`，不分别调用 `exists`/`is_dir`。
 - `O_TRUNC`（`0x200`）在打开已有文件时调用 `Vfs::truncate(path, 0)`，失败返回 `ENOENT`。
 - `O_TMPFILE | O_DIRECTORY`：
   1. 在 `/tmp` 下创建 `.tmpfile-<pid>-<seq>`。
@@ -52,6 +53,7 @@
 ### 读写与截断
 
 - `read`/`write`/`pread64`/`pwrite64`：按 `FileObject` 分派；`pread64`/`pwrite64` 不改变文件偏移。
+- 管道读先经 `pipe_poll` 判断可读；可读时 `<=256` 字节使用栈缓冲，否则使用 `min(len, 16 KiB)` 堆缓冲；不可读时非阻塞返回 `EAGAIN`，阻塞进入 `wait_pipe_read` 且不分配缓冲区。
 - `readv`/`writev`：按 16 字节 `iovec` 数组逐项转发 `read`/`write`，最多 1024 项。
 - `lseek`：更新/查询打开描述偏移。
 - `truncate`/`ftruncate`：调整文件长度；路径目标调用 VFS，脱链目标调整快照数据与 `FileMeta.size`。

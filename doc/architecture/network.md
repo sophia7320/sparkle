@@ -38,7 +38,7 @@ flowchart LR
 ## 阻塞与唤醒
 
 - `accept`/`connect`/`read`/`write`/`sendto`/`recvfrom`/`sendmsg`/`recvmsg` 在无数据、队列满或未就绪时，通过任务 `WaitingFutex`（`futex_addr = net::WAKE_ID`）阻塞。
-- 正常网络唤醒由 `net::wake_net` 返回后回退 `sepc` 重试系统调用；信号打断返回 `EINTR`。
+- 正常网络唤醒由 `net::wake_net` 返回后回退 `sepc` 重试系统调用；信号打断返回 `EINTR`。`net::wake_net` 通过 `wake_net_waiters` 在单次 `TASK_MANAGER` 锁内唤醒 `WaitingFutex + WAKE_ID` 与全部 `WaitingPoll` 任务，不分配全量 pid 列表。
 - `CloseEvents::wake` 在释放 `TASK_MANAGER` 后调用 `net::with_net` 清理 socket token 并调用 `wake_net`；`net` 闭包不调用 VFS。
 - 锁顺序：`NET -> TASK_MANAGER -> FdTable.slots`；`FileDescription.inner -> RootFs 组件锁 -> TASK_MANAGER` 不涉及网络路径。
 

@@ -12,7 +12,7 @@
 
 ## 构建期内存配置
 
-以下 Makefile 变量会被导出为同名 `SPARKLE_*` 环境变量，由 `ostd/build.rs` 转成编译期环境变量，`ostd` 通过 `option_env!` 读取；直接使用 `cargo` 未设置时采用源码中的默认值。每次构建前修改这些值会改变编译期常量，需要相应重新编译。
+以下 Makefile 变量会被导出为同名 `SPARKLE_*` 环境变量，由 `ostd/build.rs` 转成编译期环境变量，`ostd` 通过 `option_env!` 读取；直接使用 `cargo` 未设置时采用源码中的默认值（其中 `SPARKLE_FRAME_POOL_MB` 回退 `128`，其余为 `48`/`256`/`64`）。每次构建前修改这些值会改变编译期常量，需要相应重新编译。
 
 | Makefile 变量 | 环境变量 | 默认值 | 作用 |
 | --- | --- | --- | --- |
@@ -21,8 +21,8 @@
 | `FRAME_CACHE_PAGES` | `SPARKLE_FRAME_CACHE_PAGES` | `256` | 单页 `FrameTracker` 回收缓存页数 |
 | `DMA_POOL_KB` | `SPARKLE_DMA_POOL_KB` | `64` | 静态 DMA 池大小（KiB） |
 
-- 物理页池物理基址：riscv64 `0x84000000`，loongarch64 `0x04000000`；默认 256 MiB 池分别覆盖 `0x84000000..0x94000000` 与 `0x04000000..0x14000000`。
-- `FRAME_LOCKS` 表项数量为 `FRAME_POOL_MB * 1024 * 1024 / 4096`，与池大小一致。
+- 物理页池物理基址：riscv64 `0x84000000`，loongarch64 `0x04000000`。Makefile 默认 256 MiB 配置下，riscv64 覆盖 `0x84000000..0x94000000`；loongarch64 受 `0x10000000` MMIO 边界限制，实际覆盖 `0x04000000..0x10000000`（192 MiB）。未设置环境变量时 `ostd/build.rs`/源码回退为 128 MiB。
+- `FRAME_LOCKS` 表项数量为 `FRAME_POOL_MB * 1024 * 1024 / 4096`（按配置值计算，与锁表容量一致）。
 
 ## Makefile 目标
 

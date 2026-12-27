@@ -44,7 +44,7 @@
 - `nanosleep` / `clock_nanosleep`：将当前进程置为 `Sleeping` 并记录唤醒时间；支持 `TIMER_ABSTIME`；可被信号打断返回 `EINTR`。
 - `clock_gettime` / `gettimeofday` / `times` / `sysinfo` 基于 HAL 单调时钟返回时间或固定内存信息。
 - 不支持 `ITIMER_VIRTUAL` / `ITIMER_PROF`。
-- timer 中断编程与调度片 tick 见 [调度](scheduling.md#supervisor-timer-与用户态抢占)。
+- 到期检查由 `expire_timers_locked` 通过局部 `LazyClock` 按需读取一次时钟；`rearm_timer` 在无截止且无可投递 pending 信号时不读取时钟并解除 timer 装载；timer 中断编程与调度片 tick 见 [调度](scheduling.md#supervisor-timer-与用户态抢占)。
 
 ## futex 与 robust list
 

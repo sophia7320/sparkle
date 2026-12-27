@@ -20,8 +20,7 @@
 | 130 | `Tkill` / `sys_tkill` | 131 | `Tgkill` / `sys_tgkill` |
 | 133 | `RtSigsuspend` / `sys_rt_sigsuspend` | 134 | `RtSigaction` / `sys_rt_sigaction` |
 | 135 | `RtSigprocmask` / `sys_rt_sigprocmask` | 137 | `RtSigtimedwait` / `sys_rt_sigtimedwait` |
-| 139 | `RtSigreturn` / `sys_rt_sigreturn` | | |
-| 143 | `SetReGid` / `sys_setregid` | | |
+| 139 | `RtSigreturn` / `sys_rt_sigreturn` | 143 | `SetReGid` / `sys_setregid` |
 | 144 | `SetGid` / `sys_setgid` | 145 | `SetReUid` / `sys_setreuid` |
 | 146 | `SetUid` / `sys_setuid` | 147 | `SetResUid` / `sys_setresuid` |
 | 149 | `SetResGid` / `sys_setresgid` | 153 | `Times` / `sys_times` |
@@ -30,8 +29,8 @@
 | 174 | `GetUid` / `sys_getuid` | 175 | `GetEuid` / `sys_geteuid` |
 | 176 | `GetGid` / `sys_getgid` | 177 | `GetEgid` / `sys_getegid` |
 | 178 | `GetTid` / `sys_gettid` | 179 | `Sysinfo` / `sys_sysinfo` |
-| 220 | `Clone` / `sys_clone` | 221 | `Execve` / `sys_execve` |
 | 157 | `Setsid` / `sys_setsid` | 165 | `Getrusage` / `sys_getrusage` |
+| 220 | `Clone` / `sys_clone` | 221 | `Execve` / `sys_execve` |
 | 260 | `Wait4` / `sys_wait4` | 261 | `Prlimit64` / `sys_prlimit64` |
 | 278 | `GetRandom` / `sys_getrandom` | | |
 

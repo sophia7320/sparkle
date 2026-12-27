@@ -18,7 +18,7 @@ pub mod api;
 
 ```rust
 pub const PAGE_SIZE: usize = 4096;
-pub const FRAME_POOL_MB: usize;      // 编译期 SPARKLE_FRAME_POOL_MB，默认 256
+pub const FRAME_POOL_MB: usize;      // 编译期 SPARKLE_FRAME_POOL_MB；Makefile 默认 256，未设置时回退 128
 pub const FRAME_POOL_BYTES: usize;   // FRAME_POOL_MB * 1024 * 1024
 pub struct SignalInfo { pub signo: i32, pub errno: i32, pub code: i32, pub pid: u32 }
 pub struct SignalAltStack { pub sp: usize, pub flags: i32, pub size: usize }

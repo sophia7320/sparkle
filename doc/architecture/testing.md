@@ -52,9 +52,50 @@ make run-loongarch64     # QEMU 运行 loongarch64 内核
 - `unixbench` 在单次启动流程中进入最终段并自然结束；`iozone` 与 `unixbench` 位于组顺序后段。
 - 当前 `glibc libctest` 保留 36 个基线/环境失败（含 locale 数据、动态 `pthread_cancel*` 缺 `libgcc_s.so.1`、LoongArch 静态 glibc 上游 `fwscanf`/`fgetwc_buffering` 缺陷等）；这些失败触发 `official-full-run` 的最终失败检测，不是内核实现回归。
 
+### 近期阶段验证（glibc）
+
+Stage 8-10 后的双架构 glibc 目标组验证（每组日志均有 `#### OS COMP TEST GROUP END` 标记，`make.log` 记录 `official-full-run: natural exit (status 0)`）：
+
+| 架构 | 验证组 | 结果 |
+| --- | --- | --- |
+| riscv64 | basic、busybox、lua、libcbench、lmbench、netperf、cyclictest（7 组） | 全部自然关机；无 `kernel panic`、`Memory allocation failed`、`Exec format error` |
+| loongarch64 | 同上 | 全部自然关机；无上述运行时错误 |
+
+上述验证覆盖 VFS 路径解析/打开/管道热路径（Stage 8）、`AddressSpace::fork` 子页表直接构造（Stage 9）与 timer/wakeup 快速路径（Stage 10）。
+
+### lmbench 性能（glibc）
+
+当前结果（Stage 10 最终日志，单位微秒）：
+
+| 指标 | riscv64 | loongarch64 |
+| --- | --- | --- |
+| Simple syscall | 5.17 | 4.64 |
+| Simple stat | 23.71 | 26.26 |
+| Simple fstat | 20.59 | 23.59 |
+| Simple open/close | 28.69 | 26.85 |
+| Select on 100 fd's | 39.09 | 35.58 |
+| Pipe latency | 85.75 | 79.59 |
+| Process fork+exit | 446.92 | 1023.17 |
+| Process fork+execve | 556.70 | 1127.20 |
+
+阶段对比（同一 lmbench 项，单位微秒；riscv64 / loongarch64）：
+
+| 指标 | Stage 8 | Stage 9 | Stage 10 |
+| --- | --- | --- | --- |
+| Simple syscall | 6.14 / 5.55 | 6.14 / 5.55 | 5.17 / 4.64 |
+| Simple stat | 24.69 / 27.27 | 24.68 / 27.27 | 23.71 / 26.26 |
+| Simple fstat | 21.57 / 24.60 | 21.57 / 24.60 | 20.59 / 23.59 |
+| Simple open/close | 30.64 / 28.67 | 30.64 / 28.68 | 28.69 / 26.85 |
+| Select on 100 fd's | 40.07 / 37.11 | 40.07 / 37.11 | 39.09 / 35.58 |
+| Pipe latency | 95.66 / 90.06 | 95.66 / 90.06 | 85.75 / 79.59 |
+| Process fork+exit | 880.00 / 1782.25 | 453.85 / 1029.33 | 446.92 / 1023.17 |
+| Process fork+execve | 991.83 / 1889.00 | 565.70 / 1136.00 | 556.70 / 1127.20 |
+
+说明：Stage 8 对应 VFS 路径/打开/管道优化，Stage 9 对应 `AddressSpace::fork` 直接页表构造，Stage 10 对应 timer/wakeup 快速路径；数值取各阶段 final glibc lmbench 日志的 `latency measurements`，四舍五入到 0.01 µs。
+
 ### 分组验证
 
-- 两架构 glibc `basic,busybox,lua,libcbench,netperf,lmbench` 分组运行均自然关机并通过（含 VFS 组件锁拆分验证）。
+- 两架构 glibc `basic,busybox,lua,libcbench,netperf,lmbench,cyclictest` 分组运行均自然关机并通过（含 VFS 路径/管道、fork 页表构造与 timer/wakeup 验证）。
 - 已覆盖验证：双架构 `check-block-rv/la`、`smoke-block-rv/la`；riscv64 glibc/musl 快速组、`iozone`、`unixbench`；loongarch64 全量 22 组自然退出记录。
 - riscv64 `musl libctest` 217 项全部通过；loongarch64 `musl cyclictest` 因 rootfs musl libc 的 `sched_getparam`/`getscheduler`/`setscheduler` 返回 `-ENOSYS` 报调度参数错误，但进程自然退出且 hackbench 完成。
 

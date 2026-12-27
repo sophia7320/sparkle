@@ -7,7 +7,7 @@
 ## 常量与静态表
 
 ```rust
-const FRAME_LOCK_COUNT: usize = FRAME_POOL_BYTES / PAGE_SIZE; // 默认 128 MiB / 4 KiB = 32768
+const FRAME_LOCK_COUNT: usize = FRAME_POOL_BYTES / PAGE_SIZE; // Makefile 默认 256 MiB / 4 KiB = 65536；环境变量未设置时 128 MiB / 4 KiB = 32768
 
 static FRAME_LOCKS: [RwLock<()>; FRAME_LOCK_COUNT]; // 常量初始化为未加锁
 static FRAME_LOCK_BASE: AtomicUsize;  // 受管区间起始物理地址

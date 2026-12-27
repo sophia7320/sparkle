@@ -4,7 +4,7 @@
 
 ## 编译期配置
 
-Makefile 导出 `SPARKLE_*` 环境变量；`ostd/build.rs` 声明 `rerun-if-env-changed` 并把默认值注入编译环境，源码缺省时使用相同默认值。
+Makefile 导出 `SPARKLE_*` 环境变量；`ostd/build.rs` 声明 `rerun-if-env-changed` 并把默认值注入编译环境。Makefile 默认 `FRAME_POOL_MB=256`；未设置环境变量时 `ostd/build.rs` 与 `ostd::hal` 源码回退为 128，其余三项默认值与 Makefile 一致。
 
 | 环境变量 | Makefile 变量 | 默认值 | 作用 |
 | --- | --- | --- | --- |
@@ -12,6 +12,8 @@ Makefile 导出 `SPARKLE_*` 环境变量；`ostd/build.rs` 声明 `rerun-if-env-
 | `SPARKLE_HEAP_MB` | `HEAP_MB` | 48 | 内核静态堆大小（MiB） |
 | `SPARKLE_FRAME_CACHE_PAGES` | `FRAME_CACHE_PAGES` | 256 | 单页 `FrameTracker` 回收缓存容量（页） |
 | `SPARKLE_DMA_POOL_KB` | `DMA_POOL_KB` | 64 | 静态 DMA 池大小（KiB） |
+
+- `SPARKLE_FRAME_POOL_MB` 决定 `FRAME_LOCKS` 静态容量；loongarch64 的 `ram_range()` 以 `0x10000000` 为上限，Makefile 默认 256 MiB 配置下实际可用页池为 192 MiB。
 
 ## 内核堆
 

@@ -2,7 +2,7 @@
 
 ## 当前阶段：官方测试流程与全量并行验证
 
-目标：在 riscv64 与 loongarch64 的评测 QEMU 环境中，内核挂载 EXT4 测试磁盘，由内嵌 `/init` 发现并执行测试组（`basic`、`busybox`、`lua`、`libcbench`、`iperf` 等），按官方格式输出结果并主动关机；`official-full-parallel` 按组隔离 root、镜像、日志与 hostfwd 端口并行运行全量测试集（非 glibc 套件的默认工作目录按 `-<suite>` 后缀隔离）。riscv64 的 glibc 与 musl 快速测试组均在不延长外部超时的情况下自然通过，loongarch64 `busybox` 通过；`libctest` 仍有 glibc/locale/libgcc 环境项及 musl robust 构建 `ENOSYS` 残留失败；`unixbench` 在 `-icount` 下推进缓慢；loongarch64 静态 glibc 的 `fwscanf` 受上游 glibc 缺陷影响。
+目标：在 riscv64 与 loongarch64 的评测 QEMU 环境中，内核挂载 EXT4 测试磁盘，由内嵌 `/init` 发现并执行测试组（`basic`、`busybox`、`lua`、`libcbench`、`iperf` 等），按官方格式输出结果并主动关机；`official-full-parallel` 按组隔离 root、镜像、日志与 hostfwd 端口并行运行全量测试集（非 glibc 套件的默认工作目录按 `-<suite>` 后缀隔离）。两架构单次启动全量 glibc 11 组均自然关机（`glibc libctest` 保留 36 个基线/环境失败）；riscv64 的 glibc 与 musl 全量组、loongarch64 的 glibc 全量组均自然退出；Stage 10 双架构 glibc 分组验证（`basic,busybox,lua,libcbench,lmbench,netperf,cyclictest`）自然关机通过；`iozone`/`unixbench` 在 `-icount` 下 guest 时间推进较慢，默认关闭外部 timeout 后可自然完成；loongarch64 静态 glibc 的 `fwscanf`/`fgetwc_buffering` 受上游 glibc 缺陷影响。
 
 ### 完成标准
 
@@ -39,14 +39,14 @@
 
 ### 当前测试缺口
 
-- `libctest`：glibc 侧残留 locale/libgcc 等套件环境项，musl 侧 robust 构建返回 `ENOSYS`。
-- `unixbench`：`-icount` 下 guest 时间推进缓慢，300 秒超时在 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前发生。
-- loongarch64 静态 glibc `fwscanf`：上游 glibc 缺陷，非内核实现问题。
+- `libctest`：glibc 侧残留 36 个 locale/libgcc 等套件环境项；riscv64 musl libctest 217 项通过，loongarch64 musl `cyclictest` 因 rootfs musl libc 调度参数系统调用缺失报错但自然退出。
+- `unixbench`：`-icount` 下 guest 时间推进缓慢，`iozone`/`unixbench` 位于组顺序后段；默认 `OFFICIAL_FULL_TIMEOUT=0` 由 guest 自然关机。
+- loongarch64 静态 glibc `fwscanf`/`fgetwc_buffering`：上游 glibc 缺陷，非内核实现问题。
 - 其余已知语义限制见 `doc/architecture/limits.md`（单 pending 信号、无 `sigaltstack`/`SA_RESTART`、`mlock*` 占位、解除链接快照非真实 inode 等）。
 
 ### 后续阶段
 
-1. 收敛 `libctest` 的套件/环境相关项并推进 `unixbench` 的慢速超时问题，继续扩展其余官方测试集覆盖。
+1. 收敛 `libctest` 的套件/环境相关项并继续验证长耗时组在单次启动流程下的稳定性，扩展其余官方测试集覆盖。
 2. 真实 inode 引用与硬链接语义（替换解除链接文件的路径键控快照），`virtio-net` 收发接入真实网络栈。
 3. 持久化文件系统写入、多核调度等能力扩展（当前限制见 `doc/architecture/limits.md`）。
 

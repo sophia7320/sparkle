@@ -70,7 +70,7 @@ pub type SyscallResult = Result<isize, Errno>;
 pub fn <handler>(args: &SyscallArgs) -> SyscallResult
 ```
 
-`args.args` 对应寄存器 `a0..a5`，按小端/架构 ABI 解释。处理函数在当前进程 trap 现场已保存（`prepare_syscall` 完成）后调用；返回 `Ok(value)` 为成功返回值，`Err(err)` 由分派入口转换为 `err.as_isize()`。需要阻塞的处理函数通过进程状态（`WaitingPipe`/`WaitingChild`/`Sleeping`/`WaitingFutex`/`WaitingPoll`）与保存的 `TrapFrame` 协作等待，不返回内核阻塞循环；信号可打断阻塞路径使保存的 `ctx` 返回 `EINTR`（`Errno::EINTR=4`）；具体见各子系统与 `task/process.md`。
+`args.args` 对应寄存器 `a0..a5`，按小端/架构 ABI 解释。处理函数在当前进程 trap 现场已保存（`prepare_syscall` 完成）后调用；返回 `Ok(value)` 为成功返回值，`Err(err)` 由分派入口转换为 `err.as_isize()`。需要阻塞的处理函数通过进程状态（`WaitingPipe`/`WaitingChild`/`Sleeping`/`WaitingFutex`/`WaitingPoll`/`WaitingSignal`）与保存的 `TrapFrame` 协作等待，不返回内核阻塞循环；信号可打断阻塞路径使保存的 `ctx` 返回 `EINTR`（`Errno::EINTR=4`）；具体见各子系统与 `task/process.md`。
 
 ## 字符串与参数读取辅助函数
 
@@ -97,7 +97,7 @@ pub extern "C" fn sparkle_syscall_dispatch(
 ) -> isize;
 ```
 
-- `dispatch` 顺序链式查询：`fs::api::dispatch` → `net::api::dispatch` → `mm::api::dispatch` → `task::api::dispatch` → `hal::api::dispatch` → `sync::api::dispatch` → `syscall::api::dispatch`；全部返回 `None` 时为 `Err(Errno::ENOSYS)`。`fs::api` 处理 41 个编号（含 `Readv` 65、fd 操作、`Socket` 198 包装与 `SocketPair` 199、`pselect6`/`ppoll`、`msync`），`net::api` 手工处理 15 个 socket 编号 `{198,200..212,242}`（`198` 由 `fs::api::sys_socket` 调用），`mm::api` 处理 9 个（含 `Mlock` 228/`Munlock` 229/`Mlockall` 230/`Munlockall` 231/`Mlock2` 284），`task::api` 处理 50 个（含 `RtSigtimedwait` 137、`Prlimit64` 261、`GetRandom` 278、`setsid`/`getrusage`）；各子系统编号互不重复，`fs` 与 `net` 共用的 198 由 `fs` 优先命中包装后转发 `net::api::dispatch(198)`。
+- `dispatch` 顺序链式查询：`fs::api::dispatch` → `net::api::dispatch` → `mm::api::dispatch` → `task::api::dispatch` → `hal::api::dispatch` → `sync::api::dispatch` → `syscall::api::dispatch`；全部返回 `None` 时为 `Err(Errno::ENOSYS)`。`fs::api` 处理 41 个编号（含 `Readv` 65、fd 操作、`Socket` 198 包装与 `SocketPair` 199、`pselect6`/`ppoll`、`msync`），`net::api` 手工处理 15 个 socket 编号 `{198,200..212,242}`（`198` 由 `fs::api::sys_socket` 调用），`mm::api` 处理 13 个（含 `Brk 214`/`Munmap 215`/`Mmap 222`/`Mprotect 226`、`Mlock` 228/`Munlock` 229/`Mlockall` 230/`Munlockall` 231/`Mlock2` 284 与 SysV `Shmget 194`/`Shmctl 195`/`Shmat 196`/`Shmdt 197`），`task::api` 处理 52 个（含 `RtSigsuspend` 133、`RtSigtimedwait` 137、`Prlimit64` 261、`GetRandom` 278、`setsid`/`getrusage`）；`sync::api` 处理 1 个（`Futex 98`），`syscall::api` 处理 1 个（`Syslog 116`），`hal::api` 为空模块（0 个）。各子系统分派注册项共 123 项（`fs` 41 + `net` 15 + `mm` 13 + `task` 52 + `sync` 1 + `syscall` 1），覆盖 122 个独立编号；唯一跨模块共享编号 198 由 `fs` 优先命中包装后转发 `net::api::dispatch(198)`，`net` 的 `202`/`242` 共用 `accept_impl`，因此不同处理函数为 122 个。
 - `sparkle_syscall_dispatch`：`#[unsafe(no_mangle)]`、`extern "C"`；把 `a0..a5` 放入 `SyscallArgs`；`u16::try_from(num)` 失败直接返回 `Errno::ENOSYS.as_isize()`；成功则 `Ok(v) => v`、`Err(e) => e.as_isize()`。trap 入口通过该 C-ABI 符号调用。`fs::api` 先于其余子系统查询，`net::api` 分派 socket 编号（`Socket` 198 经 `fs::api` 包装）；`fd` 槽表与打开文件描述操作由 `fs::fd` 提供服务（见 `fs/fd.md`）。
 
 ## 宏契约（`sparkle-syscall-macros`）

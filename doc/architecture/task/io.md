@@ -5,12 +5,12 @@
 ## 管道与 socketpair
 
 - 管道与 socketpair 共享 `MemVfs` 中的有界队列；每个 pipe 容量 16 KiB。
-- 读写块：写入使用 4096 字节栈块；读取分配至多 16 KiB 缓冲区。
+- 读写块：写入使用 4096 字节栈块；读取先以 `pipe_poll` 判断可读，再取 `min(len, 16 KiB)` 数据，`<= 256` 字节使用栈缓冲，否则分配所需大小缓冲区；不可读时不分配缓冲区。
 - 等待语义：
   - 读空管道且有写端时阻塞等待；socketpair 置 `O_NONBLOCK` 时返回 `EAGAIN`。
   - 写满且有读端时阻塞等待；同样支持 `EAGAIN`。
   - 读到无写端返回 EOF（0）；写端无读端返回 `EPIPE`。
-  - 关闭或退出管道/socketpair 端时唤醒对向等待者。
+  - 关闭或退出管道/socketpair 端时唤醒对向等待者；`net::wake_net()` 经 `wake_net_waiters()` 在单次任务表锁内同时唤醒网络重试 futex 与 `WaitingPoll` 等待者，管道写等待者在单次任务锁内查找并唤醒，避免重复全表扫描。
 - `pipe2` 返回读写两端，并按 `O_CLOEXEC` 设槽标志。
 - `socketpair`：
   - 支持 `AF_UNIX`（domain 1）、`SOCK_STREAM`（type 低字节 1）、protocol 0。

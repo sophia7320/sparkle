@@ -27,7 +27,7 @@ flowchart LR
 | 常量 | 含义 |
 | --- | --- |
 | `PAGE_SIZE` | 固定 4096 字节 |
-| `FRAME_POOL_MB` / `FRAME_POOL_BYTES` | 物理页池大小（默认 256 MiB，可由 `SPARKLE_FRAME_POOL_MB` 配置） |
+| `FRAME_POOL_MB` / `FRAME_POOL_BYTES` | 物理页池大小（Makefile 默认 256 MiB；未设置环境变量时 `ostd/build.rs`/源码回退 128 MiB，可由 `SPARKLE_FRAME_POOL_MB` 配置） |
 | `ARCH_NAME` / `ELF_MACHINE` | 架构名称与 ELF `e_machine` |
 | `USER_MODE_SUPPORTED` | 是否支持进入用户态；host 目标为 `false` |
 | `CLONE_TLS_ARG` / `CLONE_CHILD_TID_ARG` | `clone` ABI 中 TLS/tid 参数位置 |

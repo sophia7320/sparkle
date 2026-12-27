@@ -5,7 +5,7 @@
 ## COW 与 `fork`
 
 - `SharedSpace::fork()`（经 `AddressSpace::fork()` 与 `MmState` 克隆）创建独立页表与共享映射状态：
-  - `AddressSpace::fork()` 递归构建子页表结构，在叶页写锁内直接写入子 PTE/元数据；遍历父页表用户映射时通过 `PteMeta` 取得 `FrameTracker` 共享引用并共享页面。
+  - `AddressSpace::fork()` 通过 `fork_table`/`fork_leaf_table` 递归构建子页表结构，在叶页写锁内直接写入子 PTE/元数据，并在同一父叶页写锁周期内清除可写 PTE 的写位、置 `meta.cow=true`；遍历父页表用户映射时通过 `PteMeta` 取得 `FrameTracker` 共享引用并共享页面。
   - `shared=true` 的 SysV 共享映射在子表保持 `cow=false, shared=true` 与同一帧、原权限；父表不改动、不标记 COW。
   - 其余用户页在父子双方标记 `cow=true` 并清除硬件写位（riscv64 清除 PTE `W`，loongarch64 清除 PTE `D`）；只读页逻辑 `writable=false` 保持只读语义。
   - 克隆后的 `MmState` 复制 `shm_regions`；子进程可独立 `shmdt` 自己的挂接而不影响父进程。

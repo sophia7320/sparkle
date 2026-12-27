@@ -42,7 +42,8 @@ flowchart TB
 | 文件系统 | 只读 `ext4-view` 基础层 + 可写内存 overlay；独立 `/dev/shm` 内存文件系统 |
 | 网络 | 进程内 loopback IPv4/IPv6 TCP/UDP；`virtio-net` 仅完成设备探测与队列配置 |
 | 构建 | 离线构建；第三方依赖 vendored 在 `vendor/`，构建前恢复 `vendor-hidden.tar` |
-| 测试 | 官方 glibc/musl 测试组由内嵌 `/init` 串行启动；支持单次启动全量流程与分组并行 runner |
+| 测试 | 官方 glibc/musl 测试组由内嵌 `/init` 串行启动；两架构单次启动全量 glibc 11 组自然关机；Stage 10 双架构 glibc 七组目标验证通过；支持单次启动全量流程与分组并行 runner |
+| 性能 | Stage 10 glibc lmbench（riscv64 / loongarch64，µs）：simple syscall 5.17 / 4.64、stat 23.71 / 26.26、fstat 20.59 / 23.59、open/close 28.69 / 26.85、select 100 fd 39.09 / 35.58、pipe latency 85.75 / 79.59、fork+exit 446.92 / 1023.17、fork+execve 556.70 / 1127.20；详见 [构建与验证](testing.md) |
 
 ## 阅读路径
 

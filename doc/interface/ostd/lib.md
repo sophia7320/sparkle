@@ -32,7 +32,7 @@ pub mod task;
 
 | 变量 | 默认值 | 使用位置 |
 | --- | --- | --- |
-| `SPARKLE_FRAME_POOL_MB` | `256` | `hal::FRAME_POOL_MB`、`mm::frame_lock` 表容量 |
+| `SPARKLE_FRAME_POOL_MB` | `128`（Makefile 默认导出 `256`） | `hal::FRAME_POOL_MB`、`mm::frame_lock` 表容量 |
 | `SPARKLE_HEAP_MB` | `48` | `alloc::HEAP_SIZE` |
 | `SPARKLE_FRAME_CACHE_PAGES` | `256` | `mm::frame` 单页缓存容量 |
 | `SPARKLE_DMA_POOL_KB` | `64` | `dma` 静态池大小 |

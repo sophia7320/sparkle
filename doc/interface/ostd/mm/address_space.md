@@ -149,10 +149,10 @@ impl AddressSpace {
   - `!meta.cow` 时返回 `ActivePaging::pte_perm(pte).contains(UserPerm::WRITE)`（已是可写普通页时返回 `true`，不分配）。
   - COW 页：分配零填充新页，`copy_nonoverlapping` 复制 `PAGE_SIZE` 字节旧页，以 `ActivePaging::encode_leaf(new_phys, pte_perm(pte) | UserPerm::WRITE)` 安装新项与 `PteMeta { frame: Some(Arc::new(new_frame)), writable: true, cow: false, dirty: true }`，`flush_tlb()`，返回 `true`。OOM 或元数据写入失败返回 `false`。
   - 替换后旧 `Arc<FrameTracker>` 引用释放；若父/子共享中的另一侧仍持有旧页 `Arc`，旧页保留。
-- `fork(&mut self)`：要求 `&mut self`（fork 期间独占父页表以标记父页 COW）。创建新空间（`Self::new()?`，同样建立内核 identity 映射），递归遍历父页表所有层级（`fork_table`，`level` 从 `LEVELS - 1` 到 0）：
-  - 仅处理有效用户叶项（`is_valid && is_user` 且元数据含 `frame`）；非表项/非用户项（例如内核 identity 叶项）跳过，子空间由 `map_kernel` 自行建立内核映射。
-  - 对每个用户叶项：`perm = pte_perm(pte)`，按父元数据 `writable` 设置/清除 `UserPerm::WRITE`。若 `meta.shared == true`（`map_shared_frame` 建立的共享映射）：子页通过 `map_shared_page(va, perm, frame, false, true)` 以同一 `Arc<FrameTracker>` 建立 `cow=false, shared=true` 映射，不调用 `clear_write`，父页 PTE/元数据保持不变。否则（普通页）：子页通过 `map_shared_page(va, perm, frame, true, false)` 共享同一 `Arc<FrameTracker>` 并清除硬件写位（`clear_write`）；父页通过 `mark_cow(table, entry, clear_write(pte))` 清除硬件写位并置 `meta.cow = true`。
-  - 因此两架构统一：`shared=true` 的页在 fork 后父子双方仍共享同一帧并按权限保持可写/只读，不产生 COW；其余用户页在 fork 后父子双方均标记 COW（只读页 `meta.writable == false`，保留只读语义）。失败返回 `None`（部分构造的子空间随 `drop` 释放）。
+- `fork(&mut self)`：要求 `&mut self`（fork 期间独占父页表以标记父页 COW）。创建新空间（`Self::new()?`，同样建立内核 identity 映射），通过 `fork_table` 从父根递归匹配各级页表项：对每个父中间表项调用子空间 `ensure_child` 直接分配或复用子页表页，进入叶层后调用 `fork_leaf_table`：
+  - `fork_leaf_table` 同时持有父叶页与子叶页写锁扫描全部叶项；父表无元数据时直接返回，子叶页在写入前按需 `ensure_meta`。仅处理有效用户叶项（`is_valid && is_user` 且元数据含 `frame`）；非用户项（例如内核 identity 叶项）跳过，子叶项保持无效。
+  - 对每个用户叶项：`perm = pte_perm(pte)`，按父元数据 `writable` 设置或清除 `UserPerm::WRITE`。若 `meta.shared == true`（`map_shared_frame` 建立的共享映射）：子 PTE 使用同一 `Arc<FrameTracker>` 与 `perm` 编码为 `cow=false, shared=true`，不调用 `clear_write`，父 PTE/元数据保持不变。否则（普通页）：子 PTE 经 `clear_write` 后直接写入并记录 `cow=true, shared=false`，父 PTE 若可写则在同一父叶页写锁下写入 `clear_write(pte)` 并置 `meta.cow = true`（只读页保留 `writable=false`）。
+  - 因此两架构统一：`shared=true` 的页在 fork 后父子双方仍共享同一帧并按权限保持可写/只读，不产生 COW；其余用户页在 fork 后父子双方均标记 COW（只读页 `meta.writable == false`，保留只读语义）。每个叶表只在叶页写锁内完成一次扫描、子 PTE/元数据写入与父 COW 标记，不再按叶项从根遍历或调用 `map_shared_page`。失败返回 `None`（部分构造的子空间随 `drop` 释放）。
   - 成功后 `flush_tlb()`。
 
 #### 闭包式用户内存访问

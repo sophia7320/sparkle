@@ -1,10 +1,10 @@
 # 接口文档
 
-本目录按 crate 与源码目录组织，声明 `sparkle` 非内核 crate 的稳定接口与内部契约：结构体字段、trait、公开方法/函数、错误类型、锁与内存序规则、`unsafe`/信任边界及零成本说明。行为与设计背景见 [../architecture/README.md](../architecture/README.md)。
+本目录按 crate 与源码目录组织，声明 `sparkle` 各 crate（含内核 crate）的稳定接口与内部契约：结构体字段、trait、公开方法/函数、错误类型、锁与内存序规则、`unsafe`/信任边界及零成本说明。行为与设计背景见 [../architecture/README.md](../architecture/README.md)。
 
 ## 约定
 
-- 签名使用实际源码中的 Rust 语法；省略函数体。所有签名以 `master` 基线 `fb655eb` 的源码为准。
+- 签名使用实际源码中的 Rust 语法；省略函数体。所有签名以当前源码为准，源码变更时同步更新对应条目。
 - 除特别标明为 `pub(crate)` 或“内部”的项外，列出的项均为 crate 公开接口。
 - 所有 crate 均为 `no_std`；`unsafe` 仅允许出现在 `ostd/`。`ostd` 对外暴露安全接口，内部以 `// SAFETY:` 注释标记 `unsafe` 前提。
 - 每个文件在“源码”一节列出对应源文件；接口条目描述当前事实与约束，不记录实现历史。
@@ -52,7 +52,9 @@
 ### `kernel/`
 
 - [kernel/README.md](kernel/README.md)：内核 crate 接口索引、系统调用映射表、分派顺序、锁规则与当前限制。
-- [kernel/task/process.md](kernel/task/process.md)：`TaskManager`、`Process`、`SharedSpace`/`MmState`、`FdKind`、调度与阻塞等待。
-- [kernel/fs/vfs.md](kernel/fs/vfs.md)：VFS trait、`PipePoll` 与文件系统适配器契约。
-- [kernel/net/api.md](kernel/net/api.md)：socket syscall、`pselect6` 与 fd 拦截语义。
-- [kernel/syscall.md](kernel/syscall.md)：`SyscallArgs`、`Errno`、过程宏分派与 ABI 约定。
+- [kernel/lib.md](kernel/lib.md)、[logging.md](kernel/logging.md)、[panic.md](kernel/panic.md)：crate 根、日志与 panic 处理。
+- [kernel/trap.md](kernel/trap.md)、[hal.md](kernel/hal.md)、[mm.md](kernel/mm.md)、[sync.md](kernel/sync.md)、[syscall.md](kernel/syscall.md)：trap 策略、HAL facade、内存与用户拷贝、同步与 Futex、系统调用 ABI 与过程宏分派。
+- [kernel/driver/virtio.md](kernel/driver/virtio.md)：virtio 传输与块/网络设备探测。
+- [kernel/fs/mod.md](kernel/fs/mod.md)、[fs/vfs.md](kernel/fs/vfs.md)、[fs/ext4.md](kernel/fs/ext4.md)、[fs/fs_impls.md](kernel/fs/fs_impls.md)、[fs/fd.md](kernel/fs/fd.md)、[fs/api.md](kernel/fs/api.md)：文件系统初始化、VFS trait、EXT4 适配、具体文件系统实现、FdSeam 与文件系统调用。
+- [kernel/net/mod.md](kernel/net/mod.md)、[net/api.md](kernel/net/api.md)：loopback 网络状态与唤醒、socket 系统调用与 `fs::fd` 辅助契约（`net::api` 不再拦截 fd 操作）。
+- [kernel/task/mod.md](kernel/task/mod.md)、[task/init.md](kernel/task/init.md)、[task/elf.md](kernel/task/elf.md)、[task/process.md](kernel/task/process.md)、[task/api.md](kernel/task/api.md)：任务初始化、ELF 加载、`TaskManager`/`Process`/`SharedSpace`/`MmState`、调度与阻塞等待、任务系统调用。

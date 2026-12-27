@@ -40,19 +40,19 @@ fs::api::dispatch
 
 ## 子系统覆盖
 
-当前注册总计 **123 个处理函数**，覆盖 **122 个独立编号**（`198` 由 `fs::api` 包装与 `net::api` 分派共享）：
+当前共 **122 个独立编号**、**122 个处理函数**；按子系统分派注册项为 **123 项**（`198` 由 `fs::api` 的 `sys_socket` 包装与 `net::api` 分派共享，`net` 的 `202`/`242` 共用 `accept_impl`）：
 
-| 子系统 | 处理函数数 | 说明 |
+| 子系统 | 分派注册编号数 | 说明 |
 | --- | --- | --- |
 | `fs` | 41 | 路径、fd、`readv`/`writev`、fcntl、时间戳、`ppoll`/`pselect6`、`socket` 包装、`socketpair`、`statx` |
-| `net` | 15（手工分派） | socket 编号 `198`、`200..212`、`242`；`198` 与 `fs` 共享，`202`/`242` 复用 accept |
+| `net` | 15（手工分派） | socket 编号 `198`、`200..212`、`242`；`198` 与 `fs` 共享、在中央分派中由 `fs::api` 先命中，`202`/`242` 复用 `accept_impl`（15 个编号由 14 个实现函数处理） |
 | `mm` | 13 | `brk`/`munmap`/`mmap`/`mprotect`、mlock 占位与 SysV 共享内存 `shmget/shmctl/shmat/shmdt` |
 | `task` | 52 | 进程/线程、执行、等待、信号、定时器、调度占位、rlimit、时间与系统信息 |
 | `sync` | 1 | `Futex 98` |
 | `syscall` | 1 | `Syslog 116` |
 | `hal` | 0 | 空模块 |
 
-完整编号到处理函数的映射表见 [内核接口索引（系统调用映射表）](../interface/kernel/README.md#系统调用映射表)。
+合计 123 个分派注册项覆盖 122 个独立编号；`fs`/`mm`/`task`/`sync`/`syscall` 的 108 个 `#[syscall]` 标注函数与 `net` 的 14 个实现函数构成 122 个不同处理函数。完整编号到处理函数的映射表见 [内核接口索引（系统调用映射表）](../interface/kernel/README.md#系统调用映射表)。
 
 fd 相关的 `Read`/`Write`/`Fcntl`/`Close` 对 socket、管道、socketpair 与普通文件的归属统一由 `fs/fd.rs` 的 `FileObject` 分派；`net::api` 不再前置拦截 `fs` 编号，而是向 `fs/fd` 暴露 `socket_read`/`socket_write`/`socket_fcntl_flags`/`socket_set_flags` 及就绪辅助函数。
 

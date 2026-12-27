@@ -17,7 +17,7 @@ pub fn with_vfs<R>(f: impl FnOnce(&dyn Vfs) -> R) -> Option<R>;
 
 - `install(vfs)` 通过 `VFS.call_once` 安装一次；重复安装忽略后续对象。当前仅 `fs::init` 经 `RootFs::install_from_ext4` 调用。
 - `with_vfs(f)` 只读读取一次性全局对象；未安装返回 `None`；不持有全局锁，由被调用的 `RootFs` 组件锁保护状态。
-- `normalize(cwd, path)` 为纯词法规范化：非绝对路径从 `cwd` 分段；忽略空段与 `.`；`..` 弹出末尾分量；根为 `/`，不解析符号链接、不访问 VFS。
+- `normalize(cwd, path)` 为纯词法规范化：预分配 `cwd.len() + path.len() + 1` 容量并单次构造结果；非绝对路径从 `cwd` 分段；忽略空段与 `.`；`..` 弹出末尾分量；根为 `/`，不解析符号链接、不访问 VFS。
 
 接口签名见 [kernel/fs/vfs.md](../../interface/kernel/fs/vfs.md)。
 
@@ -64,6 +64,7 @@ pub struct RootFs {
 - 元数据：
   - 基础路径合成 inode 为 FNV-1a 哈希低 31 位：`(hash & 0x7fff_ffff) | 1`（正整数）。
   - 基础层 `atime`/`mtime`/`ctime` 与 `ProcFs`/`DevFs` 时间戳为零值。
+- 路径解析：`Ext4Overlay` 与 `MemVfs` 的 `resolve_path` 返回 `Cow<str>`，已规范化路径直接借用、不分配，否则调用一次 `normalize` 返回 owned `String`；`MemVfs` 不保存符号链接目标，路径解析不跟随符号链接。
 - 读取实现：
   - `VirtioReader` 将 `crate::driver::VirtioBlk` 适配为 `ext4_view::Ext4Read`。
   - 对齐扇区直接调用 16 KiB virtio-blk 读，避免 4 KiB 栈中转与多请求拆分；非对齐头尾使用 512 字节栈缓冲。
@@ -71,6 +72,7 @@ pub struct RootFs {
 ## `MemVfs`
 
 - 使用 `BTreeMap<String, VNode>` 保存目录/文件内容、inode、权限与 `atime`/`mtime`/`ctime`。
+- `resolve_path(path)` 对已规范化路径返回 `Cow::Borrowed`，否则单次 `normalize` 返回 `Cow::Owned`；节点不保存符号链接目标。
 - 支持创建、按偏移写入扩展、`truncate`（按新长度补零或截断，刷新 `mtime`/`ctime`）、重命名（含子树）、删除、`set_times`（任一 `Some` 时更新 `ctime`）与管道队列（`VecDeque<u8>`）。
 - 根与新建节点使用 `TimeSpec::now()`。
 - 管道容量 16 KiB；读写等待语义见 [task/io.md](../task/io.md)。
