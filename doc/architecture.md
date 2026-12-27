@@ -69,7 +69,7 @@
 
 `ostd/src/hal/mod.rs` 集中管理平台差异并按目标架构导出统一接口：
 
-- 常量：`PAGE_SIZE`（4096）、`FRAME_POOL_MB`（由 `SPARKLE_FRAME_POOL_MB` 配置，默认 128）、`FRAME_POOL_BYTES`、`ARCH_NAME`、`ELF_MACHINE`、`USER_MODE_SUPPORTED`、`CLONE_TLS_ARG`、`CLONE_CHILD_TID_ARG`、`USER_VA_LIMIT`、`USER_STACK_TOP`、`USER_STACK_PAGES`（64）、`USER_STACK_INITIAL_OFFSET`（16）。
+- 常量：`PAGE_SIZE`（4096）、`FRAME_POOL_MB`（由 `SPARKLE_FRAME_POOL_MB` 配置，默认 128）、`FRAME_POOL_BYTES`、`ARCH_NAME`、`ELF_MACHINE`、`USER_MODE_SUPPORTED`、`CLONE_TLS_ARG`、`CLONE_CHILD_TID_ARG`、`USER_VA_LIMIT`、`USER_STACK_TOP`、`USER_STACK_PAGES`（256）、`USER_STACK_INITIAL_OFFSET`（16）。
 - 函数：`console_write`/`console_write_bytes`、`exit`、`halt`、`fence`、`flush_tlb`、`busy_wait_ms`、`current_time_us`/`current_time_ms`、`ram_range()`、`kernel_identity_range()`、`mmio_identity_range()`、`virtio_mmio_slots()`、`pci_ecam()`、`pci_mmio_window()`；及内部使用的 `paging` 后端、`TrapFrame`、`enter_user_root`、`switch_root`。
 - 用户态进入封装位于 `ostd::task`：`enter_user` 与 `enter_user_root_phys` 转发到 HAL 的 `enter_user_root`。
 - `ostd::sync` 提供自旋 `RwLock<T>`、`Mutex<T>` 与 `SingleHart<T>`；`SingleHart` 用于标记只在单 hart 执行流中持有、通过外部锁串行化的非 `Send` 值（如 `ext4_view::Ext4`）。
@@ -78,7 +78,7 @@
 
 - 启动入口 `_start` 位于 `ostd/src/hal/riscv64/mod.rs` 的 `global_asm!`：设置栈为 `__stack_top`、清零 `.bss`、调用 `kernel_main`，异常返回时进入 `wfi` 循环。
 - 平台：QEMU `virt`，加载地址 `0x80200000`，OpenSBI（`-bios default`）以 S-mode 启动；串口 16550 MMIO `0x10000000`；关机通过 SBI SRST（`ecall`，EID `0x53525354`，`a6 = 0`）；待机为 `wfi`；时间由 `rdtime`/`timebase` 10 MHz 加 1 s 偏移换算微秒/毫秒；`fence` 使用 `fence` 指令。
-- 内存：`ram_range()` 为 `0x84000000 .. 0x84000000 + FRAME_POOL_BYTES`；`kernel_identity_range()` 为 `0x80000000 .. 0x90000000`（2 MiB 大页 identity map）；`mmio_identity_range()` 为 `0x10000000 .. 0x10010000`（4 KiB 页）；每份用户根页表在 `PageTable::new()` 中建立这些内核/MMIO identity 映射。
+- 内存：`ram_range()` 为 `0x84000000 .. 0x84000000 + FRAME_POOL_BYTES`；`kernel_identity_range()` 为 `0x80000000 .. 0x90000000`（2 MiB 大页 identity map）；`mmio_identity_range()` 为 `0x10000000 .. 0x10010000`（4 KiB 页）；每份用户地址空间在 `AddressSpace::new()` 中通过 `PagingArch::map_kernel` 建立这些内核/MMIO identity 映射。
 - 地址空间：Sv39 三级页表、4 KiB 页、`USER_VA_LIMIT = 1 << 39`；`TrapFrame` 保存 32 个通用寄存器及 `sepc/sstatus/scause/stval`；trap 入口在 32 KiB trap 栈上保存现场；`switch_root` 写 `satp` 并 `sfence.vma`，`enter_user_root` 安装 `stvec`、`sscratch`、`satp` 后 `sret`；`flush_tlb` 执行 `sfence.vma`。
 - 设备：`virtio_mmio_slots()` 暴露 8 个槽位（`0x10001000` 起，每槽 `0x1000`）；`pci_ecam()` 与 `pci_mmio_window()` 返回 `None`。`ELF_MACHINE = 243`，`ARCH_NAME = "riscv64"`，`CLONE_TLS_ARG = 3`，`CLONE_CHILD_TID_ARG = 4`。
 
@@ -143,8 +143,8 @@
 
 ### 页表与元数据
 
-- 地址空间策略位于 `ostd::mm::address_space`：`AddressSpace` 持有 `PageTable`，提供 `new`、`map_user_page`、`set_user_page_perm`、`unmap_user_page`、`resolve_cow`、`fork`、`activate`、`root_phys_addr`、`with_user_read`、`with_user_write`、`read_user`、`write_user`。`PageTable` 与 `RootPageNumber` 由 `ostd::hal::paging` 提供，riscv64 与 loongarch64 各自实现，主机目标使用 `paging_stub`；地址空间本身不包含目标架构细分。
-- 页表描述符：`PageTable` 持有根页号 `root: RootPageNumber` 与页表页集合 `tables: Vec<TablePage>`；根页表的物理页号与页表页描述分开保存。每个 `TablePage` 包含页表页自身的 `FrameTracker`、可选的 `meta: Option<Vec<PteMeta>>`（每项对应一个 PTE）和一把 `RwLock<()>`。
+- 地址空间策略位于 `ostd::mm::address_space`：`AddressSpace` 承载架构无关的页表遍历、映射/权限更新、COW、fork、TLB 刷新与用户内存访问闭包，提供 `new`、`map_user_page`、`set_user_page_perm`、`unmap_user_page`、`resolve_cow`、`fork`、`activate`、`root_phys_addr`、`with_user_read`、`with_user_write`、`read_user`、`write_user`；`PageTable` 是 `AddressSpace` 的类型别名。`RootPageNumber` 定义在 `ostd::mm::address_space`，根页表物理页号与页表页存储分开保存；`ostd::hal::paging::Arch` 实现内部 `PagingArch` trait，仅负责各架构的 PTE 编解码、叶子权限转换、硬件写位清除、页表层级与 `map_kernel` 钩子。riscv64 与 loongarch64 各自实现该后端，主机目标使用 `paging_stub` 且 `SUPPORTED = false`。
+- 页表描述符：`AddressSpace` 持有根页号 `root: RootPageNumber` 与页表页集合 `tables: Vec<TablePage>`；根页表的物理页号与页表页描述分开保存。每个 `TablePage` 包含页表页自身的 `FrameTracker`、可选的 `meta: Option<Vec<PteMeta>>`（每项对应一个 PTE）和一把 `RwLock<()>`。
 - 叶页表页的元数据按需分配：`PteMeta` 只在首次写入/更新某页表页的表项时分配（`ensure_meta` 尝试预留 512 项并全部初始化），非叶页表页不分配元数据数组。`PteMeta` 保存 `frame: Option<Arc<FrameTracker>>`、`writable`、`cow`、`dirty`；`writable` 表示逻辑写权限，与硬件写位分开跟踪；COW 页（`cow=true`）的硬件写位在 PTE 写入与权限更新时保持清除（riscv64 `PTE_W`、loongarch64 `PTE_D`），`resolve_cow` 只解析逻辑可写的 COW 页；只读 COW 页逻辑上不可写，即使经 `mprotect`/重映射更新权限，硬件写位仍保持清除直到 COW 解析完成。
 - 硬件页表不维护 VMA 树；进程共享层 `SharedSpace` 中的 `MmState` 维护匿名延迟映射范围（`BTreeMap` 保存 `LazyVma { end, perm }` 与起始地址）以及驻留页集合，用于需求分页、`munmap`/`mprotect` 范围更新与 fork 克隆；页面权限、COW 与 dirty 状态仍存放在叶 PTE 元数据中。
 - `map_user_page` 在目标页不存在时分配零页并写入 PTE 与元数据，已存在用户页时更新/扩展权限；对 COW 页更新 PTE 权限时会清除硬件写位。所有映射、权限更新、解除映射、COW 解析、fork 以及地址空间切换都在硬件页表更新后刷新 TLB：riscv64 使用 `sfence.vma`，loongarch64 使用 `invtlb 0x0`（配 `dbar 0`）；`switch_root` 与 `enter_user_root` 同样刷新 TLB。
@@ -156,13 +156,13 @@
 - 页表页锁：每个 `TablePage` 拥有独立 `RwLock<()>`。读取表项、解析页表路径在目标页表页读锁下完成；修改 PTE、读/写 `PteMeta` 在目标页表页写锁下完成。`read_entry`/`write_entry`/`write_entry_meta`/`update_entry_perm`/`mark_cow` 是页表页锁的访问边界；叶页表解析在读取帧 `Arc` 后释放页表页锁，不把页表页锁跨到用户闭包中。
 - 内容页帧锁表：`ostd::mm::frame_lock` 维护全局静态 `FRAME_LOCKS: [RwLock<()>; FRAME_POOL_BYTES / PAGE_SIZE]`，表项数量在编译期由 `SPARKLE_FRAME_POOL_MB` 决定；`ostd::mm::init` 调用 `frame_lock::init(start, end)` 记录当前物理页池基址与页数，并断言区间页数不超过锁表容量。`lock_for(phys)` 以 `(phys - pool_base) / PAGE_SIZE` 直接索引，运行时无分配、无查表；池外地址返回 `None`。`ostd::mm::frame_lock_self_check()` 校验锁表范围、相邻页索引不混叠、读写互斥与池外地址无锁。
 - 内容页帧锁只保护页框内容；页表页内容、PTE 与 `PteMeta` 仍由页表页锁保护。用户内容页帧的生命周期由 `PteMeta` 中的 `Arc<FrameTracker>` 维持，COW 共享页被多个页表项共同引用；锁表本身不负责帧的分配、回收或引用计数。
-- 用户内存访问顺序（`SharedSpace::with_user_read`/`with_user_write` 与底层 `AddressSpace`/`PageTable` 闭包接口）：
+- 用户内存访问顺序（`SharedSpace::with_user_read`/`with_user_write` 与底层 `AddressSpace` 闭包接口）：
   1. 进程共享层先在 `MmState` 锁下调用 `map_lazy_range`，按 `LazyVma` 权限将请求范围内尚未驻留的匿名页映射为真实页（读访问要求 VMA 具有 `READ` 或 `WRITE`，写访问要求 `WRITE`；无法满足时返回 `None`）；随后进入地址空间闭包接口。
   2. 地址空间侧校验地址范围不越过 `USER_VA_LIMIT`（以及 `checked_add` 溢出）；按页拆分，每页在叶页表读锁下解析并 `clone` 该页关联的 `FrameTracker`（`Arc`），随后释放页表锁。写访问在解析前对每页调用 `resolve_cow`，若遇到可写 COW 页先完成复制并安装私有可写页，只读页则失败。
   3. 收集各页 PFN，写访问要求同一缓冲区中各页 PFN 互不重复（否则返回 `None`，避免创建指向同一物理页的多个 `&mut` 切片别名）；读访问对 PFN 排序去重；写访问还校验去重后数量与页数相等。
   4. 按 PFN 升序依次获取内容页帧锁的读 guard（读接口）或写 guard（写接口），保持到闭包结束；`FrameTracker` 的 `Arc` 防止页框在闭包期间被释放。
   5. 按页构造 `&[u8]` / `&mut [u8]` 切片并交给闭包；切片跨页不保证物理连续，类型转换在 `ostd` 之外按切片处理，不能跨切片直接 cast。闭包内禁止阻塞 I/O、重 CPU 计算或再次进入用户态拷贝；锁为自旋锁。
-- `read_user`/`write_user` 是上述闭包接口在单段字节 buffer 上的便利封装；内核 `copy_from_user`/`copy_to_user` 和 `getdents64` 等路径均通过当前进程的 `SharedSpace`/`AddressSpace` 使用闭包接口访问用户内存，不向调用者返回裸物理地址，例如 `getdents64` 通过 `with_user_write` 写入目录项。`SharedSpace`/`PageTable::with_user_*` 的返回值为 `Option<R>`，越界、未映射、缺少读/写权限、未分配元数据或页表查询失败时返回 `None`。
+- `read_user`/`write_user` 是上述闭包接口在单段字节 buffer 上的便利封装；内核 `copy_from_user`/`copy_to_user` 和 `getdents64` 等路径均通过当前进程的 `SharedSpace`/`AddressSpace` 使用闭包接口访问用户内存，不向调用者返回裸物理地址，例如 `getdents64` 通过 `with_user_write` 写入目录项。`SharedSpace`/`AddressSpace::with_user_*` 的返回值为 `Option<R>`，越界、未映射、缺少读/写权限、未分配元数据或页表查询失败时返回 `None`。
 
 ### COW、fork 与虚存系统调用
 
