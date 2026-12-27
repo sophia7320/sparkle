@@ -25,7 +25,7 @@ pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str]) -> Option<UserAdd
 ```
 
 - `is_elf`：`bytes.starts_with(&[0x7f, b'E', b'L', b'F'])`。
-- 私有常量：`ELFCLASS64=2`、`ELFDATA2LSB=1`、`ET_EXEC=2`、`ET_DYN=3`、`PT_LOAD=1`、`PT_INTERP=3`、`PT_PHDR=6`、`PF_X=1`、`PF_W=2`、`PF_R=4`、`PIE_BASE=0x0010_0000`、`INTERP_BASE=0x2000_0000`。
+- 私有常量：`ELFCLASS64=2`、`ELFDATA2LSB=1`、`ET_EXEC=2`、`ET_DYN=3`、`PT_LOAD=1`、`PT_INTERP=3`、`PT_PHDR=6`、`PF_X=1`、`PF_W=2`、`PF_R=4`、`PIE_BASE=0x0010_0000`、`INTERP_BASE=0x2000_0000`；`pub(crate) const USER_STACK_EAGER_PAGES = 16`（初始栈帧只需映射栈顶 16 页，其余栈页由 `SharedSpace` 的懒分配 VMA 按需映射）。
 
 ## `load_elf`
 
@@ -34,7 +34,7 @@ pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str]) -> Option<UserAdd
 1. 读取 `e_type`（偏移 16，`u16` LE）；`main_bias = if ET_EXEC { 0 } else { PIE_BASE }`。
 2. 创建新 `AddressSpace::new()?`；调用私有 `load_image(&mut space, elf, main_bias)?` 得到主程序 `ImageInfo`。
 3. 若主程序存在 `PT_INTERP`（解释器路径非空且以 `/` 开头，由 `read_file(interp_path)?` 读取解释器 ELF）：按解释器 `e_type == ET_DYN` 选择 `interp_bias = INTERP_BASE`，否则 0；调用 `load_image(&mut space, &interp_bytes, interp_bias)?`；`entry = interp.entry`，`base = UserAddr::from_usize(interp_bias)`。无解释器时 `entry = main.entry`、`base = UserAddr::default()`（0）。
-4. 映射用户栈：`stack_start = USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE`；逐页 `map_user_page(UserAddr, UserPerm::READ | UserPerm::WRITE)`，失败返回 `None`；栈区为 `[USER_STACK_TOP - 256*4096, USER_STACK_TOP)`（当前两架构 `USER_STACK_PAGES=256`）。
+4. 映射用户栈顶部：`stack_start = USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE`（两架构 `USER_STACK_PAGES=256`，栈区虚拟范围为 1 MiB）；仅对顶部 `USER_STACK_EAGER_PAGES=16` 页（64 KiB）逐页 `map_user_page(UserAddr, UserPerm::READ | UserPerm::WRITE)`，失败返回 `None`；其余栈页由 `SharedSpace::new` 登记为 `LazyVma` 并在首次访问/内核用户拷贝时按需映射零页。
 5. **`rt_sigreturn` trampoline 映射**：若 `SIGRETURN_TRAMPOLINE_BYTES` 非空：
    - `page = SIGRETURN_TRAMPOLINE_VA.align_down_4k()`；
    - `space.map_user_page(page, UserPerm::READ | UserPerm::WRITE)` 失败返回 `None`；
@@ -74,4 +74,4 @@ pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str], envp: &[&str]) ->
   - `envp`：按输入顺序的 `envp.len()` 个指针（为空时为默认 `PATH=...` 一项），然后 NULL；
   - `auxv` 对（key,value）：`AT_PHDR(3)=loaded.phdr`、`AT_PHENT(4)=phentsize`、`AT_PHNUM(5)=phnum`、`AT_PAGESZ(6)=PAGE_SIZE`、`AT_BASE(7)=loaded.base`、`AT_FLAGS(8)=0`、`AT_ENTRY(9)=loaded.main_entry`、`AT_UID(11)=0`、`AT_EUID(12)=0`、`AT_GID(13)=0`、`AT_EGID(14)=0`、`AT_PLATFORM(15)=platform_pointer`、`AT_HWCAP(16)=0`、`AT_CLKTCK(17)=100`、`AT_SECURE(23)=0`、`AT_RANDOM(25)=random_pointer`、`AT_HWCAP2(26)=0`、`AT_EXECFN(31)=execfn`，最后 `(0,0)` 终止并补一个 0 字结束 auxv；
 - 返回 `base` 作为初始 `sp`。`argv` 为空时实际写入 `execfn` 字符串但不写入 `argv` 指针；调用者（`execve`/`start_init`）通常保证至少一个 argv 项。
-- 不验证 `auxv` 的 `AT_PHDR` 是否落在映射范围；`base` 以下到栈底之间的空间不额外保留 guard 页（栈页由 `load_elf` 映射）。
+- 不验证 `auxv` 的 `AT_PHDR` 是否落在映射范围；初始栈帧写入顶部 16 页内；`base` 以下到栈底的其余栈页由 `SharedSpace::new` 建立懒分配 VMA，访问时零页映射，不额外保留 guard 页。

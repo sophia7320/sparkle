@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use ostd::hal::{
     RT_SIGFRAME_SIZE, RT_SIGFRAME_UC_OFFSET, SIGRETURN_TRAMPOLINE_VA, SignalAltStack, SignalInfo,
-    TrapFrame, decode_rt_sigframe, encode_rt_sigframe,
+    TrapFrame, USER_STACK_PAGES, USER_STACK_TOP, decode_rt_sigframe, encode_rt_sigframe,
 };
 use ostd::mm::{AddressSpace, FrameTracker, MemoryAddr, PAGE_SIZE, PhysAddr, UserAddr, UserPerm};
 use ostd::sync::Mutex;
@@ -19,7 +19,7 @@ use ostd::task::enter_user_root_phys;
 use crate::fs::fd::{CloseEvents, FdTable, FileObject};
 use crate::fs::vfs::{normalize, with_vfs};
 use crate::syscall::{Errno, SyscallResult};
-use crate::task::elf::{LoadedElf, is_elf, load_elf, setup_user_stack};
+use crate::task::elf::{LoadedElf, USER_STACK_EAGER_PAGES, is_elf, load_elf, setup_user_stack};
 
 const MMAP_BASE: UserAddr = UserAddr::from_usize(0x0000_0000_4000_0000);
 const MAP_FIXED: usize = 0x10;
@@ -357,9 +357,23 @@ pub struct SharedSpace(Arc<SharedSpaceInner>);
 
 impl SharedSpace {
     pub fn new(space: AddressSpace, brk_start: UserAddr) -> Self {
+        let mut mm = MmState::new(brk_start);
+        let stack_top = USER_STACK_TOP.as_usize();
+        let stack_start = stack_top.saturating_sub(USER_STACK_PAGES * PAGE_SIZE);
+        let eager_pages = core::cmp::min(USER_STACK_EAGER_PAGES, USER_STACK_PAGES);
+        let eager_start = stack_top.saturating_sub(eager_pages * PAGE_SIZE);
+        if stack_start < eager_start {
+            mm.vmas.insert(stack_start, LazyVma {
+                end: eager_start,
+                perm: UserPerm::READ | UserPerm::WRITE,
+            });
+        }
+        for page in (eager_start..stack_top).step_by(PAGE_SIZE) {
+            mm.resident.insert(page);
+        }
         Self(Arc::new(SharedSpaceInner {
             space: Mutex::new(space),
-            mm: Mutex::new(MmState::new(brk_start)),
+            mm: Mutex::new(mm),
         }))
     }
 

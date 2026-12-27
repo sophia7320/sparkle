@@ -121,9 +121,9 @@ impl Vfs for RootFs {
         }
     }
 
-    fn unlink(&mut self, path: &str) -> bool {
+    fn unlink(&mut self, path: &str) -> Option<(Vec<u8>, FileMeta)> {
         match route(path) {
-            Route::Proc | Route::Dev => false,
+            Route::Proc | Route::Dev => None,
             Route::Shm => self.shm.unlink(&Self::shm_path(path)),
             Route::Root => self.root.unlink(&self.root.resolve_parent_path(path)),
         }

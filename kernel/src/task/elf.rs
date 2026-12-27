@@ -26,6 +26,7 @@ const PF_R: u32 = 4;
 
 const PIE_BASE: usize = 0x0010_0000;
 const INTERP_BASE: usize = 0x2000_0000;
+pub(crate) const USER_STACK_EAGER_PAGES: usize = 16;
 
 fn read_u16(data: &[u8], off: usize) -> Option<u16> {
     let bytes: [u8; 2] = data.get(off..off.checked_add(2)?)?.try_into().ok()?;
@@ -223,7 +224,14 @@ pub fn load_elf(
     let stack_start = USER_STACK_TOP
         .as_usize()
         .checked_sub(USER_STACK_PAGES * PAGE_SIZE)?;
-    for page in (stack_start..USER_STACK_TOP.as_usize()).step_by(PAGE_SIZE) {
+    let eager_pages = core::cmp::min(USER_STACK_EAGER_PAGES, USER_STACK_PAGES);
+    let eager_start = USER_STACK_TOP
+        .as_usize()
+        .checked_sub(eager_pages * PAGE_SIZE)?;
+    if eager_start < stack_start {
+        return None;
+    }
+    for page in (eager_start..USER_STACK_TOP.as_usize()).step_by(PAGE_SIZE) {
         if !space.map_user_page(UserAddr::from_usize(page), UserPerm::READ | UserPerm::WRITE) {
             return None;
         }

@@ -711,7 +711,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
             <div class="limit-item"><span class="li-marker"></span><div><h4>信号语义边界</h4><p>每信号仅 64 位 pending 位图（无排队）；无 <code>SA_RESTART</code>、无 <code>sigaltstack</code> 系统调用、无作业停止/继续控制；<code>SIGKILL</code>/<code>SIGSTOP</code> 不可捕获或忽略；<code>execve</code> 清空处置表/pending/altstack/poll 状态但保留 <code>sig_mask</code>。</p></div></div>
             <div class="limit-item"><span class="li-marker"></span><div><h4>定时器与单 hart 调度边界</h4><p>仅实现 <code>ITIMER_REAL</code>（<code>SIGALRM</code>），无 <code>ITIMER_VIRTUAL</code>/<code>ITIMER_PROF</code>；supervisor timer 仅在用户态抢占单 hart 任务，无 SMP 或内核抢占；无可运行任务时仍可能以 <code>busy_wait_ms</code> 等到最近截止时间；调度参数/优先级/亲和性设置不改变运行队列行为。</p></div></div>
             <div class="limit-item"><span class="li-marker"></span><div><h4>进程与凭证兼容占位</h4><p>所有进程视为 uid/gid 0；<code>setsid</code> 返回当前 pid；<code>exit_group</code> 与单任务 <code>exit</code> 共用路径；线程退出不参与 <code>wait4</code>；无权限检查。</p></div></div>
-            <div class="limit-item"><span class="li-marker"></span><div><h4>FdSeam 建模边界</h4><p><code>FileDescription</code> 以 <code>Arc</code> 共享偏移/状态标志；unlink 时把仍打开的路径描述切换为共享 <code>DetachedFile</code> 快照，保留读写/截断/stat/mmap 内容；无真实 inode 引用计数与硬链接语义，新建文件仍基于路径。</p></div></div>
+            <div class="limit-item"><span class="li-marker"></span><div><h4>FdSeam 建模边界</h4><p><code>FileDescription</code> 以 <code>Arc</code> 共享偏移/状态标志；unlink 时把仍打开的路径描述切换为共享 <code>DetachedFile</code> 快照，数据由 VFS 节点按值移交，保留读写/截断/stat/mmap 内容；无真实 inode 引用计数与硬链接语义，新建文件仍基于路径。</p></div></div>
             <div class="limit-item"><span class="li-marker"></span><div><h4>存储写入仅留在内存 overlay</h4><p>不回写块设备，重启丢失；<code>fsync</code>/<code>fdatasync</code> 不落盘；<code>mount</code>/<code>umount2</code> 只校验目录；<code>statfs</code> 返回固定值；<code>/dev/urandom</code> 为 xorshift 伪随机源。</p></div></div>
             <div class="limit-item"><span class="li-marker"></span><div><h4>虚存边界</h4><p>文件映射急切复制全部内容（含已 unlink 的 <code>DetachedFile</code> 快照）；不支持文件 <code>MAP_SHARED</code> 写回、swap、按需文件缺页或 <code>mremap</code>；<code>brk</code> 缩小不解除已映射页。SysV 共享内存仅实现 <code>shmget</code> / <code>shmctl</code>（仅 <code>IPC_RMID</code>）/ <code>shmat</code> / <code>shmdt</code>，无 <code>IPC_STAT</code>/权限/attach 计数，单段上限 <code>MAX_SINGLE_ALLOC_BYTES</code>（固定 20 MiB），挂接时急切映射全部零页帧。</p></div></div>
             <div class="limit-item"><span class="li-marker"></span><div><h4>loopback 网络与 poll 边界</h4><p>仅进程内 IPv4/IPv6 TCP/UDP，无 ICMP、raw socket、路由或网卡收发；<code>ppoll</code>/<code>pselect6</code> 不处理 sigmask 与 except 监控，普通文件等 fd 对请求的读写即视为就绪；socket 选项为常见子集。</p></div></div>
@@ -1178,7 +1178,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
           <thead><tr><th>Makefile 变量</th><th>环境变量</th><th>默认值</th><th>作用</th></tr></thead>
           <tbody>
             <tr><td><code>FRAME_POOL_MB</code></td><td><code>SPARKLE_FRAME_POOL_MB</code></td><td><code>256</code></td><td>物理页池大小（MiB），决定 <code>ram_range()</code> 与内容页帧锁表 <code>FRAME_LOCKS</code> 容量</td></tr>
-            <tr><td><code>HEAP_MB</code></td><td><code>SPARKLE_HEAP_MB</code></td><td><code>32</code></td><td>静态内核堆大小（MiB）</td></tr>
+            <tr><td><code>HEAP_MB</code></td><td><code>SPARKLE_HEAP_MB</code></td><td><code>48</code></td><td>静态内核堆大小（MiB）</td></tr>
             <tr><td><code>FRAME_CACHE_PAGES</code></td><td><code>SPARKLE_FRAME_CACHE_PAGES</code></td><td><code>256</code></td><td>单页 <code>FrameTracker</code> 回收缓存容量（页）</td></tr>
             <tr><td><code>DMA_POOL_KB</code></td><td><code>SPARKLE_DMA_POOL_KB</code></td><td><code>64</code></td><td>静态 DMA 池大小（KiB）</td></tr>
           </tbody>
@@ -1275,7 +1275,7 @@ const NODES = {
       '在 U-mode（riscv64）或 PLV3（loongarch64）执行，使用用户栈与用户地址空间。',
       '通过 ecall（riscv64）或 syscall 0（loongarch64）进入内核 trap，参数位于 a0..a5 / a7 等约定寄存器。',
       '由 ELF64 加载器按 ET_EXEC / ET_DYN 与 PT_INTERP 加载静态或动态链接程序。',
-      '为用户栈分配 256 页（1 MiB，USER_STACK_PAGES），栈顶 USER_STACK_TOP = 0x7fff_f000，初始帧包含 argc/argv/envp/auxv。'
+      '用户栈虚拟范围 256 页（1 MiB，USER_STACK_PAGES），栈顶 USER_STACK_TOP = 0x7fff_f000；立即映射顶部 16 页（USER_STACK_EAGER_PAGES），其余栈页由 SharedSpace 懒分配 VMA 在首次访问时映射零页；初始帧包含 argc/argv/envp/auxv。'
     ],
     interfaces: ['系统调用 ABI 与 Linux 兼容；路径字符串上限 256 字节，argv 上限 32 项。'],
     limits: ['ELF 使用固定装载基址（主程序 0x100000、解释器 0x20000000）且仅支持单个 PT_INTERP 解释器。']
@@ -1319,7 +1319,7 @@ const NODES = {
     title: 'alloc · 内核堆', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
     status: '已实现', statusKind: 'ok',
     short: '在 .bss 中定义静态堆，封装 buddy LockedHeap<32> 并实现 GlobalAlloc。',
-    summary: 'ostd::alloc 在 .bss 中定义 4096 对齐的静态堆 HeapStorage，封装 buddy_system_allocator::LockedHeap<32>，并以 KernelAllocator 实现 GlobalAlloc；默认堆大小 32 MiB（SPARKLE_HEAP_MB），init() 幂等。',
+    summary: 'ostd::alloc 在 .bss 中定义 4096 对齐的静态堆 HeapStorage，封装 buddy_system_allocator::LockedHeap<32>，并以 KernelAllocator 实现 GlobalAlloc；默认堆大小 48 MiB（SPARKLE_HEAP_MB），init() 幂等。',
     files: ['ostd/src/alloc.rs', 'ostd/build.rs', 'kernel/src/mm/mod.rs'],
     duties: [
       '提供静态内核堆存储与 LockedHeap<32> 封装。',
@@ -1391,7 +1391,7 @@ const NODES = {
     summary: 'ostd::config（私有模块）提供 parse_usize 等编译期环境变量解析辅助；ostd/build.rs 将 Makefile 导出的 SPARKLE_* 变量注入编译环境并声明 rerun-if-env-changed，源码在 option_env! 缺失时使用默认值。',
     files: ['ostd/src/config.rs', 'ostd/build.rs'],
     duties: [
-      '解析 FRAME_POOL_MB=256、HEAP_MB=32、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 对应的 SPARKLE_* 环境变量。',
+      '解析 FRAME_POOL_MB=256、HEAP_MB=48、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 对应的 SPARKLE_* 环境变量。',
       '与 Makefile 变量同名映射，构建前修改会改变编译期常量。',
       '为内容页帧锁表容量与静态池大小提供统一的编译期数值。'
     ],
@@ -1777,13 +1777,13 @@ const NODES = {
     summary: 'vfs.rs 定义 Vfs trait 与全局挂载点 Mutex<Option<Box<dyn Vfs>>>，由 with_vfs 访问；normalize 统一路径规范化。trait 覆盖存在性、目录判断、元数据、文件读写、创建/删除/重命名、目录遍历與管道操作。',
     files: ['kernel/src/fs/vfs.rs'],
     duties: [
-      'Vfs 操作：exists、is_dir、metadata、read_file、create_file、mkdir、unlink、rename、remove_dir、write_at、truncate、read_at、list_dir。',
+      'Vfs 操作：exists、is_dir、metadata、read_file、create_file、mkdir、unlink（返回移交的 Option<(Vec<u8>, FileMeta)>）、rename、remove_dir、write_at、truncate、read_at、list_dir。',
       '管道操作：create_pipe、pipe_write、pipe_read、pipe_poll（返回 PipePoll { readable, writable } 非消费式就绪快照）。',
       'FileMeta { inode, size, mode, nlink } 与 normalize(cwd, path) 路径规范化。',
       'install(vfs) 与 with_vfs 访问全局挂载点。'
     ],
     interfaces: ['pub trait Vfs: Send；with_vfs、normalize、install；PipePoll。'],
-    notes: ['具体文件系统实现位于 fs_impls：RootFs、Ext4Overlay、MemVfs、ProcFs、DevFs。fs/api.rs 在 unlink 成功且路径存在打开描述时读取快照并调用 fd::detach_path，在 rename 成功后调用 fd::rename_path 更新打开描述存储路径。']
+    notes: ['具体文件系统实现位于 fs_impls：RootFs、Ext4Overlay、MemVfs、ProcFs、DevFs。fs/api.rs 在 unlink 成功且路径存在打开描述时使用 Vfs::unlink 移交的数据调用 fd::detach_path，在 rename 成功后调用 fd::rename_path 更新打开描述存储路径。']
   },
   'kernel-ext4': {
     title: 'ext4-view 只读适配', kind: 'kernel 文件系统', layerLabel: 'kernel', tab: 'kernel',
@@ -1888,7 +1888,7 @@ const NODES = {
       'net socket 读写/状态委托 crate::net::api::{socket_read, socket_write, socket_fcntl_flags, socket_set_flags, socket_select_ready}；契约见 interface/kernel/fs/api.md 与 interface/kernel/task/process.md。'
     ],
     limits: [
-      '无真实 inode 引用计数；unlink 时快照数据复制到 DetachedFile，新打开路径按 VFS 状态失败；快照在最后一个 FileDescription Arc 释放时回收。',
+      '无真实 inode 引用计数；unlink 时快照数据由 VFS 节点按值移交到 DetachedFile（不复制），新打开路径按 VFS 状态失败；快照在最后一个 FileDescription Arc 释放时回收。',
       '状态标志与偏移按打开描述共享；CLONE_FILES 共享槽表（关闭影响共享者），否则 clone/fork 复制槽表并共享底层 FileDescription。',
       '文件写入仍仅留内存 overlay；ftruncate 对 DetachedFile 调整其快照长度，mmap 读取 DetachedFile 当前数据。'
     ],
@@ -1902,8 +1902,8 @@ const NODES = {
     files: ['kernel/src/fs/api.rs', 'kernel/src/fs/fd.rs'],
     duties: [
       '已注册：GetCwd 17、Dup 23、Dup3 24、Fcntl 25、Ioctl 29、MkdirAt 34、UnlinkAt 35、RenameAt 38、Umount2 39、Mount 40、Statfs 43、Fstatfs 44、Truncate 45、Ftruncate 46、FaccessAt 48、Chdir 49、OpenAt 56、Close 57、Pipe2 59、GetDents64 61、Lseek 62、Read 63、Write 64、Readv 65、Writev 66、Pread64 67、Pwrite64 68、Pselect6 72、Ppoll 73、Readlinkat 78、NewFstatat 79、Fstat 80、Fsync 82、Fdatasync 83、UtimensAt 88、Socket 198（包装转发 net::api::dispatch）、SocketPair 199、RenameAt2 276、Msync 227、Statx 291、FaccessAt2 439。',
-      'openat 创建 FileDescription 并分配 FdTable 槽；O_TRUNC 调用 Vfs::truncate；O_TMPFILE | O_DIRECTORY 在 /tmp 下创建 .tmpfile-<pid>-<seq>；socketpair 生成双向有界管道并在 FdTable 中保存 SocketPair。',
-      'unlinkat 在路径存在打开描述时读取快照并调用 fd::detach_path；renameat 成功后调用 fd::rename_path；dup/dup3/fork 共享 FileDescription 的偏移与状态标志，CLONE_FILES 共享 FdTable 槽表。',
+      'openat 创建 FileDescription 并分配 FdTable 槽；O_TRUNC 调用 Vfs::truncate；O_TMPFILE | O_DIRECTORY 在 /tmp 下创建 .tmpfile-<pid>-<seq> 后立即 Vfs::unlink 并 detach_path 为匿名快照；socketpair 生成双向有界管道并在 FdTable 中保存 SocketPair。',
+      'unlinkat 使用 Vfs::unlink 移交的 (data, meta) 在存在打开描述时调用 fd::detach_path；renameat 成功后调用 fd::rename_path；dup/dup3/fork 共享 FileDescription 的偏移与状态标志，CLONE_FILES 共享 FdTable 槽表。',
       'Pselect6/Ppoll：经 process::begin_poll_wait/block_waiting_poll/block_retry_until 与 WaitingPoll 阻塞重试；经 fd::select_ready/poll_revents 计算 pipe、socketpair 与 net socket 就绪，普通文件/std fd 对请求的读写即视为就绪；不处理 sigmask 与 except 监控。',
       'Msync 直接成功；Fsync/Fdatasync 直接成功；Mount/Umount2 只校验目录存在；Statfs/Fstatfs 返回固定 ext4 魔数 0xef53；Readlinkat 对缺失路径返回 ENOENT、对现有路径返回 EINVAL；Ioctl 除 RTC 外返回 ENOTTY。'
     ],
@@ -1985,12 +1985,12 @@ const NODES = {
   'kernel-elf': {
     title: 'elf.rs · ELF64 加载器', kind: 'kernel ELF', layerLabel: 'kernel', tab: 'kernel',
     status: '已实现', statusKind: 'ok',
-    short: '加载 ET_EXEC/ET_DYN、PT_LOAD、PT_PHDR、PT_INTERP，并映射 256 页用户栈、R+X trampoline 页与 auxv。',
+    short: '加载 ET_EXEC/ET_DYN、PT_LOAD、PT_PHDR、PT_INTERP，并预映射顶部 16 页用户栈（其余按需）、R+X trampoline 页与 auxv。',
     summary: 'task/elf.rs 校验 ELF64 小端、ELF_MACHINE 与 ET_EXEC/ET_DYN，映射 PT_LOAD 段并处理 PT_PHDR 与 PT_INTERP；对 ET_DYN 使用固定装载基址（主程序 0x100000、解释器 0x20000000），只有一个 PT_INTERP 解释器时一并加载并设置入口，同时在用户栈写入 argc/argv/envp/auxv，并在 SIGRETURN_TRAMPOLINE_VA 映射 R+X 的 rt_sigreturn trampoline 页。',
     files: ['kernel/src/task/elf.rs'],
     duties: [
       '校验 ELF64 小端与目标机器；支持 ET_EXEC 与 ET_DYN；按页先可写映射写入文件数据，再设置最终 PF_R/W/X 权限；处理 PT_PHDR 与 PT_INTERP。',
-      '对每个新地址空间映射 256 页用户栈与 rt_sigreturn trampoline：栈 USER_STACK_TOP = 0x7fff_f000 起 USER_STACK_PAGES=256 页（1 MiB）；向 SIGRETURN_TRAMPOLINE_VA (0x3f_ffff_f000) 页写入 HAL 的 SIGRETURN_TRAMPOLINE_BYTES 并置 R+X。',
+      '对每个新地址空间只预映射用户栈顶部 16 页（USER_STACK_EAGER_PAGES，其余 USER_STACK_PAGES=256 页由 SharedSpace 懒分配 VMA 按需映射）并映射 rt_sigreturn trampoline：栈顶 USER_STACK_TOP = 0x7fff_f000；向 SIGRETURN_TRAMPOLINE_VA (0x3f_ffff_f000) 页写入 HAL 的 SIGRETURN_TRAMPOLINE_BYTES 并置 R+X。',
       '初始栈帧包含 argc/argv/envp/auxv 与 AT_RANDOM、AT_PLATFORM、AT_EXECFN 等数据。',
       'auxv 提供 AT_PHDR、AT_PHENT、AT_PHNUM、AT_PAGESZ、AT_BASE、AT_ENTRY、AT_EXECFN 等，并在失败时返回 None 由 execve 映射 EINVAL/ENOEXEC。'
     ],
@@ -2266,7 +2266,7 @@ const FLOWS = [
       },
       {
         title: 'task::run_init() 加载 PID 1 与使能 timer', sub: '确保 /tmp · ELF64 · 256 页栈 + trampoline · enable_timer_interrupt', node: 'kernel-elf',
-        text: 'task::run_init() 再次确保 /tmp 存在，随后 start_init() 经 VFS 读取 /init，由 ELF64 加载器建立用户地址空间（校验 ELF_MACHINE、ET_EXEC/ET_DYN、PT_LOAD、PT_PHDR、PT_INTERP），映射 256 页用户栈（1 MiB）、写入 argc/argv/envp/auxv，并在 SIGRETURN_TRAMPOLINE_VA 映射 R+X 的 rt_sigreturn trampoline 页；创建 PID 1 任务后调用 ostd::hal::enable_timer_interrupt() 使能 supervisor timer，再经 enter_user_root_phys 进入用户态。若加载失败则以 exit(1) 结束。',
+        text: 'task::run_init() 再次确保 /tmp 存在，随后 start_init() 经 VFS 读取 /init，由 ELF64 加载器建立用户地址空间（校验 ELF_MACHINE、ET_EXEC/ET_DYN、PT_LOAD、PT_PHDR、PT_INTERP），用户栈虚拟范围为 256 页（1 MiB）并只预映射顶部 16 页（其余由 SharedSpace 按需映射）、写入 argc/argv/envp/auxv，并在 SIGRETURN_TRAMPOLINE_VA 映射 R+X 的 rt_sigreturn trampoline 页；创建 PID 1 任务后调用 ostd::hal::enable_timer_interrupt() 使能 supervisor timer，再经 enter_user_root_phys 进入用户态。若加载失败则以 exit(1) 结束。',
         files: ['kernel/src/task/init.rs', 'kernel/src/task/process.rs', 'kernel/src/task/elf.rs', 'ostd/src/task/mod.rs', 'ostd/src/hal/mod.rs']
       },
       {
@@ -2405,7 +2405,7 @@ const FLOWS = [
       },
       {
         title: '用户栈、trampoline 与 auxv 初始帧', sub: '256 页栈 · R+X sigreturn trampoline · auxv', node: 'kernel-elf',
-        text: '用户栈固定位于 USER_STACK_TOP = 0x7fff_f000 起 USER_STACK_PAGES=256 页（1 MiB）；每个新地址空间在 SIGRETURN_TRAMPOLINE_VA (0x3f_ffff_f000) 映射 R+X 页并写入 HAL 的 SIGRETURN_TRAMPOLINE_BYTES（riscv64: li a7,139; ecall；loongarch64: ori a7,zero,139; syscall 0）。初始栈帧写入 argc/argv/envp 与 auxv（AT_PHDR、AT_PHENT、AT_PHNUM、AT_PAGESZ、AT_BASE、AT_ENTRY、AT_EXECFN、AT_RANDOM、AT_PLATFORM 等）；ET_DYN 使用固定装载基址（主程序 0x100000、解释器 0x20000000），仅支持单个 PT_INTERP 解释器；路径/字符串上限 256 字节、argv 上限 32 项。',
+        text: '用户栈虚拟范围位于 USER_STACK_TOP = 0x7fff_f000 起 USER_STACK_PAGES=256 页（1 MiB）；load_elf 仅预映射顶部 16 页（USER_STACK_EAGER_PAGES），其余栈页由 SharedSpace 懒分配 VMA 在首次访问/内核用户拷贝时映射零页；每个新地址空间在 SIGRETURN_TRAMPOLINE_VA (0x3f_ffff_f000) 映射 R+X 页并写入 HAL 的 SIGRETURN_TRAMPOLINE_BYTES（riscv64: li a7,139; ecall；loongarch64: ori a7,zero,139; syscall 0）。初始栈帧写入 argc/argv/envp 与 auxv（AT_PHDR、AT_PHENT、AT_PHNUM、AT_PAGESZ、AT_BASE、AT_ENTRY、AT_EXECFN、AT_RANDOM、AT_PLATFORM 等）；ET_DYN 使用固定装载基址（主程序 0x100000、解释器 0x20000000），仅支持单个 PT_INTERP 解释器；路径/字符串上限 256 字节、argv 上限 32 项。',
         files: ['kernel/src/task/elf.rs', 'ostd/src/hal/signal.rs', 'ostd/src/hal/riscv64/signal.rs', 'ostd/src/hal/loongarch64/signal.rs']
       },
       {
@@ -2482,7 +2482,7 @@ const FLOWS = [
       },
       {
         title: 'unlink/rename 与 DetachedFile 快照', sub: 'OPEN_DESCRIPTIONS · detach_path · rename_path', node: 'kernel-fs-fd',
-        text: 'OPEN_DESCRIPTIONS 以路径为键保存存活 FileDescription 的 Weak 引用。unlinkat 先通过 fd::has_open_path 检查，若存在打开描述则在 VFS 删除前读取 (data, metadata)，删除成功后 fd::detach_path 将每条仍指向该路径的描述 target 切换为共享 Arc<Mutex<DetachedFile>>（data、meta、source_path，nlink-1 饱和）；此后读写、truncate（resize 快照）、metadata、mmap_data 均使用快照数据。renameat 成功调用 fd::rename_path，同步更新原路径及子路径打开的存储路径。',
+        text: 'OPEN_DESCRIPTIONS 以路径为键保存存活 FileDescription 的 Weak 引用。unlinkat 通过 fd::has_open_path 检查，Vfs::unlink 删除路径并移交 (data, meta)，存在打开描述时 fd::detach_path 将每条仍指向该路径的描述 target 切换为共享 Arc<Mutex<DetachedFile>>（data、meta、source_path，nlink-1 饱和）；此后读写、truncate（resize 快照）、metadata、mmap_data 均使用快照数据。renameat 成功调用 fd::rename_path，同步更新原路径及子路径打开的存储路径。',
         files: ['kernel/src/fs/api.rs', 'kernel/src/fs/fd.rs']
       },
       {
@@ -2544,7 +2544,7 @@ const FLOWS = [
       },
       {
         title: '编译期配置与构建脚本', sub: 'SPARKLE_* 变量 · 链接脚本 · 嵌入 /init', node: 'ostd-config',
-        text: 'Makefile 将 FRAME_POOL_MB=256、HEAP_MB=32、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 导出为 SPARKLE_*；ostd/build.rs 注入并声明 rerun-if-env-changed。kernel/build.rs 按目标架构注入 ostd/src/hal/linker/<arch>.ld 并启用 --gc-sections，同时编译 tests/user/init.c 与 init_start.S 为 freestanding /init 嵌入内核。',
+        text: 'Makefile 将 FRAME_POOL_MB=256、HEAP_MB=48、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 导出为 SPARKLE_*；ostd/build.rs 注入并声明 rerun-if-env-changed。kernel/build.rs 按目标架构注入 ostd/src/hal/linker/<arch>.ld 并启用 --gc-sections，同时编译 tests/user/init.c 与 init_start.S 为 freestanding /init 嵌入内核。',
         files: ['ostd/build.rs', 'kernel/build.rs', 'Makefile']
       },
       {

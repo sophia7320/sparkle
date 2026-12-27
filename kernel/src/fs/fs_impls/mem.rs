@@ -228,14 +228,22 @@ impl Vfs for MemVfs {
         true
     }
 
-    fn unlink(&mut self, path: &str) -> bool {
-        match self.nodes.get(path) {
-            Some(node) if !node.is_dir => {
-                self.nodes.remove(path);
-                true
-            }
-            _ => false,
+    fn unlink(&mut self, path: &str) -> Option<(Vec<u8>, FileMeta)> {
+        let node = self.nodes.get(path)?;
+        if node.is_dir {
+            return None;
         }
+        let node = self.nodes.remove(path)?;
+        let size = node.data.len() as u64;
+        Some((node.data, FileMeta {
+            inode: node.inode,
+            size,
+            mode: node.mode,
+            nlink: node.nlink,
+            atime: node.atime,
+            mtime: node.mtime,
+            ctime: node.ctime,
+        }))
     }
 
     fn remove_dir(&mut self, path: &str) -> bool {

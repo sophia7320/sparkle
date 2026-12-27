@@ -10,7 +10,7 @@
 pub const HEAP_SIZE: usize = HEAP_MB * 1024 * 1024;
 ```
 
-- `HEAP_MB` 为私有常量，读取编译期环境变量 `SPARKLE_HEAP_MB`（默认 32），经 `crate::config::parse_usize` 解析。
+- `HEAP_MB` 为私有常量，读取编译期环境变量 `SPARKLE_HEAP_MB`（默认 48），经 `crate::config::parse_usize` 解析；LoongArch 下 48 MiB 堆末尾仍位于 `0x04000000` 低内存页池起点之前。
 - `HEAP_ORDER: usize = 32` 为私有常量，作为 `LockedHeap` 的阶数参数。
 
 ## 类型

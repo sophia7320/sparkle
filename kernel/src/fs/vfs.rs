@@ -53,7 +53,7 @@ pub trait Vfs: Send {
     fn read_file(&self, path: &str) -> Option<Vec<u8>>;
     fn create_file(&mut self, path: &str) -> bool;
     fn mkdir(&mut self, path: &str) -> bool;
-    fn unlink(&mut self, path: &str) -> bool;
+    fn unlink(&mut self, path: &str) -> Option<(Vec<u8>, FileMeta)>;
     fn rename(&mut self, _old: &str, _new: &str) -> bool {
         false
     }

@@ -45,7 +45,7 @@ pub trait Vfs: Send {
     fn read_file(&self, path: &str) -> Option<Vec<u8>>;
     fn create_file(&mut self, path: &str) -> bool;
     fn mkdir(&mut self, path: &str) -> bool;
-    fn unlink(&mut self, path: &str) -> bool;
+    fn unlink(&mut self, path: &str) -> Option<(Vec<u8>, FileMeta)>;
     fn rename(&mut self, _old: &str, _new: &str) -> bool { false }
     fn remove_dir(&mut self, _path: &str) -> bool { false }
     fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Option<usize>;
@@ -68,6 +68,7 @@ pub trait Vfs: Send {
 方法契约（所有实现共同遵守的语义）：
 
 - 查询/读取方法（`exists`/`is_dir`/`metadata`/`read_file`/`read_at`/`list_dir`/`pipe_poll`）要求 `&self`；变更方法要求 `&mut self`。
+- `unlink(path)` 删除非目录节点并返回移交所有权的 `(data, FileMeta)` 快照（路径不存在、为目录或删除失败返回 `None`），供 `fs::api` 直接交给 `fd::detach_path` 创建脱链快照，避免复制文件内容。
 - `fs::fd` 的 `FileDescription` 通过 `metadata`、`read_at`、`write_at`、`truncate`、`set_times`、`read_file` 等路径接口访问文件/目录；`fs::api` 使用 `exists`/`is_dir`/`list_dir` 等接口，并在 `unlink`/`remove_dir`/`rename` 成功后调用 `fd::detach_path`/`fd::rename_path` 同步 live 打开描述。
 - `read_file` 返回完整内容拷贝；`read_at` 返回实际读取字节数，目录或越过末尾通常返回 `Some(0)`，路径不存在返回 `None`。
 - `write_at` 返回实际写入字节数，路径不存在/为目录返回 `None`；`truncate` 默认返回 `false`，成功返回 `true`；`set_times(path, atime, mtime)` 中 `None` 表示保持对应时间戳不变，任一 `Some` 时成功实现同时把 `ctime` 更新为当前时间，默认返回 `false`，成功返回 `true`；`rename`/`remove_dir` 默认返回 `false`，表示不支持或失败。`RootFs` 将 `set_times` 路由到 `/dev/shm` 对应的 `MemVfs` 或根 overlay，`ProcFs`/`DevFs` 返回 `false`。

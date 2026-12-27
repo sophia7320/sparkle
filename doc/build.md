@@ -17,7 +17,7 @@
 | Makefile 变量 | 环境变量 | 默认值 | 作用 |
 | --- | --- | --- | --- |
 | `FRAME_POOL_MB` | `SPARKLE_FRAME_POOL_MB` | `256` | 物理页池大小（MiB），同时决定 `ram_range()` 大小与内容页帧锁表 `FRAME_LOCKS` 容量 |
-| `HEAP_MB` | `SPARKLE_HEAP_MB` | `32` | 静态内核堆大小（MiB） |
+| `HEAP_MB` | `SPARKLE_HEAP_MB` | `48` | 静态内核堆大小（MiB） |
 | `FRAME_CACHE_PAGES` | `SPARKLE_FRAME_CACHE_PAGES` | `256` | 单页 `FrameTracker` 回收缓存页数 |
 | `DMA_POOL_KB` | `SPARKLE_DMA_POOL_KB` | `64` | 静态 DMA 池大小（KiB） |
 
@@ -146,5 +146,5 @@
 - `make all` 生成的两个正常内核均执行同一结构：`kernel_main` 初始化日志、内核堆与物理页分配器（含内容页帧锁表），随后在 `fs::init()` 中探测 virtio-blk、只读挂载 EXT4、安装根文件系统（含创建 `/tmp`）与内嵌 `/init`，再通过 `task::run_init()` 进入用户态 `/init`。`start_init` 启用 supervisor timer 中断，用户态进程可被 timer 抢占以处理 `ITIMER_REAL`/睡眠/futex/poll 超时与 pending 信号；信号经 `rt_sigframe` 与固定 `rt_sigreturn` trampoline 投递，阻塞等待可被信号打断返回 `EINTR`。文件描述符由共享 `FileDescription`/`FdTable`/`FileObject` 分派，解除链接文件保留快照；内核同时提供 loopback IPv4/IPv6 TCP/UDP socket 栈；virtio-net 仅作为设备探测/协商基础存在而未接入该栈。用户态任务完成或调度器无剩余任务时调用 `hal::exit(0)` 主动关机；panic 或无法加载 `/init` 时 `exit(1)`。riscv64 通过 virtio-mmio 探测块设备，loongarch64 通过 PCI ECAM/MMIO 探测块设备。
 - `check-block` 与 `smoke-block` 使用 `sparkle-test-kernel`，其 `kernel_main` 先运行页分配器自测与 frame-lock/COW 回归测试（失败则 `exit(1)`），再由 `run_disk_tests` 根据磁盘内容自动选择块设备正确性测试或 EXT4 smoke 测试，完成后 `exit(0)`；测试内核不运行用户态 init。
 - `user-smoke`/`user-smoke-la` 使用正常内核加仅含 `basic/hello` 的 EXT4 镜像，验证用户态 `write`/`getpid`/`exit` 路径；`basic-smoke` 使用 riscv64 正常内核运行 32 个 basic 测例。
-- `official-test` 在官方测试镜像上运行所选测试组并由内嵌 `/init` 依次调用 busybox 脚本或直接执行测例；`official-full` 运行镜像中的完整套件（release 模式生成镜像时默认排除 `ltp`）；`official-full-parallel` 将全量套件按组并行化并隔离每组镜像/日志/端口。这些目标在出现测例失败（`testcase .* fail`、`^FAIL `、`[[:space:]]FAIL .*\[status`、`sigtimedwait failed`）、`Invalid argument`、`end: fail`、内核 panic、动态加载器 `cannot open shared object file` 错误或非零退出码时返回失败。
-- 当前官方测试状态：riscv64 的 glibc/musl 快速组、`iozone`、`unixbench` 与 `musl libctest` 均在 `timeout 0` 下自然退出并通过；`glibc libctest` 自然退出，剩余 36 个基线/环境失败（glibc 语义差异、locale、`libgcc_s.so.1`）；loongarch64 全部 22 组自然退出，glibc/musl 各 10/11 组通过（双套件 `unixbench` 均通过），残留为上述 glibc `libctest` 环境项与 musl libc sched 桩 `-ENOSYS`；静态 glibc `fwscanf`/`fgetwc_buffering` 缺陷由 host qemu-user 复现。
+- `official-test` 在官方测试镜像上运行所选测试组并由内嵌 `/init` 依次调用 busybox 脚本或直接执行测例；`official-full` 运行镜像中的完整套件（release 模式生成镜像时默认排除 `ltp`）；`official-full-run` 的 basic 结果后处理仅截取日志中的 basic 组再交给官方 `test_runner.py`（该 runner 只注册 basic 测例，避免解析 libctest 的 `START/END` 标记时报错）；`official-full-parallel` 将全量套件按组并行化并隔离每组镜像/日志/端口。这些目标在出现测例失败（`testcase .* fail`、`^FAIL `、`[[:space:]]FAIL .*\[status`、`sigtimedwait failed`）、`Invalid argument`、`end: fail`、内核 panic、动态加载器 `cannot open shared object file` 错误或非零退出码时返回失败。
+- 当前官方测试状态：riscv64 的 glibc/musl 快速组、`iozone`、`unixbench` 与 `musl libctest` 均在 `timeout 0` 下自然退出并通过；`glibc libctest` 自然退出，剩余 36 个基线/环境失败（glibc 语义差异、locale、`libgcc_s.so.1`）；loongarch64 全部 22 组自然退出，glibc/musl 各 10/11 组通过（双套件 `unixbench` 均通过），残留为上述 glibc `libctest` 环境项与 musl libc sched 桩 `-ENOSYS`；双侧单次启动全量 glibc 均跑完 11 组且无 panic/分配失败/超时，`unixbench SHELL16` 依赖需求分页用户栈控制物理页峰值；静态 glibc `fwscanf`/`fgetwc_buffering` 缺陷由 host qemu-user 复现。

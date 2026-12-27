@@ -102,7 +102,7 @@ impl SharedSpace {
 }
 ```
 
-- `new`：将 `AddressSpace` 与 `MmState::new(brk_start)` 放入 `Arc<SharedSpaceInner>`。
+- `new`：构造 `MmState::new(brk_start)`，为用户栈未预映射区间 `[USER_STACK_TOP - USER_STACK_PAGES*PAGE_SIZE, USER_STACK_TOP - USER_STACK_EAGER_PAGES*PAGE_SIZE)` 插入 `LazyVma`（`READ | WRITE`），并把顶部 16 个预映射栈页登记到 `resident`；随后将 `AddressSpace` 与该 `MmState` 放入 `Arc<SharedSpaceInner>`。每个进程只立即占用 64 KiB 栈帧，其余 960 KiB 在栈增长或内核用户拷贝时按需映射零页。
 - `fork`：先锁 `mm` 再锁 `space`，调用 `space.fork()`（COW 子地址空间；`shared=true` 的 SysV 共享映射在子空间以同一帧保持共享与权限；失败 `None`），克隆 `MmState`（含 `shm_regions` 与 VMA），返回新的 `SharedSpace`（子任务独立页表与 mmap/brk/挂接状态，普通页帧 COW 共享，共享映射帧保持真正共享）。
 - `activate`：锁 `space` 调用 `AddressSpace::activate()`（切换当前根页表并刷新 TLB）。
 - `root_phys_addr`：锁 `space` 返回 `root_phys_addr()`。

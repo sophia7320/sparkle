@@ -16,7 +16,7 @@ pub(crate) const fn parse_usize(bytes: &[u8], default: usize) -> usize
 
 ## 使用位置
 
-- `alloc::HEAP_MB`：`SPARKLE_HEAP_MB`，默认 32。
+- `alloc::HEAP_MB`：`SPARKLE_HEAP_MB`，默认 48。
 - `dma::DMA_POOL_KB`：`SPARKLE_DMA_POOL_KB`，默认 64。
 - `mm::frame::FRAME_CACHE_CAPACITY`：`SPARKLE_FRAME_CACHE_PAGES`，默认 256。
 - `hal::FRAME_POOL_MB`：`SPARKLE_FRAME_POOL_MB`，默认 256。

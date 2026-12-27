@@ -338,7 +338,11 @@ mod sys_impl {
             if !created {
                 return Err(Errno::EEXIST);
             }
-            let desc = FileDescription::new_file(path, true, true);
+            let (data, meta) = with_vfs(|vfs| vfs.unlink(&path))
+                .flatten()
+                .ok_or(Errno::ENOENT)?;
+            let desc = FileDescription::new_file(path.clone(), true, true);
+            fd::detach_path(&path, data, meta);
             if flags.contains(OpenFlags::NONBLOCK) {
                 desc.set_flags(fd::O_NONBLOCK);
             }
@@ -962,24 +966,16 @@ mod sys_impl {
         let canonical = resolve_at(args.args[0] as isize, &path)?;
         let flags = args.args[2];
         let open = fd::has_open_path(&canonical);
-        let (removed, snapshot) = with_vfs(|vfs| {
-            let snapshot = if open {
-                vfs.metadata(&canonical)
-                    .map(|meta| (vfs.read_file(&canonical).unwrap_or_default(), meta))
-            } else {
-                None
-            };
-            let removed = if flags & 0x200 != 0 {
-                vfs.remove_dir(&canonical)
+        let snapshot = with_vfs(|vfs| {
+            if flags & 0x200 != 0 {
+                vfs.remove_dir(&canonical).then_some(None)
             } else {
                 vfs.unlink(&canonical)
-            };
-            (removed, snapshot)
+                    .map(|(data, meta)| open.then_some((data, meta)))
+            }
         })
+        .flatten()
         .ok_or(Errno::ENOENT)?;
-        if !removed {
-            return Err(Errno::ENOENT);
-        }
         if let Some((data, meta)) = snapshot {
             fd::detach_path(&canonical, data, meta);
         }

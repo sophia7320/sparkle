@@ -110,7 +110,7 @@ pub fn rename_path(old: &str, new: &str);
 ```
 
 - `has_open_path(path)`：锁 `OPEN_DESCRIPTIONS`，对 `path` 的列表执行 `retain(|weak| weak.strong_count() > 0)`；列表为空时删除键并返回 `false`，否则返回 `true`；不返回描述句柄。
-- `detach_path(path, data, meta)`：从 `OPEN_DESCRIPTIONS` 移除 `path` 并取出仍可 upgrade 的 `Arc<FileDescription>`；无 live 描述则直接返回；创建共享 `DetachedFile { data, meta: FileMeta { nlink: meta.nlink.saturating_sub(1), ..meta }, source_path: path.to_string() }` 放入 `Arc<Mutex<_>>`；对每个 live 描述锁 `inner`，若目标仍是 `Path(current)` 且 `current == path` 则替换为 `Detached(shared)`；被同一路径登记的其他描述共享同一 `DetachedFile`。
+- `detach_path(path, data, meta)`：从 `OPEN_DESCRIPTIONS` 移除 `path` 并取出仍可 upgrade 的 `Arc<FileDescription>`；无 live 描述则直接返回（`data` 随之释放）；创建共享 `DetachedFile { data, meta: FileMeta { nlink: meta.nlink.saturating_sub(1), ..meta }, source_path: path.to_string() }` 放入 `Arc<Mutex<_>>`；`data` 由调用方移交所有权，不复制；对每个 live 描述锁 `inner`，若目标仍是 `Path(current)` 且 `current == path` 则替换为 `Detached(shared)`；被同一路径登记的其他描述共享同一 `DetachedFile`。
 - `rename_path(old, new)`：锁 `OPEN_DESCRIPTIONS`，取出键 `old` 以及前缀 `format!("{old}/")` 下的所有登记条目，按后缀改键为 `new` 或 `new/rest`；释放登记表锁后，对取出的每个 live 描述锁 `inner`：`Path(current == old)` 改为 `new`；`Path(current)` 以 `old/` 为前缀时替换该前缀为 `new/`；最后重新登记新键的弱引用。无 live 描述时不操作描述。
 
 ## `FileObject`
