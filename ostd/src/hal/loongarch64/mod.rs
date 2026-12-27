@@ -93,6 +93,11 @@ const GED_SLEEP_CTL: *mut u8 = 0x100e_001c as *mut u8;
 /// SLP_TYP = 5 (S5) at bit 2, SLP_EN at bit 5.
 const SLEEP_CTL_VALUE: u8 = (5 << 2) | 0x20;
 
+const ECFG_TIMER: usize = 1 << 11;
+const TCFG_EN: usize = 1 << 0;
+/// Timer count field (bits 2..47), also the largest programmable one-shot value.
+const TCFG_VAL_MASK: usize = 0x0000_ffff_ffff_fffc;
+
 pub fn console_write(s: &str) {
     console_write_bytes(s.as_bytes());
 }
@@ -201,16 +206,67 @@ pub fn busy_wait_ms(ms: u64) {
     }
 }
 
-// shortcut: LoongArch timer interrupt control is a stub, upgrade when LoongArch
-// timer delivery is required.
 /// Enables timer interrupts on the local hart.
-pub fn enable_timer_interrupt() {}
+pub fn enable_timer_interrupt() {
+    let mut ecfg: usize;
+    // SAFETY: `ECFG` is a supervisor CSR and `ECFG.IM.TIMER` gates the timer
+    // interrupt source without touching memory.
+    unsafe {
+        core::arch::asm!(
+            "csrrd {ecfg}, 0x4",
+            ecfg = out(reg) ecfg,
+            options(nomem, nostack)
+        );
+    }
+    ecfg |= ECFG_TIMER;
+    // SAFETY: `ECFG` is a supervisor CSR; writing back the enabled timer bit
+    // does not access memory.
+    unsafe {
+        core::arch::asm!(
+            "csrwr {ecfg}, 0x4",
+            ecfg = in(reg) ecfg,
+            options(nostack)
+        );
+    }
+}
 
-/// Acknowledges a pending timer interrupt.
-pub fn acknowledge_timer_interrupt() {}
+/// Acknowledges a pending timer interrupt by disarming the timer and clearing
+/// the pending timer status bit.
+///
+/// The caller must call [`set_next_timer_after_us`] to arm the next deadline.
+pub fn acknowledge_timer_interrupt() {
+    let zero = 0usize;
+    let one = 1usize;
+    // SAFETY: `TCFG` and `TICLR` are supervisor CSRs. Writing zero disables
+    // the one-shot timer and writing one clears the timer interrupt status.
+    unsafe {
+        core::arch::asm!(
+            "csrwr {zero}, 0x41",
+            "csrwr {one}, 0x44",
+            zero = in(reg) zero,
+            one = in(reg) one,
+            options(nostack)
+        );
+    }
+}
 
-/// Programs the timer to fire after `delta_us` microseconds.
-pub fn set_next_timer_after_us(_delta_us: u64) {}
+/// Programs the one-shot timer to fire after `delta_us` microseconds.
+pub fn set_next_timer_after_us(delta_us: u64) {
+    let freq = timer_frequency_hz() as u128;
+    let ticks = ((delta_us as u128 * freq) / 1_000_000).min(TCFG_VAL_MASK as u128) as u64;
+    // TCFG cannot encode the low two count bits; round down and keep nonzero.
+    let ticks = (ticks & !0x3).max(4);
+    let config = ticks as usize | TCFG_EN;
+    // SAFETY: `TCFG` is a supervisor CSR; `config` programs a relative
+    // one-shot deadline without accessing memory.
+    unsafe {
+        core::arch::asm!(
+            "csrwr {config}, 0x41",
+            config = in(reg) config,
+            options(nostack)
+        );
+    }
+}
 
 /// Flushes all local TLB entries.
 pub fn flush_tlb() {

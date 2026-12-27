@@ -48,7 +48,7 @@ impl TrapFrame {
 
     /// True when this trap was caused by a timer interrupt.
     pub fn is_timer_interrupt(&self) -> bool {
-        self.estat & ESTAT_TIMER_INTERRUPT != 0
+        self.cause() == 0 && self.estat & ESTAT_TIMER_INTERRUPT != 0
     }
 
     pub fn syscall_number(&self) -> usize {
