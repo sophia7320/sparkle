@@ -5,6 +5,7 @@
 //! memory at boot, and all subsequent mutation stays in this tree.
 
 use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec};
+use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -17,7 +18,6 @@ struct VNode {
     inode: u64,
     mode: u32,
     nlink: u32,
-    target: Option<String>,
     atime: TimeSpec,
     mtime: TimeSpec,
     ctime: TimeSpec,
@@ -55,6 +55,18 @@ fn parent_path(path: &str) -> &str {
     }
 }
 
+fn is_normalized(path: &str) -> bool {
+    if path == "/" {
+        return true;
+    }
+    if !path.starts_with('/') || path.ends_with('/') {
+        return false;
+    }
+    path[1..]
+        .split('/')
+        .all(|component| !component.is_empty() && component != "." && component != "..")
+}
+
 impl MemVfs {
     pub(crate) fn new() -> Self {
         let now = TimeSpec::now();
@@ -65,7 +77,6 @@ impl MemVfs {
             inode: 1,
             mode: 0o040755,
             nlink: 2,
-            target: None,
             atime: now,
             mtime: now,
             ctime: now,
@@ -85,62 +96,15 @@ impl MemVfs {
         let parent = parent_path(path);
         let name = path.rsplit('/').next().unwrap_or("");
         let resolved_parent = self.resolve_path(parent);
-        join_path(&resolved_parent, name)
+        join_path(resolved_parent.as_ref(), name)
     }
 
-    pub(crate) fn resolve_path(&self, path: &str) -> String {
-        let mut work = crate::fs::vfs::normalize("/", path);
-        for _ in 0..8 {
-            let parts: Vec<&str> = work.split('/').filter(|part| !part.is_empty()).collect();
-            let mut resolved: Vec<&str> = Vec::new();
-            let mut restarted = None;
-            for (index, part) in parts.iter().copied().enumerate() {
-                if part == "." {
-                    continue;
-                }
-                if part == ".." {
-                    resolved.pop();
-                    continue;
-                }
-                resolved.push(part);
-                let candidate = if resolved.len() == 1 {
-                    format!("/{}", resolved[0])
-                } else {
-                    format!("/{}", resolved.join("/"))
-                };
-                if let Some(target) = self
-                    .nodes
-                    .get(&candidate)
-                    .and_then(|node| node.target.as_ref())
-                {
-                    let parent = if resolved.len() <= 1 {
-                        String::from("/")
-                    } else {
-                        format!("/{}", resolved[..resolved.len() - 1].join("/"))
-                    };
-                    let base = if target.starts_with('/') {
-                        target.clone()
-                    } else if parent == "/" {
-                        format!("/{target}")
-                    } else {
-                        format!("{parent}/{target}")
-                    };
-                    let remainder = parts[index + 1..].join("/");
-                    let full = if remainder.is_empty() {
-                        base
-                    } else {
-                        format!("{base}/{remainder}")
-                    };
-                    restarted = Some(crate::fs::vfs::normalize("/", &full));
-                    break;
-                }
-            }
-            match restarted {
-                Some(next) => work = next,
-                None => return work,
-            }
+    pub(crate) fn resolve_path<'a>(&self, path: &'a str) -> Cow<'a, str> {
+        if is_normalized(path) {
+            Cow::Borrowed(path)
+        } else {
+            Cow::Owned(crate::fs::vfs::normalize("/", path))
         }
-        work
     }
 
     pub(crate) fn parent_is_dir(&self, path: &str) -> bool {
@@ -199,7 +163,6 @@ impl MemVfs {
             inode,
             mode: 0o100644,
             nlink: 1,
-            target: None,
             atime: now,
             mtime: now,
             ctime: now,
@@ -220,7 +183,6 @@ impl MemVfs {
             inode,
             mode: 0o040755,
             nlink: 1,
-            target: None,
             atime: now,
             mtime: now,
             ctime: now,

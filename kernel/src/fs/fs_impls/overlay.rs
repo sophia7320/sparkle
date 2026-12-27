@@ -1,5 +1,6 @@
 //! Read-through EXT4 filesystem with a writable in-memory overlay.
 
+use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -80,7 +81,7 @@ impl Ext4Overlay {
         }
     }
 
-    pub(crate) fn resolve_path(&self, path: &str) -> String {
+    pub(crate) fn resolve_path<'a>(&self, path: &'a str) -> Cow<'a, str> {
         self.mem.resolve_path(path)
     }
 

@@ -71,7 +71,7 @@ impl Vfs for RootFs {
             Route::Root => {
                 let root = self.root.lock();
                 let mapped = root.resolve_path(path);
-                root.exists(&mapped)
+                root.exists(mapped.as_ref())
             }
         }
     }
@@ -87,7 +87,7 @@ impl Vfs for RootFs {
             Route::Root => {
                 let root = self.root.lock();
                 let mapped = root.resolve_path(path);
-                root.is_dir(&mapped)
+                root.is_dir(mapped.as_ref())
             }
         }
     }
@@ -100,7 +100,7 @@ impl Vfs for RootFs {
             Route::Root => {
                 let root = self.root.lock();
                 let mapped = root.resolve_path(path);
-                root.metadata(&mapped)
+                root.metadata(mapped.as_ref())
             }
         }
     }
@@ -113,7 +113,7 @@ impl Vfs for RootFs {
             Route::Root => {
                 let root = self.root.lock();
                 let mapped = root.resolve_path(path);
-                root.read_file(&mapped)
+                root.read_file(mapped.as_ref())
             }
         }
     }
@@ -125,7 +125,7 @@ impl Vfs for RootFs {
             Route::Root => {
                 let mut root = self.root.lock();
                 let mapped = root.resolve_path(path);
-                root.create_file(&mapped)
+                root.create_file(mapped.as_ref())
             }
         }
     }
@@ -137,7 +137,7 @@ impl Vfs for RootFs {
             Route::Root => {
                 let mut root = self.root.lock();
                 let mapped = root.resolve_path(path);
-                root.mkdir(&mapped)
+                root.mkdir(mapped.as_ref())
             }
         }
     }
@@ -201,7 +201,7 @@ impl Vfs for RootFs {
             Route::Root => {
                 let mut root = self.root.lock();
                 let mapped = root.resolve_path(path);
-                root.write_at(&mapped, offset, data)
+                root.write_at(mapped.as_ref(), offset, data)
             }
         }
     }
@@ -214,7 +214,7 @@ impl Vfs for RootFs {
             Route::Root => {
                 let mut root = self.root.lock();
                 let mapped = root.resolve_path(path);
-                root.truncate(&mapped, len)
+                root.truncate(mapped.as_ref(), len)
             }
         }
     }
@@ -228,7 +228,7 @@ impl Vfs for RootFs {
             Route::Root => {
                 let mut root = self.root.lock();
                 let mapped = root.resolve_path(path);
-                root.set_times(&mapped, atime, mtime)
+                root.set_times(mapped.as_ref(), atime, mtime)
             }
             Route::Proc | Route::Dev => false,
         }
@@ -242,7 +242,7 @@ impl Vfs for RootFs {
             Route::Root => {
                 let root = self.root.lock();
                 let mapped = root.resolve_path(path);
-                root.read_at(&mapped, offset, out)
+                root.read_at(mapped.as_ref(), offset, out)
             }
         }
     }
@@ -266,7 +266,7 @@ impl Vfs for RootFs {
             Route::Root => {
                 let root = self.root.lock();
                 let mapped = root.resolve_path(path);
-                root.list_dir(&mapped)
+                root.list_dir(mapped.as_ref())
             }
         }
     }

@@ -2045,7 +2045,6 @@ pub fn wake_poll_waiters() {
 }
 
 fn notify_pipe_event() {
-    wake_poll_waiters();
     crate::net::wake_net();
 }
 
@@ -2111,50 +2110,62 @@ fn wake_pipe_readers_inner(id: usize) {
         };
 
         let count = core::cmp::min(len, 4096);
-        let data = with_vfs(|vfs| {
-            let mut buf = alloc::vec![0u8; count];
-            let read = vfs.pipe_read(id, &mut buf)?;
-            buf.truncate(read);
-            Some(buf)
-        })
-        .flatten();
-        let Some(data) = data else {
-            return;
-        };
-        let eof = data.is_empty() && !has_pipe_writer(id);
-        if data.is_empty() && !eof {
-            return;
-        }
-
-        let mut guard = TASK_MANAGER.lock();
-        let Some(state) = guard.as_mut() else {
-            return;
-        };
-        let Some(proc) = find_proc_mut(state, pid) else {
-            return;
-        };
-        if !eof {
-            let written = proc
-                .space
-                .as_ref()
-                .is_some_and(|space| space.write_user(addr, &data));
-            if let Some(ctx) = proc.ctx.as_deref_mut() {
-                ctx.set_syscall_return(if written {
-                    data.len() as isize
-                } else {
-                    Errno::EFAULT.as_isize()
-                });
+        if count <= 256 {
+            let mut stack = [0u8; 256];
+            let Some(read) = with_vfs(|vfs| vfs.pipe_read(id, &mut stack[..count])).flatten()
+            else {
+                return;
+            };
+            let data = &stack[..read];
+            let eof = data.is_empty() && !has_pipe_writer(id);
+            if data.is_empty() && !eof {
+                return;
             }
-        } else if let Some(ctx) = proc.ctx.as_deref_mut() {
-            ctx.set_syscall_return(0);
+            finish_pipe_reader(id, pid, addr, data, eof);
+        } else {
+            let mut buf = alloc::vec![0u8; count];
+            let Some(read) = with_vfs(|vfs| vfs.pipe_read(id, &mut buf)).flatten() else {
+                return;
+            };
+            buf.truncate(read);
+            let eof = buf.is_empty() && !has_pipe_writer(id);
+            if buf.is_empty() && !eof {
+                return;
+            }
+            finish_pipe_reader(id, pid, addr, &buf, eof);
         }
-        proc.state = ProcState::Runnable;
-        proc.pending_pipe = None;
-        state.enqueue(pid);
-        drop(guard);
-        if !data.is_empty() {
-            wake_pipe_writers(id);
+    }
+}
+
+fn finish_pipe_reader(id: usize, pid: usize, addr: UserAddr, data: &[u8], eof: bool) {
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return;
+    };
+    let Some(proc) = find_proc_mut(state, pid) else {
+        return;
+    };
+    if !eof {
+        let written = proc
+            .space
+            .as_ref()
+            .is_some_and(|space| space.write_user(addr, data));
+        if let Some(ctx) = proc.ctx.as_deref_mut() {
+            ctx.set_syscall_return(if written {
+                data.len() as isize
+            } else {
+                Errno::EFAULT.as_isize()
+            });
         }
+    } else if let Some(ctx) = proc.ctx.as_deref_mut() {
+        ctx.set_syscall_return(0);
+    }
+    proc.state = ProcState::Runnable;
+    proc.pending_pipe = None;
+    state.enqueue(pid);
+    drop(guard);
+    if !data.is_empty() {
+        wake_pipe_writers_inner(id);
     }
 }
 

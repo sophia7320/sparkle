@@ -20,19 +20,19 @@ pub fn install_from_ext4(ext4: ext4_view::Ext4);
 - 私有 `enum Route { Proc, Dev, Shm, Root }` 与 `fn route(path: &str) -> Route`：`path == "/proc"` 或 `path.starts_with("/proc/")` → `Proc`；`path == "/dev/shm"` 或 `path.starts_with("/dev/shm/")` → `Shm`；`path == "/dev"` 或 `path.starts_with("/dev/")` → `Dev`；否则 `Root`。
 - `RootFs::new` 以传入 `Ext4Overlay` 构造，内部创建无状态 `ProcFs`、`DevFs` 与独立 `shm: MemVfs::new()` 并调用 `shm.mkdir("/shm")`。
 - `install_from_ext4(ext4)`：`install(Box::new(RootFs::new(Ext4Overlay::new(ext4))))` 安装为全局 VFS。
-- 私有 `root_path(&self, path) -> String`：委托 `self.root.resolve_path(path)`（经 `MemVfs` 的符号链接解析）；私有 `shm_path(path)` 将 `/dev/shm` 映射为 `/shm`，`/dev/shm/<rest>` 映射为 `/shm/<rest>`。
+- Root 路径经 `self.root.resolve_path(path)` 得到 `Cow<str>`：已规范化路径直接借用，否则调用 `normalize` 返回 owned `String`；私有 `shm_path(path)` 将 `/dev/shm` 映射为 `/shm`，`/dev/shm/<rest>` 映射为 `/shm/<rest>`。
 - `Vfs for RootFs`：
-  - `exists`: `"/"` 恒真；路由后分别委托 `procfs`/`devfs`/`shm`（`shm_path`）/`root`（`root_path`）。
-  - `is_dir`: `"/"` 恒真；按路由委托（`Shm` 使用 `shm_path`，Root 使用 `root_path`）。
-  - `metadata`/`read_file`: 按路由委托（`Shm` 使用 `shm_path`，Root 使用 `root_path`）。
-  - `create_file`/`mkdir`: `Proc`/`Dev` 返回 `false`；`Shm` 委托 `shm`（`shm_path`）；`Root` 委托 `root`（`root_path`）。
+  - `exists`: `"/"` 恒真；路由后分别委托 `procfs`/`devfs`/`shm`（`shm_path`）/`root`（`root.resolve_path`）。
+  - `is_dir`: `"/"` 恒真；按路由委托（`Shm` 使用 `shm_path`，Root 使用 `root.resolve_path`）。
+  - `metadata`/`read_file`: 按路由委托（`Shm` 使用 `shm_path`，Root 使用 `root.resolve_path`）。
+  - `create_file`/`mkdir`: `Proc`/`Dev` 返回 `false`；`Shm` 委托 `shm`（`shm_path`）；`Root` 委托 `root`（`root.resolve_path`）。
   - `unlink`/`remove_dir`: `unlink` 在 `Proc`/`Dev` 返回 `None`，否则委托 `shm.unlink`（`shm_path`）或 `root.unlink`（参数为 `root.resolve_parent_path(path)`）；`remove_dir` 在 `Proc`/`Dev` 返回 `false`，否则委托 `shm`/`root`。
   - `rename`: 若 old/new 路由为 `Proc`/`Dev` 返回 `false`；若任一为 `Shm` 则仅当两者均为 `Shm` 时委托 `shm.rename(shm_path(old), shm_path(new))`，跨路由返回 `false`；否则对两路径分别 `root.resolve_parent_path` 后委托 `root.rename`。
-  - `write_at`: 按路由委托（`Shm` 使用 `shm_path`，Root 使用 `root_path`）。
-  - `truncate`: `Proc` 返回 `false`；`Dev` 委托 `devfs`；`Shm` 委托 `shm`（`shm_path`）；`Root` 委托 `root`（`root_path`）。
-  - `set_times`: `Shm` 委托 `shm.set_times`（`shm_path`）；`Root` 委托 `root.set_times`（`root_path`）；`Proc`/`Dev` 返回 `false`。
-  - `read_at`: 按路由委托（`Shm` 使用 `shm_path`，Root 使用 `root_path`）。
-  - `list_dir`: `"/"` 时取 `root.list_dir("/")`，若不存在名为 `proc`/`dev` 的条目则追加 `("proc",true)`/`("dev",true)`；其他按路由委托（Root 使用 `root_path`）。
+  - `write_at`: 按路由委托（`Shm` 使用 `shm_path`，Root 使用 `root.resolve_path`）。
+  - `truncate`: `Proc` 返回 `false`；`Dev` 委托 `devfs`；`Shm` 委托 `shm`（`shm_path`）；`Root` 委托 `root`（`root.resolve_path`）。
+  - `set_times`: `Shm` 委托 `shm.set_times`（`shm_path`）；`Root` 委托 `root.set_times`（`root.resolve_path`）；`Proc`/`Dev` 返回 `false`。
+  - `read_at`: 按路由委托（`Shm` 使用 `shm_path`，Root 使用 `root.resolve_path`）。
+  - `list_dir`: `"/"` 时取 `root.list_dir("/")`，若不存在名为 `proc`/`dev` 的条目则追加 `("proc",true)`/`("dev",true)`；其他按路由委托（Root 使用 `root.resolve_path`）。
   - `create_pipe`/`pipe_write`/`pipe_read`/`pipe_poll`: 全部委托 `self.root`（最终到 `MemVfs`）。
 
 ## `Ext4Overlay`（`overlay.rs`）
@@ -47,7 +47,7 @@ pub struct Ext4Overlay {
 }
 impl Ext4Overlay {
     pub fn new(ext4: ext4_view::Ext4) -> Self;
-    pub(crate) fn resolve_path(&self, path: &str) -> String;
+    pub(crate) fn resolve_path<'a>(&self, path: &'a str) -> Cow<'a, str>;
     pub(crate) fn resolve_parent_path(&self, path: &str) -> String;
 }
 ```
@@ -97,7 +97,7 @@ pub struct MemVfs {
 }
 impl MemVfs {
     pub(crate) fn new() -> Self;
-    pub(crate) fn resolve_path(&self, path: &str) -> String;
+    pub(crate) fn resolve_path<'a>(&self, path: &'a str) -> Cow<'a, str>;
     pub(crate) fn resolve_parent_path(&self, path: &str) -> String;
 }
 ```
@@ -112,7 +112,6 @@ struct VNode {
     inode: u64,
     mode: u32,
     nlink: u32,
-    target: Option<String>, // 符号链接目标；当前无创建符号链接的公开 Vfs 方法，字段恒为 None
     atime: TimeSpec,
     mtime: TimeSpec,
     ctime: TimeSpec,
@@ -121,8 +120,8 @@ struct Pipe { data: VecDeque<u8> }
 const PIPE_CAPACITY: usize = 16 * 1024; // 私有
 ```
 
-- `new()`：取 `now = TimeSpec::now()`；插入根 `/`：`is_dir=true, inode=1, mode=0o040755, nlink=2, target=None, atime=mtime=ctime=now`；`pipes` 空；`next_pipe=1`；`next_inode=2`。
-- `resolve_path(path)`：以 `normalize("/", path)` 开始，最多 8 轮迭代；按 `/` 分量解析，遇到节点 `target` 为 `Some` 时把目标（绝对或相对父目录）与剩余路径拼接、重新 `normalize("/", &full)` 后重新解析；8 轮后返回当前 `work`。`resolve_parent_path(path)`：`/` 返回 `/`；否则解析父路径后拼回请求文件名。
+- `new()`：取 `now = TimeSpec::now()`；插入根 `/`：`is_dir=true, inode=1, mode=0o040755, nlink=2, atime=mtime=ctime=now`；`pipes` 空；`next_pipe=1`；`next_inode=2`。
+- `resolve_path(path)`：已规范化路径返回 `Cow::Borrowed`，否则调用 `normalize("/", path)` 返回 `Cow::Owned`；不执行符号链接解析。`resolve_parent_path(path)`：`/` 返回 `/`；否则解析父路径后拼回请求文件名。
 - 私有 `parent_is_dir(path)`：`/` 为真；否则父节点存在且 `is_dir`。
 - `MemVfs` 固有方法（由 `RootFs` shm/root 组件 `Mutex` 保护）：
   - 文件创建：已存在则 `!is_dir`；父目录必须为目录；新节点 `mode=0o100644, nlink=1, inode=next_inode`；`next_inode` 递增；`atime`/`mtime`/`ctime` 初始化为 `TimeSpec::now()`。目录创建：不存在且父目录为目录；`mode=0o040755, nlink=1`，时间戳初始化为 `TimeSpec::now()`。

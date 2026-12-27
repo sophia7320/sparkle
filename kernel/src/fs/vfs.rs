@@ -81,26 +81,32 @@ pub trait Vfs: Send + Sync {
 static VFS: spin::Once<Box<dyn Vfs>> = spin::Once::new();
 
 pub fn normalize(cwd: &str, path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    if !path.starts_with('/') {
-        parts.extend(cwd.split('/').filter(|part| !part.is_empty()));
-    }
-    for component in path.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
+    fn apply(result: &mut String, path: &str) {
+        for component in path.split('/') {
+            match component {
+                "" | "." => {}
+                ".." => {
+                    if result.len() > 1 {
+                        let last = result.rfind('/').unwrap_or(0);
+                        result.truncate(if last == 0 { 1 } else { last });
+                    }
+                }
+                value => {
+                    if result.len() > 1 {
+                        result.push('/');
+                    }
+                    result.push_str(value);
+                }
             }
-            value => parts.push(value),
         }
     }
-    let mut result = String::from("/");
-    for (index, component) in parts.iter().enumerate() {
-        if index != 0 {
-            result.push('/');
-        }
-        result.push_str(component);
+
+    let mut result = String::with_capacity(cwd.len() + path.len() + 1);
+    result.push('/');
+    if !path.starts_with('/') {
+        apply(&mut result, cwd);
     }
+    apply(&mut result, path);
     result
 }
 

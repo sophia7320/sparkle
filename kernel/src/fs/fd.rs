@@ -1047,10 +1047,33 @@ pub fn write_current(fd: usize, addr: UserAddr, len: usize) -> SyscallResult {
 
 fn read_pipe(id: usize, addr: UserAddr, len: usize, nonblock: bool) -> SyscallResult {
     use crate::fs::fs_impls::mem::PIPE_CAPACITY;
-    let mut buf = vec![0u8; core::cmp::min(len, PIPE_CAPACITY)];
-    let count = with_vfs(|vfs| vfs.pipe_read(id, &mut buf))
-        .flatten()
-        .ok_or(Errno::EBADF)?;
+    let want = core::cmp::min(len, PIPE_CAPACITY);
+    if want == 0 {
+        return Ok(0);
+    }
+    let poll = pipe_poll(id).ok_or(Errno::EBADF)?;
+    if !poll.readable {
+        if nonblock {
+            return Err(Errno::EAGAIN);
+        }
+        let _ = wait_pipe_read(id, addr, len);
+        return Ok(0);
+    }
+    let count = if want <= 256 {
+        let mut stack = [0u8; 256];
+        let count = with_vfs(|vfs| vfs.pipe_read(id, &mut stack[..want]))
+            .flatten()
+            .ok_or(Errno::EBADF)?;
+        copy_to_user(addr, &stack[..count])?;
+        count
+    } else {
+        let mut buf = vec![0u8; want];
+        let count = with_vfs(|vfs| vfs.pipe_read(id, &mut buf))
+            .flatten()
+            .ok_or(Errno::EBADF)?;
+        copy_to_user(addr, &buf[..count])?;
+        count
+    };
     if count == 0 {
         if nonblock {
             return Err(Errno::EAGAIN);
@@ -1058,7 +1081,6 @@ fn read_pipe(id: usize, addr: UserAddr, len: usize, nonblock: bool) -> SyscallRe
         let _ = wait_pipe_read(id, addr, len);
         return Ok(0);
     }
-    copy_to_user(addr, &buf[..count])?;
     wake_pipe_writers(id);
     Ok(count as isize)
 }

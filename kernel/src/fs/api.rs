@@ -357,19 +357,20 @@ mod sys_impl {
         let readable = access != OpenFlags::WRONLY;
         let writable = !access.is_empty();
         let opened = with_vfs(|vfs| -> Result<Opened, Errno> {
+            let meta = vfs.metadata(&canonical);
             if flags.contains(OpenFlags::DIRECTORY) {
-                if vfs.is_dir(&canonical) {
+                return match meta {
+                    Some(meta) if meta.mode & 0o170000 == 0o040000 => {
+                        Ok(Opened::Dir(canonical.clone()))
+                    }
+                    Some(_) => Err(Errno::ENOTDIR),
+                    None => Err(Errno::ENOENT),
+                };
+            }
+            if let Some(meta) = meta {
+                if meta.mode & 0o170000 == 0o040000 {
                     return Ok(Opened::Dir(canonical.clone()));
                 }
-                if vfs.exists(&canonical) {
-                    return Err(Errno::ENOTDIR);
-                }
-                return Err(Errno::ENOENT);
-            }
-            if vfs.is_dir(&canonical) {
-                return Ok(Opened::Dir(canonical.clone()));
-            }
-            if vfs.exists(&canonical) {
                 if flags.contains(OpenFlags::TRUNC) && !vfs.truncate(&canonical, 0) {
                     return Err(Errno::ENOENT);
                 }
