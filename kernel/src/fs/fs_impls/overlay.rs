@@ -52,14 +52,8 @@ fn base_meta(path: &str, meta: &ext4_view::Metadata) -> FileMeta {
     } else {
         0o100000
     };
-    let atime = TimeSpec {
-        sec: meta.accessed().seconds(),
-        nsec: i64::from(meta.accessed().nanoseconds()),
-    };
-    let mtime = TimeSpec {
-        sec: meta.modified().seconds(),
-        nsec: i64::from(meta.modified().nanoseconds()),
-    };
+    let atime = TimeSpec::default();
+    let mtime = TimeSpec::default();
     FileMeta {
         inode: path_inode(path),
         size: meta.len(),

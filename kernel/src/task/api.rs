@@ -217,8 +217,11 @@ mod handlers {
     }
 
     #[syscall(SetRobustList, 99)]
-    pub fn sys_set_robust_list(_args: &SyscallArgs) -> SyscallResult {
-        Ok(0)
+    pub fn sys_set_robust_list(args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::set_robust_list(
+            ostd::mm::UserAddr::from_usize(args.args[0]),
+            args.args[1],
+        )
     }
 
     #[syscall(RtSigaction, 134)]
@@ -416,10 +419,21 @@ mod handlers {
 
     #[syscall(Prlimit64, 261)]
     pub fn sys_prlimit64(args: &SyscallArgs) -> SyscallResult {
+        let new = if args.args[2] != 0 {
+            let mut buf = [0u8; 16];
+            crate::mm::copy_from_user(ostd::mm::UserAddr::from_usize(args.args[2]), &mut buf)?;
+            Some((
+                u64::from_le_bytes(buf[..8].try_into().unwrap()),
+                u64::from_le_bytes(buf[8..].try_into().unwrap()),
+            ))
+        } else {
+            None
+        };
+        let old = crate::task::process::prlimit_current(args.args[0] as i32, args.args[1], new)?;
         if args.args[3] != 0 {
             let mut buf = [0u8; 16];
-            buf[..8].copy_from_slice(&1024u64.to_le_bytes());
-            buf[8..].copy_from_slice(&1024u64.to_le_bytes());
+            buf[..8].copy_from_slice(&old.0.to_le_bytes());
+            buf[8..].copy_from_slice(&old.1.to_le_bytes());
             crate::mm::copy_to_user(ostd::mm::UserAddr::from_usize(args.args[3]), &buf)?;
         }
         Ok(0)

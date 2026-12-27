@@ -24,6 +24,61 @@ use crate::task::elf::{LoadedElf, is_elf, load_elf, setup_user_stack};
 const MMAP_BASE: UserAddr = UserAddr::from_usize(0x0000_0000_4000_0000);
 const MAP_FIXED: usize = 0x10;
 const MAP_ANONYMOUS: usize = 0x20;
+const MAP_NORESERVE: usize = 0x4000;
+// A single committed demand allocation stays well below the shared frame pool
+// so oversized allocations fail with ENOMEM instead of exhausting the pool.
+const MAX_SINGLE_ALLOC_BYTES: usize = ostd::hal::FRAME_POOL_BYTES / 8;
+
+const RLIMIT_COUNT: usize = 16;
+const RLIMIT_STACK: usize = 3;
+pub const RLIMIT_NOFILE: usize = 7;
+const RLIM_INFINITY: u64 = u64::MAX;
+const DEFAULT_STACK_RLIMIT: u64 = 8 * 1024 * 1024;
+const DEFAULT_NOFILE_RLIMIT: u64 = 1024;
+
+const FUTEX_TID_MASK: u32 = 0x3fff_ffff;
+const FUTEX_OWNER_DIED: u32 = 0x4000_0000;
+const FUTEX_WAITERS: u32 = 0x8000_0000;
+const ROBUST_LIST_HEAD_SIZE: usize = 24;
+const ROBUST_LIST_LIMIT: usize = 128;
+
+fn default_rlimits() -> [(u64, u64); RLIMIT_COUNT] {
+    let mut limits = [(RLIM_INFINITY, RLIM_INFINITY); RLIMIT_COUNT];
+    limits[RLIMIT_STACK] = (DEFAULT_STACK_RLIMIT, RLIM_INFINITY);
+    limits[RLIMIT_NOFILE] = (DEFAULT_NOFILE_RLIMIT, DEFAULT_NOFILE_RLIMIT);
+    limits
+}
+
+fn unmap_mapped_pages(space: &mut AddressSpace, start: usize, end: usize) {
+    let mut page = start;
+    while page < end {
+        space.unmap_user_page(UserAddr::from_usize(page));
+        let Some(next) = page.checked_add(PAGE_SIZE) else {
+            break;
+        };
+        page = next;
+    }
+}
+
+fn next_mmap_addr(base: UserAddr, total: usize) -> Option<UserAddr> {
+    let mut start = align_up_page(base)?.as_usize();
+    let (kernel_start, kernel_end) = ostd::hal::kernel_identity_range();
+    let kernel_start = kernel_start.as_usize();
+    let kernel_end = kernel_end.as_usize();
+    if start < kernel_end && start.checked_add(total)? > kernel_start {
+        start = align_up_page(UserAddr::from_usize(kernel_end))?.as_usize();
+    }
+    let end = start.checked_add(total)?;
+    if end > ostd::hal::USER_VA_LIMIT {
+        return None;
+    }
+    Some(UserAddr::from_usize(start))
+}
+
+fn overlaps_kernel_identity(start: usize, end: usize) -> bool {
+    let (kernel_start, kernel_end) = ostd::hal::kernel_identity_range();
+    start < kernel_end.as_usize() && end > kernel_start.as_usize()
+}
 
 #[derive(Clone)]
 struct LazyVma {
@@ -392,6 +447,10 @@ impl SharedSpace {
             return Ok(mm.brk);
         }
         if addr > mm.brk {
+            let delta = addr.as_usize().saturating_sub(mm.brk.as_usize());
+            if delta > MAX_SINGLE_ALLOC_BYTES || addr.as_usize() > ostd::hal::USER_VA_LIMIT {
+                return Ok(mm.brk);
+            }
             let page = align_up_page(mm.brk).ok_or(Errno::ENOMEM)?;
             let end = align_up_page(addr).ok_or(Errno::ENOMEM)?;
             let mut space = self.0.space.lock();
@@ -401,6 +460,7 @@ impl SharedSpace {
                     UserAddr::from_usize(current),
                     UserPerm::READ | UserPerm::WRITE,
                 ) {
+                    unmap_mapped_pages(&mut space, page.as_usize(), current);
                     return Ok(mm.brk);
                 }
                 current += PAGE_SIZE;
@@ -424,50 +484,53 @@ impl SharedSpace {
         }
         let page_count = len.div_ceil(PAGE_SIZE);
         let total = page_count.checked_mul(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
-        if total > ostd::hal::FRAME_POOL_BYTES {
+        let reserved = prot == 0 || flags & MAP_NORESERVE != 0;
+        if !reserved && total > MAX_SINGLE_ALLOC_BYTES {
             return Err(Errno::ENOMEM);
         }
         let perm = UserPerm::from_bits_truncate(prot as u8);
 
         let mut mm = self.0.mm.lock();
         let target = if addr.as_usize() == 0 {
-            let base = align_up_page(mm.mmap_next).ok_or(Errno::ENOMEM)?;
-            if base.checked_add(total).is_none() {
-                return Err(Errno::ENOMEM);
-            }
-            base
+            next_mmap_addr(mm.mmap_next, total).ok_or(Errno::ENOMEM)?
         } else {
             let end = addr.checked_add(total).ok_or(Errno::ENOMEM)?;
             if flags & MAP_FIXED == 0 && mm.overlaps(addr.as_usize(), end.as_usize()) {
-                let base = align_up_page(mm.mmap_next).ok_or(Errno::ENOMEM)?;
-                if base.checked_add(total).is_none() {
-                    return Err(Errno::ENOMEM);
-                }
-                base
+                next_mmap_addr(mm.mmap_next, total).ok_or(Errno::ENOMEM)?
             } else {
                 addr
             }
         };
         let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
+        if end.as_usize() > ostd::hal::USER_VA_LIMIT
+            || overlaps_kernel_identity(target.as_usize(), end.as_usize())
+        {
+            return Err(Errno::ENOMEM);
+        }
         let mut space = self.0.space.lock();
         if flags & MAP_FIXED != 0 {
             mm.unmap_range(&mut space, target.as_usize(), end.as_usize());
         }
         if let Some(data) = file_data {
+            let mut mapped_end = target.as_usize();
             for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
                 if !space.map_user_page(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
+                    unmap_mapped_pages(&mut space, target.as_usize(), mapped_end);
                     return Err(Errno::ENOMEM);
                 }
+                mapped_end = page + PAGE_SIZE;
             }
             if offset < data.len() {
                 let available = data.len() - offset;
                 let copy_len = core::cmp::min(available, total);
                 if !space.write_user(target, &data[offset..offset + copy_len]) {
+                    unmap_mapped_pages(&mut space, target.as_usize(), end.as_usize());
                     return Err(Errno::EFAULT);
                 }
             }
             for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
                 if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
+                    unmap_mapped_pages(&mut space, target.as_usize(), end.as_usize());
                     return Err(Errno::EFAULT);
                 }
             }
@@ -614,6 +677,8 @@ pub struct Process {
     pub jump_to_user: bool,
     pub priority: i32,
     pub in_queue: bool,
+    pub rlimits: [(u64, u64); RLIMIT_COUNT],
+    pub robust_list: UserAddr,
 }
 
 impl Process {
@@ -655,6 +720,8 @@ impl Process {
             jump_to_user: false,
             priority: 0,
             in_queue: false,
+            rlimits: default_rlimits(),
+            robust_list: UserAddr::default(),
         }
     }
 }
@@ -831,7 +898,8 @@ pub fn rearm_timer() {
                 }
                 let deliverable = (proc.sig_pending & !proc.sig_mask) != 0
                     || proc.sig_pending & sig_bit(SIGKILL) != 0;
-                deliverable.then(|| now.saturating_add(SCHED_TIMESLICE_US))
+                (deliverable || proc.tgid != proc.pid)
+                    .then(|| now.saturating_add(SCHED_TIMESLICE_US))
             });
             match (deadline, tick) {
                 (Some(deadline), Some(tick)) => Some(deadline.min(tick)),
@@ -1557,6 +1625,7 @@ fn clone_process(
         parent_sig_actions,
         parent_sig_mask,
         parent_altstack,
+        parent_rlimits,
     ) = {
         let parent = state.procs.get(&current).ok_or(Errno::EINVAL)?;
         let parent_ctx = parent.ctx.ok_or(Errno::EINVAL)?;
@@ -1593,6 +1662,7 @@ fn clone_process(
             parent.sig_actions,
             parent.sig_mask,
             parent.altstack,
+            parent.rlimits,
         )
     };
     state.next_pid += 1;
@@ -1641,6 +1711,8 @@ fn clone_process(
         jump_to_user: false,
         priority,
         in_queue: false,
+        rlimits: parent_rlimits,
+        robust_list: UserAddr::default(),
     };
     state.procs.insert(child_pid, Box::new(child));
     state.enqueue(child_pid);
@@ -1917,6 +1989,90 @@ fn shares_fd_table(state: &TaskManager, pid: usize) -> bool {
     })
 }
 
+fn handle_robust_futex(space: &SharedSpace, addr: usize, tid: usize, wakes: &mut Vec<usize>) {
+    let mut buf = [0u8; 4];
+    if !space.read_user(UserAddr::from_usize(addr), &mut buf) {
+        return;
+    }
+    let value = u32::from_le_bytes(buf);
+    if value & FUTEX_TID_MASK != tid as u32 || value & FUTEX_OWNER_DIED != 0 {
+        return;
+    }
+    let died = (value & FUTEX_WAITERS) | FUTEX_OWNER_DIED;
+    if !space.write_user(UserAddr::from_usize(addr), &died.to_le_bytes()) {
+        return;
+    }
+    if value & FUTEX_WAITERS != 0 {
+        wakes.push(addr);
+    }
+}
+
+fn wake_robust_list(space: &SharedSpace, head: UserAddr, tid: usize, wakes: &mut Vec<usize>) {
+    let head_addr = head.as_usize();
+    if head_addr == 0 {
+        return;
+    }
+    let mut header = [0u8; ROBUST_LIST_HEAD_SIZE];
+    if !space.read_user(head, &mut header) {
+        return;
+    }
+    let mut entry = u64::from_le_bytes(header[0..8].try_into().unwrap()) as usize;
+    let futex_offset = i64::from_le_bytes(header[8..16].try_into().unwrap());
+    let pending = u64::from_le_bytes(header[16..24].try_into().unwrap()) as usize;
+    let mut limit = ROBUST_LIST_LIMIT;
+    while entry != head_addr && limit > 0 {
+        limit -= 1;
+        let mut next_buf = [0u8; 8];
+        if !space.read_user(UserAddr::from_usize(entry), &mut next_buf) {
+            break;
+        }
+        let next = u64::from_le_bytes(next_buf) as usize;
+        let futex = (entry as i64).wrapping_add(futex_offset) as usize;
+        handle_robust_futex(space, futex, tid, wakes);
+        if next == entry {
+            break;
+        }
+        entry = next;
+    }
+    if pending != 0 {
+        let futex = (pending as i64).wrapping_add(futex_offset) as usize;
+        handle_robust_futex(space, futex, tid, wakes);
+    }
+}
+
+pub fn set_robust_list(head: UserAddr, len: usize) -> SyscallResult {
+    if len != ROBUST_LIST_HEAD_SIZE {
+        return Err(Errno::EINVAL);
+    }
+    with_current_process(|proc| proc.robust_list = head).ok_or(Errno::EINVAL)?;
+    Ok(0)
+}
+
+pub fn prlimit_current(
+    pid: i32,
+    resource: usize,
+    new: Option<(u64, u64)>,
+) -> Result<(u64, u64), Errno> {
+    if resource >= RLIMIT_COUNT {
+        return Err(Errno::EINVAL);
+    }
+    let mut guard = TASK_MANAGER.lock();
+    let state = guard.as_mut().ok_or(Errno::EINVAL)?;
+    let current = state.current;
+    if pid != 0 && pid != current as i32 {
+        return Err(Errno::ESRCH);
+    }
+    let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
+    let old = proc.rlimits[resource];
+    if let Some((cur, max)) = new {
+        if cur > max {
+            return Err(Errno::EINVAL);
+        }
+        proc.rlimits[resource] = (cur, max);
+    }
+    Ok(old)
+}
+
 pub fn exit_current(code: i32) -> SyscallResult {
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
@@ -1927,6 +2083,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
     let mut is_thread = false;
     let mut closed = CloseEvents::default();
     let mut clear_tid = None;
+    let mut robust_wakes = Vec::new();
     let shared = shares_fd_table(state, current);
     let mut retired = None;
     if let Some(proc) = state.procs.get_mut(&current) {
@@ -1937,6 +2094,14 @@ pub fn exit_current(code: i32) -> SyscallResult {
                 .as_ref()
                 .map(|space| (space.share(), proc.clear_child_tid));
             proc.clear_child_tid = UserAddr::default();
+        }
+        if proc.robust_list.as_usize() != 0 {
+            let head = proc.robust_list;
+            let tid = proc.pid;
+            if let Some(space) = proc.space.as_ref() {
+                wake_robust_list(space, head, tid, &mut robust_wakes);
+            }
+            proc.robust_list = UserAddr::default();
         }
         retired = proc.space.take();
         proc.state = ProcState::Zombie;
@@ -1985,6 +2150,9 @@ pub fn exit_current(code: i32) -> SyscallResult {
     }
     drop(guard);
     closed.wake();
+    for addr in robust_wakes {
+        let _ = futex_wake_addr(addr, 1);
+    }
     if let Some((space, addr)) = clear_tid {
         let _ = space.write_user(addr, &0i32.to_le_bytes());
         let _ = futex_wake_addr(addr.as_usize(), usize::MAX);
@@ -2742,6 +2910,7 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
     };
     let env_refs: Vec<&str> = envp.iter().map(String::as_str).collect();
     let sp = setup_user_stack(&mut loaded, &arg_refs, &env_refs).ok_or(Errno::ENOMEM)?;
+    let mut closed = CloseEvents::default();
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
@@ -2764,6 +2933,7 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
     proc.sig_pending = 0;
     proc.sig_codes = [0; 65];
     proc.sig_pids = [0; 65];
+    proc.robust_list = UserAddr::default();
     proc.sigwait_set = 0;
     proc.sigwait_info = UserAddr::default();
     proc.sigwait_deadline_ms = 0;
@@ -2779,5 +2949,11 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
         .next()
         .unwrap_or("process")
         .to_string();
+    let cloexec = proc.fds.take_cloexec();
+    for object in &cloexec {
+        closed.record(object);
+    }
+    drop(guard);
+    closed.wake();
     Ok(0)
 }

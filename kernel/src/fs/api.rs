@@ -382,10 +382,11 @@ mod sys_impl {
 
     pub fn pipe2_impl(args: &SyscallArgs) -> SyscallResult {
         let addr = UserAddr::from_usize(args.args[0]);
+        let cloexec = args.args[1] & fd::O_CLOEXEC != 0;
         let id = with_vfs(|vfs| vfs.create_pipe()).ok_or(Errno::ENOMEM)?;
         let (read_fd, write_fd) = with_current_process(|proc| -> Result<(usize, usize), Errno> {
-            let read_fd = proc.fds.alloc(FileObject::PipeRead(id))?;
-            let write_fd = match proc.fds.alloc(FileObject::PipeWrite(id)) {
+            let read_fd = fd::alloc_in(proc, FileObject::PipeRead(id), cloexec)?;
+            let write_fd = match fd::alloc_in(proc, FileObject::PipeWrite(id), cloexec) {
                 Ok(fd) => fd,
                 Err(err) => {
                     let _ = proc.fds.close(read_fd);
@@ -441,28 +442,30 @@ mod sys_impl {
         let (queue_a, queue_b) =
             with_vfs(|vfs| (vfs.create_pipe(), vfs.create_pipe())).ok_or(Errno::ENOMEM)?;
         let (fd_a, fd_b) = with_current_process(|proc| -> Result<(usize, usize), Errno> {
-            let fd_a = proc.fds.alloc(FileObject::SocketPair {
-                read_id: queue_a,
-                write_id: queue_b,
-                flags: Arc::new(AtomicUsize::new(initial_flags)),
-            })?;
-            if cloexec {
-                proc.fds.set_cloexec(fd_a, true)?;
-            }
-            let fd_b = match proc.fds.alloc(FileObject::SocketPair {
-                read_id: queue_b,
-                write_id: queue_a,
-                flags: Arc::new(AtomicUsize::new(initial_flags)),
-            }) {
+            let fd_a = fd::alloc_in(
+                proc,
+                FileObject::SocketPair {
+                    read_id: queue_a,
+                    write_id: queue_b,
+                    flags: Arc::new(AtomicUsize::new(initial_flags)),
+                },
+                cloexec,
+            )?;
+            let fd_b = match fd::alloc_in(
+                proc,
+                FileObject::SocketPair {
+                    read_id: queue_b,
+                    write_id: queue_a,
+                    flags: Arc::new(AtomicUsize::new(initial_flags)),
+                },
+                cloexec,
+            ) {
                 Ok(fd) => fd,
                 Err(err) => {
                     let _ = proc.fds.close(fd_a);
                     return Err(err);
                 }
             };
-            if cloexec {
-                proc.fds.set_cloexec(fd_b, true)?;
-            }
             Ok((fd_a, fd_b))
         })
         .ok_or(Errno::ENOMEM)??;

@@ -645,17 +645,25 @@ impl FdTable {
         Arc::ptr_eq(&self.slots, &other.slots)
     }
 
-    fn alloc_slot(&self, min: usize, object: FileObject, cloexec: bool) -> Result<usize, Errno> {
-        if min >= MAX_FDS {
+    fn alloc_slot(
+        &self,
+        min: usize,
+        object: FileObject,
+        cloexec: bool,
+        limit: usize,
+    ) -> Result<usize, Errno> {
+        let limit = core::cmp::min(limit, MAX_FDS);
+        if min >= limit {
             return Err(Errno::EMFILE);
         }
         let mut slots = self.slots.lock();
-        if let Some(index) = (min..slots.len()).find(|&index| slots[index].is_none()) {
+        let upper = core::cmp::min(slots.len(), limit);
+        if let Some(index) = (min..upper).find(|&index| slots[index].is_none()) {
             slots[index] = Some(FdSlot::new(object, cloexec));
             return Ok(index);
         }
         let index = core::cmp::max(min, slots.len());
-        if index >= MAX_FDS {
+        if index >= limit {
             return Err(Errno::EMFILE);
         }
         let needed = index + 1 - slots.len();
@@ -666,11 +674,15 @@ impl FdTable {
     }
 
     pub fn alloc(&self, object: FileObject) -> Result<usize, Errno> {
-        self.alloc_slot(0, object, false)
+        self.alloc_slot(0, object, false, MAX_FDS)
+    }
+
+    pub fn alloc_with_limit(&self, object: FileObject, limit: usize) -> Result<usize, Errno> {
+        self.alloc_slot(0, object, false, limit)
     }
 
     pub fn alloc_from(&self, min: usize, object: FileObject) -> Result<usize, Errno> {
-        self.alloc_slot(min, object, false)
+        self.alloc_slot(min, object, false, MAX_FDS)
     }
 
     pub fn set_cloexec(&self, fd: usize, cloexec: bool) -> Result<(), Errno> {
@@ -740,6 +752,19 @@ impl FdTable {
             .collect()
     }
 
+    pub fn take_cloexec(&self) -> Vec<FileObject> {
+        let mut slots = self.slots.lock();
+        let mut closed = Vec::new();
+        for slot in slots.iter_mut() {
+            if slot.as_ref().is_some_and(|entry| entry.cloexec) {
+                if let Some(entry) = slot.take() {
+                    closed.push(entry.object);
+                }
+            }
+        }
+        closed
+    }
+
     pub fn has_writer(&self, id: usize) -> bool {
         self.slots
             .lock()
@@ -757,6 +782,24 @@ impl FdTable {
     }
 }
 
+fn nofile_limit_of(proc: &crate::task::process::Process) -> usize {
+    let limit = proc.rlimits[crate::task::process::RLIMIT_NOFILE].0;
+    if limit >= MAX_FDS as u64 {
+        MAX_FDS
+    } else {
+        limit as usize
+    }
+}
+
+pub(crate) fn alloc_in(
+    proc: &mut crate::task::process::Process,
+    object: FileObject,
+    cloexec: bool,
+) -> Result<usize, Errno> {
+    let limit = nofile_limit_of(proc);
+    proc.fds.alloc_slot(0, object, cloexec, limit)
+}
+
 pub fn current_object(fd: usize) -> Result<FileObject, Errno> {
     with_current_process(|proc| proc.fds.get(fd))
         .flatten()
@@ -764,7 +807,11 @@ pub fn current_object(fd: usize) -> Result<FileObject, Errno> {
 }
 
 pub fn alloc_current(object: FileObject) -> Result<usize, Errno> {
-    with_current_process(|proc| proc.fds.alloc(object)).ok_or(Errno::EBADF)?
+    with_current_process(|proc| {
+        let limit = nofile_limit_of(proc);
+        proc.fds.alloc_with_limit(object, limit)
+    })
+    .ok_or(Errno::EBADF)?
 }
 
 pub fn set_cloexec_current(fd: usize, cloexec: bool) -> Result<(), Errno> {
@@ -800,7 +847,11 @@ pub fn close_current(fd: usize) -> SyscallResult {
 
 pub fn dup_current(old: usize) -> Result<usize, Errno> {
     let object = current_object(old)?;
-    with_current_process(|proc| proc.fds.alloc(object)).ok_or(Errno::EBADF)?
+    with_current_process(|proc| {
+        let limit = nofile_limit_of(proc);
+        proc.fds.alloc_with_limit(object, limit)
+    })
+    .ok_or(Errno::EBADF)?
 }
 
 pub fn dup3_current(old: usize, new: usize) -> Result<usize, Errno> {
@@ -822,8 +873,11 @@ pub fn fcntl_current(fd: usize, cmd: usize, arg: usize) -> SyscallResult {
     match cmd {
         0 | 1030 => {
             let cloexec = cmd == 1030;
-            let new_fd = with_current_process(|proc| proc.fds.alloc_slot(arg, object, cloexec))
-                .ok_or(Errno::EBADF)??;
+            let new_fd = with_current_process(|proc| {
+                let limit = nofile_limit_of(proc);
+                proc.fds.alloc_slot(arg, object, cloexec, limit)
+            })
+            .ok_or(Errno::EBADF)??;
             Ok(new_fd as isize)
         }
         1 => Ok(if cloexec_current(fd)? {
