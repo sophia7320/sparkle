@@ -149,6 +149,7 @@ impl Vfs for DevFs {
                 ("rtc".to_string(), false),
                 ("rtc0".to_string(), false),
                 ("misc".to_string(), true),
+                ("shm".to_string(), true),
             ]),
             "/dev/misc" => Some(vec![("rtc".to_string(), false)]),
             _ => None,
