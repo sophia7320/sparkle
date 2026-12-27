@@ -47,5 +47,6 @@ make official-full-parallel # 官方全量分组并行（JOBS/OFFICIAL_GROUP/OFF
 - [doc/architecture/README.md](doc/architecture/README.md)：架构总览与分主题导航（设计原则、组件划分、启动、HAL、内存、任务、文件系统、系统调用、网络、验证与限制）
 - [doc/architecture/visualization.html](doc/architecture/visualization.html)：单文件离线交互式架构可视化
 - [doc/build.md](doc/build.md)：工具链、构建期配置、构建与调试目标、官方测试流程与评测约束
+- [doc/ai-statement.md](doc/ai-statement.md)：AI 工具使用说明（工具与版本、交互方式、主要提示词、使用环节与责任声明）
 - [ROADMAP.md](ROADMAP.md)：阶段目标与里程碑
 - [AGENTS.md](AGENTS.md)：开发约束与协作规范

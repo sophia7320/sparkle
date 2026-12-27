@@ -12,7 +12,8 @@ sparkle 是用 Rust 编写的类 Linux 操作系统，采用框内核（frameker
 | [architecture/visualization.html](architecture/visualization.html) | 单文件离线交互式架构可视化：分层图、模块详情、关键流程、系统调用筛选 | 需要可视化浏览或演示 |
 | [interface/README.md](interface/README.md) | 按 crate 与源码目录组织的接口约定：结构体、trait、方法/函数、锁、错误与信任边界 | 修改实现前核对契约 |
 | [build.md](build.md) | 工具链、构建期配置、Makefile/QEMU/GDB、官方测试与评测约束 | 构建、运行与评测 |
-| [../ROADMAP.md](../ROADMAP.md) | 阶段目标与子里程碑 | 了解方向与阶段计划 |
+| [ai-statement.md](ai-statement.md) | AI 工具使用说明：工具与版本、长文交互方式、主要提示词、并行开发与责任声明 | 提交材料与评审参考 |
+| [../ROADMAP.md](../ROADMAP.md) | 阶段目标与里程碑 | 了解方向与阶段计划 |
 | [../AGENTS.md](../AGENTS.md) | 代码风格、协作与多 Agent 规则 | 参与开发 |
 
 ## 架构主题导航
