@@ -42,6 +42,8 @@ pub struct Ext4Overlay {
     ext4: SingleHart<ext4_view::Ext4>, // 只读底层，经 SingleHart 包装；所有访问在 VFS 锁下
     mem: MemVfs,                       // 可写覆盖层（节点、管道、whiteout 由外层维护）
     whiteouts: BTreeSet<String>,       // 已删除底层路径集合
+    map_cache: Mutex<BTreeMap<String, String>>,
+    meta_cache: Mutex<BTreeMap<String, Option<FileMeta>>>,
 }
 impl Ext4Overlay {
     pub fn new(ext4: ext4_view::Ext4) -> Self;
@@ -54,13 +56,14 @@ impl Ext4Overlay {
 
 - `fn path_inode(path: &str) -> u64`：FNV-1a 64 位哈希（offset `0xcbf2_9ce4_8422_2325`，prime `0x0100_0000_01b3`），取低 31 位 `(hash & 0x7fff_ffff) | 1`（正整数合成 inode）；用于底层路径的合成 inode。
 - `fn base_meta(path: &str, meta: &ext4_view::Metadata) -> FileMeta`：类型位目录 `0o040000`、符号链接 `0o120000`、其他 `0o100000`，权限位取 `meta.mode()`；`size = meta.len()`，`inode = path_inode(path)`，`nlink = 1`；`atime`/`mtime`/`ctime` 均为 `TimeSpec::default()` 零值（读基础层不暴露 ext4 时间戳）。
-- `map_base_path(&self, path: &str) -> String`：底层直接存在或为目录时原样返回；否则兼容发布镜像布局映射：
+- `Ext4Overlay` 有不可变的只读基础层缓存：`map_cache: Mutex<BTreeMap<String, String>>` 缓存基础路径映射，`meta_cache: Mutex<BTreeMap<String, Option<FileMeta>>>` 缓存按原始路径生成的元数据；两者最多 4096 项，基础 EXT4 只读因此无需失效；`base_meta_direct` 直接查询底层元数据，覆盖层新建/删除仍先检查 `mem`/`whiteouts`。
+- `map_base_path(&self, path: &str) -> String`：查 `map_cache`，未命中调用 `map_base_path_uncached` 并写回；底层路径存在（含目录）时原样返回；否则兼容发布镜像布局映射：
   - `/bin` → 存在的 `/glibc` 或 `/musl` 目录；
   - `/lib`、`/lib64`、`/usr/lib`、`/usr/lib64` → 存在的 `/glibc/lib` 或 `/musl/lib` 目录；
   - `/lib/<rest>`、`/lib64/<rest>`、`/usr/lib/<rest>`、`/usr/lib64/<rest>` → 若 `rest` 以 `ld-musl-` 开头且底层存在 `/musl/lib/libc.so` 则直接映射到 `/musl/lib/libc.so`；否则依次检查存在的 `/glibc/lib/<rest>`、`/musl/lib/<rest>`；
   - `/bin/<rest>` → 存在的 `/glibc/busybox` 或 `/musl/busybox`；
   - 其他返回原路径。
-- `base_exists`/`base_is_dir`：经 `map_base_path` 查询底层；`combined_is_dir`：whiteout 为假；覆盖层存在则取 `mem.is_dir`；否则 `base_is_dir`。
+- `base_exists`/`base_is_dir`：经 `base_meta_cached` 查询只读基础层元数据缓存；`combined_is_dir`：whiteout 为假；覆盖层存在则取 `mem.is_dir`；否则 `base_is_dir`。
 - `ensure_parent_dirs(&mut self, path) -> bool`：逐级遍历父目录：覆盖层存在时要求为目录；whiteout 返回 false；底层为目录时在覆盖层 `mem.mkdir` 物化；否则返回 false；根目录直接 true。
 - `base_list_dir(&self, path) -> Option<Vec<(String,bool)>>`：映射后调用 `ext4.read_dir`，过滤 `.`/`..`，返回 `(name, file_type.is_dir())`；任一目录项读取失败返回 `None`。
 - `materialize_base_file(&mut self, path) -> bool`：覆盖层已有则返回其非目录；否则读取映射后的底层文件内容（失败 false），确保父目录存在，在覆盖层创建文件并 `write_at(0, &data)` 写入全部字节。
@@ -69,7 +72,7 @@ impl Ext4Overlay {
 
 - `exists`: whiteout 为 false；覆盖层存在为 true；否则 `base_exists`。
 - `is_dir`: `combined_is_dir`。
-- `metadata`: whiteout `None`；覆盖层存在返回 `mem.metadata`；否则按 `map_base_path` 查询底层并 `base_meta(path, &meta)`（inode 使用未映射的原始 `path` 哈希）。
+- `metadata`: whiteout `None`；覆盖层存在返回 `mem.metadata`；否则返回 `base_meta_cached(path)`（inode 使用未映射的原始 `path` 哈希，结果缓存）。
 - `read_file`: whiteout `None`；覆盖层存在返回 `mem.read_file`；否则底层 `ext4.read(mapped)`。
 - `create_file`: 已存在时返回 `!is_dir`（目录返回 false）；否则 `ensure_parent_dirs` 后 `mem.create_file`。
 - `mkdir`: 已存在返回 false；否则 `ensure_parent_dirs` 后 `mem.mkdir`。

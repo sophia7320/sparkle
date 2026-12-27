@@ -5,15 +5,19 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use ext4_view::Ext4;
-use ostd::sync::SingleHart;
+use ostd::sync::{Mutex, SingleHart};
 
 use crate::fs::fs_impls::mem::MemVfs;
 use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec, Vfs};
+
+const BASE_CACHE_LIMIT: usize = 4096;
 
 pub struct Ext4Overlay {
     ext4: SingleHart<Ext4>,
     mem: MemVfs,
     whiteouts: BTreeSet<String>,
+    map_cache: Mutex<BTreeMap<String, String>>,
+    meta_cache: Mutex<BTreeMap<String, Option<FileMeta>>>,
 }
 
 fn join_path(parent: &str, name: &str) -> String {
@@ -71,6 +75,8 @@ impl Ext4Overlay {
             ext4: SingleHart::new(ext4),
             mem: MemVfs::new(),
             whiteouts: BTreeSet::new(),
+            map_cache: Mutex::new(BTreeMap::new()),
+            meta_cache: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -82,20 +88,55 @@ impl Ext4Overlay {
         self.mem.resolve_parent_path(path)
     }
 
-    fn base_exists_direct(&self, path: &str) -> bool {
-        self.ext4.get().exists(path).is_ok_and(|exists| exists)
-    }
-
-    fn base_is_dir_direct(&self, path: &str) -> bool {
+    fn base_meta_direct(&self, path: &str) -> Option<FileMeta> {
         self.ext4
             .get()
             .metadata(path)
-            .map(|meta| meta.is_dir())
-            .unwrap_or(false)
+            .ok()
+            .map(|meta| base_meta(path, &meta))
+    }
+
+    fn base_exists_direct(&self, path: &str) -> bool {
+        self.base_meta_direct(path).is_some()
+    }
+
+    fn base_is_dir_direct(&self, path: &str) -> bool {
+        self.base_meta_direct(path)
+            .is_some_and(|meta| meta.mode & 0o170000 == 0o040000)
     }
 
     fn map_base_path(&self, path: &str) -> String {
-        if self.base_exists_direct(path) || self.base_is_dir_direct(path) {
+        if let Some(cached) = self.map_cache.lock().get(path) {
+            return cached.clone();
+        }
+        let mapped = self.map_base_path_uncached(path);
+        if self.map_cache.lock().len() < BASE_CACHE_LIMIT {
+            self.map_cache
+                .lock()
+                .insert(path.to_string(), mapped.clone());
+        }
+        mapped
+    }
+
+    fn base_meta_cached(&self, path: &str) -> Option<FileMeta> {
+        if let Some(cached) = self.meta_cache.lock().get(path) {
+            return *cached;
+        }
+        let mapped = self.map_base_path(path);
+        let meta = self
+            .ext4
+            .get()
+            .metadata(&mapped)
+            .ok()
+            .map(|meta| base_meta(path, &meta));
+        if self.meta_cache.lock().len() < BASE_CACHE_LIMIT {
+            self.meta_cache.lock().insert(path.to_string(), meta);
+        }
+        meta
+    }
+
+    fn map_base_path_uncached(&self, path: &str) -> String {
+        if self.base_meta_direct(path).is_some() {
             return path.to_string();
         }
         match path {
@@ -145,13 +186,12 @@ impl Ext4Overlay {
     }
 
     fn base_exists(&self, path: &str) -> bool {
-        let mapped = self.map_base_path(path);
-        self.base_exists_direct(&mapped)
+        self.base_meta_cached(path).is_some()
     }
 
     fn base_is_dir(&self, path: &str) -> bool {
-        let mapped = self.map_base_path(path);
-        self.base_is_dir_direct(&mapped)
+        self.base_meta_cached(path)
+            .is_some_and(|meta| meta.mode & 0o170000 == 0o040000)
     }
 
     fn combined_is_dir(&self, path: &str) -> bool {
@@ -254,12 +294,7 @@ impl Vfs for Ext4Overlay {
         if self.mem.exists(path) {
             return self.mem.metadata(path);
         }
-        let mapped = self.map_base_path(path);
-        self.ext4
-            .get()
-            .metadata(&mapped)
-            .ok()
-            .map(|meta| base_meta(path, &meta))
+        self.base_meta_cached(path)
     }
 
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {

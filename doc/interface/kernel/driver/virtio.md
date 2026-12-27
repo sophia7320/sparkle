@@ -103,9 +103,9 @@ impl<T: Transport> VirtioBlk<T> {
 }
 ```
 
-- `new` 复位设备并轮询状态，协商 modern `VERSION_1` 特性，分配 8 KiB 队列区域与 8 KiB 请求区域，配置 queue 0，读取 64 位容量（两个 u32 设备配置字）。
+- `new` 复位设备并轮询状态，协商 modern `VERSION_1` 特性，分配 8 KiB 队列区域与 `512 + MAX_REQUEST_BYTES + 1` 字节请求区域，配置 queue 0，读取 64 位容量（两个 u32 设备配置字）。
 - 队列为单在途请求状态机：`Idle -> InFlight -> Idle`；超时、used ring 跳变或请求 ID 不匹配进入 `Poisoned`，此后 `read_sectors`/`write_sectors` 返回 `BlockError::Io`，不重用队列或请求缓冲。
-- 请求校验：`buf.len()==0` 成功；否则要求长度为 512 的整数倍且 `<= 4096`，并检查 `sector + count <= capacity`；超界返回 `InvalidArgument`/`OutOfRange`。内部请求布局：头 16 字节（type、reserved、sector 8 字节）、数据偏移 512、状态字节偏移 4608。
+- 请求校验：`buf.len()==0` 成功；否则要求长度为 512 的整数倍且 `<= MAX_REQUEST_BYTES`（16 KiB），并检查 `sector + count <= capacity`；超界返回 `InvalidArgument`/`OutOfRange`。内部请求布局：头 16 字节（type、reserved、sector 8 字节）、数据偏移 512、状态字节偏移 `512 + MAX_REQUEST_BYTES`（16896），请求缓冲区大小 `512 + MAX_REQUEST_BYTES + 1`。
 - 内核 `fs::ext4::mount` 通过 `read_sectors` 读取磁盘；当前只读使用 `VirtioBlk`，不写盘。
 
 ### `virtio::VirtioNet<T: Transport>`（网络设备基础与探测）

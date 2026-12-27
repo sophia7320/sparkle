@@ -11,14 +11,14 @@ pub const SECTOR_SIZE: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockError {
-    InvalidArgument, // 请求长度非 512 倍数或超过 4096 字节
+    InvalidArgument, // 请求长度非 512 倍数或超过 16384 字节
     OutOfRange,      // 请求扇区范围超出设备容量或溢出
     Io,              // 队列非空闲/已毒化、设备状态非 0 或 used ring 协议违规
     Timeout,         // 轮询 used ring 超时（队列随即毒化）
 }
 ```
 
-内部常量：`MAX_REQUEST_BYTES = 4096`、`REQUEST_BUFFER_SIZE = 8192`、`REQUEST_ALIGN = 4096`、`HEADER_OFFSET = 0`、`DATA_OFFSET = 512`、`STATUS_OFFSET = 4608`；`VIRTIO_BLK_T_IN = 0`（读）、`VIRTIO_BLK_T_OUT = 1`（写）；`Features::VERSION_1 = 1 << 32`。
+内部常量：`MAX_REQUEST_BYTES = 16384`（公开导出）、`REQUEST_BUFFER_SIZE = 512 + MAX_REQUEST_BYTES + 1 = 16897`、`REQUEST_ALIGN = 4096`、`HEADER_OFFSET = 0`、`DATA_OFFSET = 512`、`STATUS_OFFSET = 512 + MAX_REQUEST_BYTES = 16896`；`VIRTIO_BLK_T_IN = 0`（读）、`VIRTIO_BLK_T_OUT = 1`（写）；`Features::VERSION_1 = 1 << 32`。
 
 ```rust
 pub(crate) fn validate_request(sector: u64, len: usize, capacity: u64) -> Result<(), BlockError>;

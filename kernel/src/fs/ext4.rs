@@ -36,11 +36,18 @@ impl Ext4Read for VirtioReader {
             let sector = abs / 512;
             let offset = (abs % 512) as usize;
             let remaining = dst.len() - done;
-            let take = core::cmp::min(remaining, 4096 - offset);
-            let sectors = (offset + take + 511) / 512;
-            let mut buf = [0u8; 4096];
+            if offset == 0 && remaining >= 512 {
+                let take = core::cmp::min(remaining & !511, virtio::MAX_REQUEST_BYTES);
+                self.blk
+                    .read_sectors(sector, &mut dst[done..done + take])
+                    .map_err(|_| -> BoxError { Box::new(BlockIoError) })?;
+                done += take;
+                continue;
+            }
+            let take = core::cmp::min(remaining, 512 - offset);
+            let mut buf = [0u8; 512];
             self.blk
-                .read_sectors(sector, &mut buf[..sectors * 512])
+                .read_sectors(sector, &mut buf)
                 .map_err(|_| -> BoxError { Box::new(BlockIoError) })?;
             dst[done..done + take].copy_from_slice(&buf[offset..offset + take]);
             done += take;

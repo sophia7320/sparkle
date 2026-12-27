@@ -84,7 +84,7 @@ fn check_block_correctness(blk: &mut VirtioBlk) -> bool {
         println!("block correctness: misaligned length not rejected");
         return false;
     }
-    let mut too_big = [0u8; 4096 + 512];
+    let mut too_big = [0u8; 16384 + 512];
     if blk.read_sectors(0, &mut too_big) != Err(BlockError::InvalidArgument) {
         println!("block correctness: oversized request not rejected");
         return false;

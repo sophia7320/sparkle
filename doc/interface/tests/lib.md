@@ -51,7 +51,7 @@ pub(crate) fn run_block_correctness_with(mut blk: VirtioBlk);
   - 512 字节模式写扇区 8、读回一致；
   - 再次读扇区 0 未被扇区 8 写入破坏；
   - `read_sectors(capacity, ..)` 与 `write_sectors(capacity, ..)` 返回 `BlockError::OutOfRange`；
-  - 长度 100（非 512 倍数）与 4608（超过 4096）返回 `BlockError::InvalidArgument`；
+  - 长度 100（非 512 倍数）与 16896（超过 16384）返回 `BlockError::InvalidArgument`；
   - `sector = u64::MAX` 返回 `BlockError::OutOfRange`；
   - 空缓冲读返回 `Ok(())`。
 

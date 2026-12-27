@@ -5,13 +5,13 @@ use crate::transport::{DeviceStatus, DmaBuffer, RESET_TIMEOUT, Transport};
 
 pub const SECTOR_SIZE: usize = 512;
 
-pub(crate) const MAX_REQUEST_BYTES: usize = 4096;
+pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 
-pub(crate) const REQUEST_BUFFER_SIZE: usize = 8192;
+pub(crate) const REQUEST_BUFFER_SIZE: usize = DATA_OFFSET + MAX_REQUEST_BYTES + 1;
 pub(crate) const REQUEST_ALIGN: usize = 4096;
 pub(crate) const HEADER_OFFSET: usize = 0;
 pub(crate) const DATA_OFFSET: usize = 512;
-pub(crate) const STATUS_OFFSET: usize = 4608;
+pub(crate) const STATUS_OFFSET: usize = DATA_OFFSET + MAX_REQUEST_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockError {
