@@ -17,8 +17,8 @@
 | `vfs_path.rs` | `kernel/src/fs/vfs.rs` | `normalize` 段栈模型：cwd 仅过滤空段、path 空段/`.` 忽略、`..` 弹栈且根处不下溢、普通段追加、输出非空且以 `/` 开头 |
 | `overlay_fs.rs` | `kernel/src/fs/fs_impls/overlay.rs` | whiteout 优先级、`exists`/`is_dir`、`unlink`/`remove_dir`/`rename`/`create` 可见性与状态转移、`map_base_path` 分支顺序与后缀保留 |
 | `fd_table.rs` | `kernel/src/fs/fd.rs` | `FdTable::alloc`/`alloc_from`/`set`/`close`/`fork_clone`：结果 `< MAX_FDS`、旧槽位保持、最低空洞、满表 `EMFILE`、连续分配 `0..1023`、fork 槽位独立、dup/fork/CLONE_FILES 描述共享抽象 |
-| `fd_desc.rs` | `kernel/src/fs/fd.rs` | `advance` saturating；`lseek` SET/CUR/END 与溢出/负值/非法 whence；`read_slice_at`/`write_slice_at` 边界与增长；`CloseEvents` 记录/追加/清空；detach nlink 下溢保护与目标切换；rename 组件前缀替换 |
-| `process_state.rs` | `kernel/src/task/process.rs` | `sig_bit`、`set_sigprocmask` 清除 KILL/STOP、`set_sigaction` 拒绝与 `SIG_IGN` 清 pending、`set/get_real_timer` remaining/saturating、`wait_status` 低字节、`interrupt_blocked_proc` 状态/字段清理 |
+| `fd_desc.rs` | `kernel/src/fs/fd.rs` | `advance` saturating；`lseek` SET/CUR/END 与溢出/负值/非法 whence；`read_slice_at`/`write_slice_at` 边界与增长；`CloseEvents` 记录/追加/清空；detach nlink 下溢保护与目标切换；rename 组件前缀替换；`write_pipe` 成功写入后唤醒读端并 `request_resched` 的条件 |
+| `process_state.rs` | `kernel/src/task/process.rs` | `sig_bit`、`set_sigprocmask` 清除 KILL/STOP、`set_sigaction` 拒绝与 `SIG_IGN` 清 pending、`set/get_real_timer` remaining/saturating、`exit_wait_status`/`signal_wait_status`、`complete_sigwait_locked` 匹配清理、`WaitingSignal` 中断、`finish_syscall` resched/唤醒决策、`request_resched` |
 | `vma.rs` | `kernel/src/task/process.rs` | `vma_perm` 覆盖查询、`overlaps` 等价、`gaps_in` 空洞边界/排序/不相交、`remove_vmas_range`/`set_vma_perms` 单 VMA 切分、`map_lazy_page` 权限规则 |
 | `net_state.rs` | `kernel/src/net/mod.rs` | `is_token` 范围、`alloc_token` 回绕、`alloc_port` 端口范围与 20000 次轮询、`SockAddr` any/loopback/is_any、`v4_from_v6`/`converted` 地址映射 |
 | `virtio_queue.rs` | `virtio/src/queue.rs`、`virtio/src/state.rs` | `ring_slot`/desc/avail/used 偏移边界、`begin`/`finish`/`classify_used`、timeout/协议违规 poison 且 Poisoned 终止 |
@@ -64,7 +64,8 @@
 - 独立模型不链接内核源码；常量与算法需随源码同步维护（`source_manifest.txt`）。
 - `usize` 位宽：Verus 默认 `usize` 位宽小于 64，地址/偏移/计数模型使用 `u64` 表示 64 位目标（少量计数器使用 `usize` 并加范围约束）。
 - `fd_table.rs`：`try_reserve` 失败抽象为 `can_reserve`；`Arc` 引用计数、锁、真实分配器能力未建模；共享描述用 `Map` 抽象。
-- `process_state.rs`：定时器模型忠实反映源码 `set_real_timer(..., None)` 不会修改 `alarm_next_us/interval_us`（`None` 分支保持原状）；`SIGKILL`/`SIGSTOP` 拦截按源码条件建模。
+- 源码基准已同步到当前合并后的 master（含 `kernel/src/fs/fd.rs` 的 `write_pipe` 重调度与 `kernel/src/task/process.rs` 的 KernelCompat 信号等待/退出状态/调度改动）。
+- `process_state.rs`：定时器模型忠实反映源码 `set_real_timer(..., None)` 不会修改 `alarm_next_us/interval_us`（`None` 分支保持原状）；`SIGKILL`/`SIGSTOP` 拦截按源码条件建模。`complete_sigwait_locked` 将源码 `trailing_zeros()+1` 选出的 signo 作为参数，不验证最低置位选择算法；`sigtimedwait_current` 超时分支与 `finish_syscall` 完整控制流只建模核心决策函数。
 - `overlay_fs.rs`：源码中 `whiteouts` 只在 unlink/remove_dir/rename 插入、没有清除路径；模型证明了 whiteout 始终优先于 mem/base，因此对已 whiteout 路径 `create_file`/`mkdir` 成功后仍不可见（忠实反映当前源码行为）。
 - `vma.rs`：BTreeMap 用按 `start` 排序的 `Vec` 表示；VMA 完整集合的全局不重叠不变量在操作循环层面另行维护，本文件验证单次查询/切分与 `gaps_in` 的结构性质。
 - 所有证明均使用 `verus --crate-type lib --no-cheating`，不包含 `assume`/`admit`/`external_body`/公理；信任 Verus 工具与 `vstd`。

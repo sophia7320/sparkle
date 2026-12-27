@@ -142,6 +142,20 @@ fn read_slice_len(data_len: u64, offset: u64, len: u64) -> (total: u64)
     }
 }
 
+/// 对应 `write_pipe` 成功写入后的副作用：`total > 0` 时唤醒读端并
+/// `request_resched()`；`total == 0` 时不唤醒、不请求重调度。
+fn write_pipe_completion(total: u64) -> (effects: (bool, bool))
+    ensures
+        effects.0 == (total > 0),
+        effects.1 == (total > 0),
+{
+    if total > 0 {
+        (true, true)
+    } else {
+        (false, false)
+    }
+}
+
 /// 对应 `write_slice_at` 在 detached 数据上的增长结果：
 /// 无溢出时返回 `(total = len, new_len = max(old_len, offset + len))`，
 /// 溢出（`offset + total` / `start + want`）返回 `None`。
@@ -541,7 +555,8 @@ fn verify_lseek_semantics() -> (ok: bool)
     true
 }
 
-/// 定理：读写切片边界和 detached 数据增长不溢出。
+/// 定理：读写切片边界和 detached 数据增长不溢出；pipe 写入成功触发
+/// 唤醒与 request_resched，零字节不触发。
 fn verify_slice_bounds() -> (ok: bool)
     ensures
         ok,
@@ -550,11 +565,15 @@ fn verify_slice_bounds() -> (ok: bool)
     let r2 = read_slice_len(100, 100, 500);
     let w1 = write_slice_grow(10, 5, 20);
     let w2 = write_slice_grow(100, 5, 20);
+    let pipe0 = write_pipe_completion(0);
+    let pipe1 = write_pipe_completion(7);
     proof {
         assert(r1 == 70);
         assert(r2 == 0);
         assert(w1 == Some((20, 25)));
         assert(w2 == Some((20, 100)));
+        assert(pipe0 == (false, false));
+        assert(pipe1 == (true, true));
     }
     true
 }

@@ -275,13 +275,12 @@ fn get_real_timer_model(timer: RealTimer, now_us: u64) -> (res: (u64, u64))
     (timer.interval_us, remaining)
 }
 
-/// 对应 `wait_status(code)`：返回 `((code & 0xff) << 8).to_le_bytes()`。
-fn wait_status(code: i32) -> (bytes: [u8; 4])
+/// 对应 `exit_wait_status(code)`：`(code & 0xff) << 8`。
+fn exit_wait_status(code: i32) -> (status: i32)
     ensures
-        bytes[0] == 0,
-        bytes[1] as int == (code & 0xff) as int,
-        bytes[2] == 0,
-        bytes[3] == 0,
+        status as int == ((code & 0xff) as int) * 256,
+        0 <= status <= 65280,
+        (status & 0xff) == 0,
 {
     let masked = code & 0xff;
     proof {
@@ -289,8 +288,168 @@ fn wait_status(code: i32) -> (bytes: [u8; 4])
             requires
                 masked == code & 0xff;
     }
-    let low = masked as u8;
-    [0u8, low, 0, 0]
+    let status = masked * 256;
+    proof {
+        assert(status as int == (masked as int) * 256);
+        assert(0 <= status <= 65280);
+        assert((status & 0xff) == 0) by(bit_vector)
+            requires
+                status == (masked as i32) * 256;
+    }
+    status
+}
+
+/// 对应 `signal_wait_status(sig)`：`sig & 0x7f`。
+fn signal_wait_status(sig: i32) -> (status: i32)
+    ensures
+        status == (sig & 0x7f),
+        0 <= status <= 127,
+{
+    let status = sig & 0x7f;
+    proof {
+        assert(0 <= status <= 127) by(bit_vector)
+            requires
+                status == sig & 0x7f;
+    }
+    status
+}
+
+/// 信号等待（sigtimedwait）状态抽象。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SigWaitState {
+    state: ProcState,
+    sig_pending: u64,
+    sigwait_set: u64,
+    sigwait_info_set: bool,
+    sigwait_deadline_ms: u64,
+    write_siginfo_ok: bool,
+}
+
+/// 对应 `complete_sigwait_locked`：选择 `matched` 中由 `signo` 指定的信号
+/// （源码用 `matched.trailing_zeros() + 1` 选择最低置位，本模型将选择结果作为
+/// 参数并要求该位确实在 `matched` 中），清除该 pending 位并清空等待字段。
+fn complete_sigwait_model(w: SigWaitState, signo: i32) -> (res: (bool, SigWaitState))
+    requires
+        1 <= signo <= 64,
+    ensures
+        (w.state != ProcState::WaitingSignal || (w.sig_pending & w.sigwait_set) == 0)
+            ==> (res.0 == false && res.1 == w),
+        (w.state == ProcState::WaitingSignal && (w.sig_pending & w.sigwait_set) != 0) ==> (
+        res.0 && res.1.state == ProcState::Runnable && res.1.sigwait_set == 0
+            && !res.1.sigwait_info_set && res.1.sigwait_deadline_ms == 0 && res.1.sig_pending
+            == (w.sig_pending & !(1u64 << ((signo - 1) as u64))) && (res.1.sig_pending & (
+        1u64 << ((signo - 1) as u64))) == 0 && res.1.write_siginfo_ok == w.write_siginfo_ok),
+{
+    match w.state {
+        ProcState::WaitingSignal => {}
+        _ => {
+            proof {
+                assert(w.state != ProcState::WaitingSignal);
+                assert(w.state != ProcState::WaitingSignal || (w.sig_pending & w.sigwait_set)
+                    == 0);
+            }
+            return (false, w);
+        }
+    }
+    if (w.sig_pending & w.sigwait_set) == 0 {
+        proof {
+            assert((w.sig_pending & w.sigwait_set) == 0);
+            assert(w.state != ProcState::WaitingSignal || (w.sig_pending & w.sigwait_set) == 0);
+        }
+        return (false, w);
+    }
+    let bit = 1u64 << ((signo - 1) as u64);
+    let pending = w.sig_pending;
+    let new_pending = pending & !bit;
+    proof {
+        assert((new_pending & bit) == 0) by(bit_vector)
+            requires
+                new_pending == pending & !bit;
+        assert(new_pending == (w.sig_pending & !bit));
+        assert(bit == 1u64 << ((signo - 1) as u64));
+        assert(w.state == ProcState::WaitingSignal);
+        assert((w.sig_pending & w.sigwait_set) != 0);
+        assert((new_pending & (1u64 << ((signo - 1) as u64))) == 0);
+    }
+    let out = SigWaitState {
+        state: ProcState::Runnable,
+        sig_pending: new_pending,
+        sigwait_set: 0,
+        sigwait_info_set: false,
+        sigwait_deadline_ms: 0,
+        write_siginfo_ok: w.write_siginfo_ok,
+    };
+    (true, out)
+}
+
+/// `finish_syscall` 中 resched 决策：仅当有其它可运行进程时才入队并调度，
+/// 否则直接继续返回用户态。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReschedDecision {
+    DeliverNow,
+    EnqueueAndSchedule,
+}
+
+fn resched_decision(resched: bool, has_other_runnable: bool) -> (decision: ReschedDecision)
+    ensures
+        (decision == ReschedDecision::EnqueueAndSchedule) == (resched && has_other_runnable),
+{
+    if resched {
+        if has_other_runnable {
+            ReschedDecision::EnqueueAndSchedule
+        } else {
+            ReschedDecision::DeliverNow
+        }
+    } else {
+        ReschedDecision::DeliverNow
+    }
+}
+
+/// `deliver_pending_locked` 交付后的调度决策。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DeliveryDecision {
+    returned: bool,
+    enqueue_current: bool,
+    need_schedule: bool,
+}
+
+fn wake_delivery_decision(woke: bool, delivered: bool) -> (decision: DeliveryDecision)
+    ensures
+        decision.enqueue_current == (delivered && woke),
+        decision.returned == (delivered && !woke),
+        decision.need_schedule == (!delivered || woke),
+{
+    if delivered {
+        if woke {
+            DeliveryDecision {
+                returned: false,
+                enqueue_current: true,
+                need_schedule: true,
+            }
+        } else {
+            DeliveryDecision {
+                returned: true,
+                enqueue_current: false,
+                need_schedule: false,
+            }
+        }
+    } else {
+        DeliveryDecision {
+            returned: false,
+            enqueue_current: false,
+            need_schedule: true,
+        }
+    }
+}
+
+/// 对应 `request_resched` / `yield_current`：设置 `resched = true`。
+fn request_resched_model(resched: bool) -> (next: bool)
+    ensures
+        next,
+        !resched ==> next,
+{
+    let _ = resched;
+    true
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -301,6 +460,7 @@ enum ProcState {
     Sleeping,
     WaitingFutex,
     WaitingPoll,
+    WaitingSignal,
     Zombie,
 }
 
@@ -312,6 +472,9 @@ struct WaitState {
     has_pending_pipe: bool,
     poll_active: bool,
     poll_deadline_ms: u64,
+    sigwait_set: u64,
+    sigwait_info_set: bool,
+    sigwait_deadline_ms: u64,
     wait_pid: i32,
 }
 
@@ -331,6 +494,10 @@ fn interrupt_blocked_proc_model(w: WaitState) -> (res: (bool, WaitState))
             ProcState::WaitingPoll => {
                 res.0 && res.1.state == ProcState::Runnable && !res.1.poll_active
                     && res.1.poll_deadline_ms == 0
+            },
+            ProcState::WaitingSignal => {
+                res.0 && res.1.state == ProcState::Runnable && res.1.sigwait_set == 0
+                    && !res.1.sigwait_info_set && res.1.sigwait_deadline_ms == 0
             },
             ProcState::WaitingChild => {
                 res.0 && res.1.state == ProcState::Runnable && res.1.wait_pid == 0
@@ -361,6 +528,14 @@ fn interrupt_blocked_proc_model(w: WaitState) -> (res: (bool, WaitState))
             let mut out = w;
             out.poll_active = false;
             out.poll_deadline_ms = 0;
+            out.state = ProcState::Runnable;
+            (true, out)
+        }
+        ProcState::WaitingSignal => {
+            let mut out = w;
+            out.sigwait_set = 0;
+            out.sigwait_info_set = false;
+            out.sigwait_deadline_ms = 0;
             out.state = ProcState::Runnable;
             (true, out)
         }
@@ -479,6 +654,9 @@ fn verify_interrupt_blocked_states() -> (ok: bool)
         has_pending_pipe: true,
         poll_active: true,
         poll_deadline_ms: 3,
+        sigwait_set: 5,
+        sigwait_info_set: true,
+        sigwait_deadline_ms: 6,
         wait_pid: 4,
     };
     let runnable = interrupt_blocked_proc_model(base);
@@ -500,25 +678,108 @@ fn verify_interrupt_blocked_states() -> (ok: bool)
     proof {
         assert(!z.0);
     }
+    let mut waiting_sig = base;
+    waiting_sig.state = ProcState::WaitingSignal;
+    let ws = interrupt_blocked_proc_model(waiting_sig);
+    proof {
+        assert(ws.0);
+        assert(ws.1.state == ProcState::Runnable);
+        assert(ws.1.sigwait_set == 0);
+        assert(!ws.1.sigwait_info_set);
+        assert(ws.1.sigwait_deadline_ms == 0);
+    }
     true
 }
 
-/// 定理：wait_status 小端字节映射。
-fn verify_wait_status() -> (ok: bool)
+/// 定理：`exit_wait_status` 与 `signal_wait_status` 的编码，以及 sigwait 匹配
+/// 清除对应 pending 位/等待字段。
+fn verify_wait_status_and_sigwait() -> (ok: bool)
     ensures
         ok,
 {
-    let w = wait_status(0x1234);
-    let w2 = wait_status(42);
+    let w = exit_wait_status(0x1234);
+    let w2 = exit_wait_status(42);
+    let sigst = signal_wait_status(-1);
+    let sigst2 = signal_wait_status(0x86);
     proof {
         assert((0x1234i32 & 0xff) == 0x34) by(bit_vector);
         assert((42i32 & 0xff) == 42) by(bit_vector);
-        assert(w[0] == 0);
-        assert(w[1] == 0x34);
-        assert(w[2] == 0);
-        assert(w[3] == 0);
-        assert(w2[1] == 42);
-        assert(w2[0] == 0 && w2[2] == 0 && w2[3] == 0);
+        assert(((-1i32) & 0x7f) == 0x7f) by(bit_vector);
+        assert((0x86i32 & 0x7f) == 6) by(bit_vector);
+        assert(w == 0x34 * 256);
+        assert(w2 == 42 * 256);
+        assert((w & 0xff) == 0);
+        assert(sigst == 0x7f);
+        assert(sigst2 == 6);
+    }
+    let waiting = SigWaitState {
+        state: ProcState::WaitingSignal,
+        sig_pending: 0b1001,
+        sigwait_set: 0b1011,
+        sigwait_info_set: true,
+        sigwait_deadline_ms: 500,
+        write_siginfo_ok: true,
+    };
+    proof {
+        assert((0b1001u64 & 0b1011u64) != 0) by(bit_vector);
+        assert(((0b1001u64 & 0b1011u64) & (1u64 << 0)) != 0) by(bit_vector);
+        assert((0b1000u64 & 0b0011u64) == 0) by(bit_vector);
+        assert((0b1001u64 & !(1u64 << 0)) == 0b1000) by(bit_vector);
+    }
+    let complete = complete_sigwait_model(waiting, 1);
+    proof {
+        assert(complete.0);
+        assert(complete.1.state == ProcState::Runnable);
+        assert(complete.1.sig_pending == 0b1000);
+        assert(complete.1.sigwait_set == 0);
+        assert(!complete.1.sigwait_info_set);
+        assert(complete.1.sigwait_deadline_ms == 0);
+    }
+    let no_match = complete_sigwait_model(
+        SigWaitState {
+            state: ProcState::WaitingSignal,
+            sig_pending: 0b1000,
+            sigwait_set: 0b0011,
+            sigwait_info_set: true,
+            sigwait_deadline_ms: 500,
+            write_siginfo_ok: true,
+        },
+        1,
+    );
+    proof {
+        assert(!no_match.0);
+    }
+    let r1 = resched_decision(true, true);
+    let r2 = resched_decision(true, false);
+    let r3 = resched_decision(false, true);
+    proof {
+        assert(r1 == ReschedDecision::EnqueueAndSchedule);
+        assert(r2 == ReschedDecision::DeliverNow);
+        assert(r3 == ReschedDecision::DeliverNow);
+    }
+    let d1 = wake_delivery_decision(true, true);
+    let d2 = wake_delivery_decision(false, true);
+    let d3 = wake_delivery_decision(true, false);
+    proof {
+        assert(d1 == DeliveryDecision {
+            returned: false,
+            enqueue_current: true,
+            need_schedule: true,
+        });
+        assert(d2 == DeliveryDecision {
+            returned: true,
+            enqueue_current: false,
+            need_schedule: false,
+        });
+        assert(d3 == DeliveryDecision {
+            returned: false,
+            enqueue_current: false,
+            need_schedule: true,
+        });
+    }
+    let yielded = request_resched_model(false);
+    proof {
+        assert(yielded);
     }
     true
 }

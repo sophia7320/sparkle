@@ -19,8 +19,8 @@
 | `vfs_path.rs` | `kernel/src/fs/vfs.rs` | `normalize` 段栈、`.`/`..`/空段处理与根处不下溢 |
 | `overlay_fs.rs` | `kernel/src/fs/fs_impls/overlay.rs` | whiteout 优先级、unlink/remove_dir/rename/create 可见性、基础路径映射分支 |
 | `fd_table.rs` | `kernel/src/fs/fd.rs` | `FdTable` `alloc`/`alloc_from`/`set`/`close`/`fork_clone`、满表与共享描述抽象 |
-| `fd_desc.rs` | `kernel/src/fs/fd.rs` | offset saturating、lseek、detached 切片读写、CloseEvents、detach、rename 前缀 |
-| `process_state.rs` | `kernel/src/task/process.rs` | 信号掩码/动作、ITIMER_REAL、wait_status、阻塞态中断清理 |
+| `fd_desc.rs` | `kernel/src/fs/fd.rs` | offset saturating、lseek、detached 切片读写、CloseEvents、detach、rename 前缀、write_pipe 唤醒/request_resched 条件 |
+| `process_state.rs` | `kernel/src/task/process.rs` | 信号掩码/动作、ITIMER_REAL、exit/signal wait status、sigwait 完成清理、WaitingSignal 中断、resched/唤醒调度决策 |
 | `vma.rs` | `kernel/src/task/process.rs` | VMA 覆盖/重叠、`gaps_in`、range 切分与 lazy page 权限 |
 | `net_state.rs` | `kernel/src/net/mod.rs` | token/port 分配、SockAddr any/loopback/is_any、IPv4/IPv6 映射 |
 | `virtio_queue.rs` | `virtio/src/queue.rs`、`virtio/src/state.rs` | 环槽位/偏移边界、begin/finish/classify、Poisoned 终止 |
@@ -54,10 +54,11 @@ verus --crate-type lib --no-cheating verified/frame_lock.rs
 ## 模型-源码差距摘要
 
 - `fd_table.rs`：`try_reserve` 内存分配失败抽象为 `can_reserve` 参数；不建模真实分配器/容量、`Mutex` 与 `Arc` 引用计数；共享描述部分使用 `Map` 抽象。
-- `fd_desc.rs`：不建模 `Mutex`/`Arc` 并发、实际用户态拷入拷出与 VFS 内容；rename 租户路径用组件序列抽象前缀规则。
+- 源码基准已同步到当前合并后的 master（`kernel/src/fs/fd.rs` 的 `write_pipe` 重调度与 `kernel/src/task/process.rs` 的 KernelCompat 信号等待/退出状态/调度改动）。
+- `fd_desc.rs`：不建模 `Mutex`/`Arc` 并发、实际用户态拷入拷出与 VFS 内容；rename 租户路径用组件序列抽象前缀规则；`write_pipe` 仅建模成功写入后的唤醒/`request_resched` 条件。
 - `frame_lock.rs`：不建模 `FRAME_LOCKS` 数组存储、锁对象与原子 `Acquire`/`Release` 序；`self_check` 的运行时锁测试不在证明范围。
 - `page_table_index.rs` / `cow_pte.rs` / `user_copy.rs`：不建模 PTE 标志位具体编码、volatile 页表读写、真实帧复制、TLB flush、以及 per-page-table 锁并发。
-- `process_state.rs`：不建模 `TASK_MANAGER` 锁、进程表、trap frame 修改与信号处理函数调用；定时器模型忠实反映源码 `set_real_timer(..., None)` 不改动现有 `alarm_*` 字段。
+- `process_state.rs`：不建模 `TASK_MANAGER` 锁、进程表、trap frame 修改与信号处理函数调用；定时器模型忠实反映源码 `set_real_timer(..., None)` 不改动现有 `alarm_*` 字段；`complete_sigwait_locked` 的 `trailing_zeros()+1` 最低置位选择抽象为模型参数，`sigtimedwait_current` 超时与 `finish_syscall` 完整控制流只建模核心决策函数。
 - `vma.rs`：用按 `start` 排序的 `Vec` 抽象 BTreeMap；验证单次查询/切分与 `gaps_in` 结构，不建模 resident 集合和实际映射调用。
 - `overlay_fs.rs`：按源码证明 whiteout 始终优先且无清除路径（对已 whiteout 路径 create/rename 后仍不可见）；不建模 ext4/内存 VFS 内容与锁。
 - `net_state.rs`：不建模 socket 队列内容、阻塞唤醒与 TCP/UDP 状态机；端口 20000 次轮询模型验证范围与回退，不验证具体避开占用端口的完备性。
