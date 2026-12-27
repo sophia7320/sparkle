@@ -76,11 +76,11 @@ pub fn <handler>(args: &SyscallArgs) -> SyscallResult
 
 ```rust
 pub fn read_user_cstring(addr: ostd::mm::UserAddr) -> Option<alloc::string::String>;
-pub fn read_user_argv(addr: ostd::mm::UserAddr) -> Option<alloc::vec::Vec<alloc::string::String>>;
+pub fn read_user_string_array(addr: ostd::mm::UserAddr) -> Option<alloc::vec::Vec<alloc::string::String>>;
 ```
 
 - `read_user_cstring`：从 `addr` 起逐字节循环 `offset in 0..256usize`，每步 `addr.checked_add(offset)?`（`MemoryAddr`）并调用 `crate::mm::copy_from_user(va, &mut byte).ok()?`；遇到 `0` 字节则返回 `String::from_utf8(bytes).ok()`；达到 256 字节仍无 NUL 或任何拷贝失败返回 `None`。因此路径/字符串最长 255 字节，必须含 NUL，UTF-8 校验失败返回 `None`。
-- `read_user_argv`：`addr.as_usize() == 0` 返回 `Some(Vec::new())`；否则 `index in 0..32usize`，读取每个 8 字节用户指针（小端 `u64 as usize`）；`checked_add(index * 8)?`、`copy_from_user` 失败返回 `None`；指针为 0 返回已收集的 `Vec<String>`；每个非空指针经 `read_user_cstring` 读取，失败返回 `None`；32 个指针槽均非空（未遇 NULL）返回 `None`。最多读取 32 个指针槽，因此返回的字符串项最多 31 个。
+- `read_user_string_array`：供 `argv` 与 `envp` 使用；`addr.as_usize() == 0` 返回 `Some(Vec::new())`；否则 `index in 0..256usize`，读取每个 8 字节用户指针（小端 `u64 as usize`）；`checked_add(index * 8)?`、`copy_from_user` 失败返回 `None`；指针为 0 返回已收集的 `Vec<String>`；每个非空指针经 `read_user_cstring` 读取，失败返回 `None`；256 个指针槽均非空（未遇 NULL）返回 `None`。最多读取 256 个指针槽，因此返回的字符串项最多 255 个。
 
 ## 中央分派
 
@@ -97,8 +97,8 @@ pub extern "C" fn sparkle_syscall_dispatch(
 ) -> isize;
 ```
 
-- `dispatch` 顺序链式查询：`fs::api::dispatch` → `net::api::dispatch` → `mm::api::dispatch` → `task::api::dispatch` → `hal::api::dispatch` → `sync::api::dispatch` → `syscall::api::dispatch`；全部返回 `None` 时为 `Err(Errno::ENOSYS)`。`fs::api` 处理 39 个编号（含 fd 操作与 `pselect6`/`ppoll`），`net::api` 仅处理 15 个 socket 编号 `{198,200..212,242}`，`task::api` 处理 `setsid`(157)/`getrusage`(165)；各子系统编号互不重复，`net::api` 不再拦截 fd 操作。
-- `sparkle_syscall_dispatch`：`#[unsafe(no_mangle)]`、`extern "C"`；把 `a0..a5` 放入 `SyscallArgs`；`u16::try_from(num)` 失败直接返回 `Errno::ENOSYS.as_isize()`；成功则 `Ok(v) => v`、`Err(e) => e.as_isize()`。trap 入口通过该 C-ABI 符号调用。`fs::api` 先于其余子系统查询，`net::api` 仅分派 socket 编号；`fd` 槽表与打开文件描述操作由 `fs::fd` 提供服务（见 `fs/fd.md`）。
+- `dispatch` 顺序链式查询：`fs::api::dispatch` → `net::api::dispatch` → `mm::api::dispatch` → `task::api::dispatch` → `hal::api::dispatch` → `sync::api::dispatch` → `syscall::api::dispatch`；全部返回 `None` 时为 `Err(Errno::ENOSYS)`。`fs::api` 处理 41 个编号（含 `Readv` 65、fd 操作、`Socket` 198 包装与 `SocketPair` 199、`pselect6`/`ppoll`、`msync`），`net::api` 手工处理 15 个 socket 编号 `{198,200..212,242}`（`198` 由 `fs::api::sys_socket` 调用），`mm::api` 处理 9 个（含 `Mlock` 228/`Munlock` 229/`Mlockall` 230/`Munlockall` 231/`Mlock2` 284），`task::api` 处理 50 个（含 `RtSigtimedwait` 137、`Prlimit64` 261、`GetRandom` 278、`setsid`/`getrusage`）；各子系统编号互不重复，`fs` 与 `net` 共用的 198 由 `fs` 优先命中包装后转发 `net::api::dispatch(198)`。
+- `sparkle_syscall_dispatch`：`#[unsafe(no_mangle)]`、`extern "C"`；把 `a0..a5` 放入 `SyscallArgs`；`u16::try_from(num)` 失败直接返回 `Errno::ENOSYS.as_isize()`；成功则 `Ok(v) => v`、`Err(e) => e.as_isize()`。trap 入口通过该 C-ABI 符号调用。`fs::api` 先于其余子系统查询，`net::api` 分派 socket 编号（`Socket` 198 经 `fs::api` 包装）；`fd` 槽表与打开文件描述操作由 `fs::fd` 提供服务（见 `fs/fd.md`）。
 
 ## 宏契约（`sparkle-syscall-macros`）
 

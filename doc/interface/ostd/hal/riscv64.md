@@ -61,7 +61,7 @@ pub fn decode_rt_sigframe(
 
 `encode_rt_sigframe`：
 - 清零全部 1088 字节输出（包括 FP 扩展区）。
-- 写入 `siginfo_t`：`signo`/`errno`/`code`（偏移 0/4/8）。
+- 写入 `siginfo_t`：`signo`/`errno`/`code`/`pid`（偏移 0/4/8/16；`pid` 为 `u32` 小端，对应 `si_pid`）。
 - 写入 `ucontext.uc_stack`（偏移 `UC+16`: sp/u32 flags/size）与 `uc_sigmask`（`UC+40`）。
 - 写入 `mcontext`：`sepc` 于偏移 `UC+176`（即 `uc_mcontext.gregs[0]`/pc 槽），通用寄存器 x1..x31 依次写入 `UC+176+index*8`。
 - 返回 `Some([u8; 1088])`；寄存器索引有效，实际不会返回 `None`。

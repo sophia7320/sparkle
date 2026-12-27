@@ -41,6 +41,11 @@ pub fn sys_brk(args: &SyscallArgs) -> SyscallResult;       // Brk = 214
 pub fn sys_munmap(args: &SyscallArgs) -> SyscallResult;    // Munmap = 215
 pub fn sys_mmap(args: &SyscallArgs) -> SyscallResult;      // Mmap = 222
 pub fn sys_mprotect(args: &SyscallArgs) -> SyscallResult;  // Mprotect = 226
+pub fn sys_mlock(args: &SyscallArgs) -> SyscallResult;     // Mlock = 228
+pub fn sys_munlock(args: &SyscallArgs) -> SyscallResult;   // Munlock = 229
+pub fn sys_mlockall(args: &SyscallArgs) -> SyscallResult;  // Mlockall = 230
+pub fn sys_munlockall(args: &SyscallArgs) -> SyscallResult; // Munlockall = 231
+pub fn sys_mlock2(args: &SyscallArgs) -> SyscallResult;    // Mlock2 = 284
 pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>;
 ```
 
@@ -48,4 +53,7 @@ pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::s
 - `sys_munmap`：调用 `munmap_current(UserAddr(args[0]), args[1])`。
 - `sys_mmap`：调用 `mmap_current(UserAddr(args[0]), args[1], args[2], args[3], args[4] as isize, args[5])`。
 - `sys_mprotect`：调用 `mprotect_current(UserAddr(args[0]), args[1], args[2])`。
+- `sys_mlock` / `sys_munlock` / `sys_munlockall`：忽略参数返回 `Ok(0)`（无页锁定实现）。
+- `sys_mlockall`：`args[0] & !3 != 0` 返回 `EINVAL`，否则 `Ok(0)`（接受 `MCL_CURRENT=1`/`MCL_FUTURE=2` 位，不锁定页面）。
+- `sys_mlock2`：`args[2] & !1 != 0` 返回 `EINVAL`（仅接受 `MLOCK_ONFAULT=1`），否则 `Ok(0)`。
 - 具体地址空间/映射语义见 `task/process.md`（`SharedSpace`/`MmState`）。

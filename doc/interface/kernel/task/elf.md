@@ -62,16 +62,16 @@ pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str]) -> Option<UserAdd
 ## `setup_user_stack`
 
 ```rust
-pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str]) -> Option<UserAddr>;
+pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str], envp: &[&str]) -> Option<UserAddr>;
 ```
 
 - 计算初始栈基址：`base = (USER_STACK_TOP - (0x1000 + USER_STACK_INITIAL_OFFSET)) & !0xf`（当前 `USER_STACK_INITIAL_OFFSET=16`，即 `USER_STACK_TOP - 0x1010` 对齐 16）；所有写入经 `loaded.space.write_user`，失败返回 `None`。
-- 字符串区从 `base + 0x400` 开始：依次写入每个 `argv` 字符串（`stack_write_string`：写入字节 + NUL，检查 `cursor + len + 1 < USER_STACK_TOP`，返回原指针并推进游标）；`execfn = argv 首项指针`，`argv` 为空时在字符串区写入 `"/init"` 作为 `execfn`；再写入 `PATH=/sbin:/usr/sbin:/bin:/usr/bin`、`ARCH_NAME`（`ostd::hal::ARCH_NAME`）、16 字节熵（`fill_entropy`：`current_time_us() ^ (bytes.as_mut_ptr() as usize as u64) ^ 0x9e37...` xorshift64 逐字节），记录 `path_pointer`、`platform_pointer`、`random_pointer`。
+- 字符串区起点：`env_count = envp.len().max(1)`，`pointer_words = 41 + argv.len() + env_count`，`string_offset = (pointer_words * 8 + 15) & !15`，`string_cursor = base + max(string_offset, 0x100)`。依次写入每个 `argv` 字符串（`stack_write_string`：写入字节 + NUL，检查 `cursor + len + 1 < USER_STACK_TOP`，返回原指针并推进游标）；`execfn = argv 首项指针`，`argv` 为空时在字符串区写入 `"/init"` 作为 `execfn`。环境字符串：`envp` 为空时写一个默认 `PATH=/sbin:/usr/sbin:/bin:/usr/bin` 指针，否则按传入 `envp` 逐项写入；随后写入 `ARCH_NAME`（`ostd::hal::ARCH_NAME`）与 16 字节熵（`fill_entropy`：`current_time_us() ^ (bytes.as_mut_ptr() as usize as u64) ^ 0x9e37...` xorshift64 逐字节），记录 `platform_pointer` 与 `random_pointer`。
 - 在 `base` 处构造 64 位小端字数组：
   - `argc = argv.len() as u64`；
   - 紧跟 `argv.len()` 个 `argv` 指针；
   - NULL 结束 `argv`；
-  - `envp`：一个 `PATH=...` 指针，然后 NULL；
-  - `auxv` 对（key,value）：`AT_PHDR(3)=loaded.phdr`、`AT_PHENT(4)=phentsize`、`AT_PHNUM(5)=phnum`、`AT_PAGESZ(6)=PAGE_SIZE`、`AT_BASE(7)=loaded.base`、`AT_FLAGS(8)=0`、`AT_ENTRY(9)=loaded.main_entry`、`AT_UID(11)=0`、`AT_EUID(12)=0`、`AT_GID(13)=0`、`AT_EGID(14)=0`、`AT_PLATFORM(15)=platform_pointer`、`AT_HWCAP(16)=0`、`AT_CLKTCK(17)=100`、`AT_SECURE(23)=0`、`AT_RANDOM(25)=random_pointer`、`AT_HWCAP2(26)=0`、`AT_EXECFN(31)=execfn`，最后 `(0,0)` 终止；
+  - `envp`：按输入顺序的 `envp.len()` 个指针（为空时为默认 `PATH=...` 一项），然后 NULL；
+  - `auxv` 对（key,value）：`AT_PHDR(3)=loaded.phdr`、`AT_PHENT(4)=phentsize`、`AT_PHNUM(5)=phnum`、`AT_PAGESZ(6)=PAGE_SIZE`、`AT_BASE(7)=loaded.base`、`AT_FLAGS(8)=0`、`AT_ENTRY(9)=loaded.main_entry`、`AT_UID(11)=0`、`AT_EUID(12)=0`、`AT_GID(13)=0`、`AT_EGID(14)=0`、`AT_PLATFORM(15)=platform_pointer`、`AT_HWCAP(16)=0`、`AT_CLKTCK(17)=100`、`AT_SECURE(23)=0`、`AT_RANDOM(25)=random_pointer`、`AT_HWCAP2(26)=0`、`AT_EXECFN(31)=execfn`，最后 `(0,0)` 终止并补一个 0 字结束 auxv；
 - 返回 `base` 作为初始 `sp`。`argv` 为空时实际写入 `execfn` 字符串但不写入 `argv` 指针；调用者（`execve`/`start_init`）通常保证至少一个 argv 项。
 - 不验证 `auxv` 的 `AT_PHDR` 是否落在映射范围；`base` 以下到栈底之间的空间不额外保留 guard 页（栈页由 `load_elf` 映射）。
