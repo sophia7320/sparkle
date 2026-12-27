@@ -122,6 +122,30 @@
   .seg .fill { position: absolute; inset: 0; width: 0; background: linear-gradient(90deg, var(--cyan), var(--blue)); }
   .seg.done .fill { width: 100%; }
   .kbd { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .metric-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 1060px; }
+  .metric-card { border: 1px solid var(--line); background: linear-gradient(145deg, rgba(24, 48, 80, .82), rgba(10, 23, 42, .78)); border-radius: 16px; padding: 16px 18px; }
+  .metric-card .big { font-family: var(--mono); font-size: clamp(26px, 3.2vw, 44px); color: var(--cyan); }
+  .metric-card .lbl { color: var(--muted); font-size: 13px; margin-top: 5px; }
+  .metric-card .sub { color: #cfe0ff; font-family: var(--mono); font-size: 12px; margin-top: 8px; }
+  .module-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; width: 100%; max-width: 1180px; }
+  .module-card { border: 1px solid var(--line); background: var(--panel); border-radius: 14px; padding: 14px 16px; }
+  .module-card.hi { border-color: rgba(94, 234, 212, .5); box-shadow: 0 10px 30px rgba(94, 234, 212, .08); }
+  .module-card h4 { margin: 0 0 8px; font-family: var(--mono); font-size: 13px; color: var(--cyan); letter-spacing: .02em; }
+  .module-card ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-family: var(--mono); font-size: 12px; color: #b9cce7; }
+  .module-card li::before { content: "▸ "; color: var(--blue); }
+  .module-card .foot { margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+  .bar-track { height: 7px; border-radius: 999px; background: rgba(130, 178, 255, .14); overflow: hidden; margin-top: 9px; }
+  .bar-fill { height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--cyan), var(--blue)); }
+  .scene.active .bar-fill { animation: grow 1.3s cubic-bezier(.2,.8,.2,1) forwards; animation-delay: var(--d, .3s); }
+  @keyframes grow { from { width: 0; } to { width: var(--w, 0%); } }
+  .mini-flow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; max-width: 1100px; width: 100%; }
+  .mini-step { border: 1px solid var(--line); background: var(--panel-2); border-radius: 12px; padding: 12px 14px; }
+  .mini-step .idx { font-family: var(--mono); color: var(--cyan); font-size: 11px; }
+  .mini-step .t { margin-top: 4px; font-weight: 700; font-size: 14px; }
+  .mini-step .d { color: var(--muted); font-size: 12px; margin-top: 4px; line-height: 1.45; }
+  .pulse-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 7px; box-shadow: 0 0 0 0 rgba(134, 239, 172, .55); animation: pulse 2s infinite; }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 9px rgba(134, 239, 172, 0); } 100% { box-shadow: 0 0 0 0 rgba(134, 239, 172, 0); } }
+  .scene .kicker .pulse-dot { vertical-align: middle; }
   @media (max-width: 820px) {
     .stats, .cards, .cards.three { grid-template-columns: 1fr 1fr; }
     .check-list { grid-template-columns: 1fr; }
@@ -147,6 +171,7 @@
       <button id="toggle" type="button" title="播放 / 暂停">暂停</button>
       <button id="next" type="button" title="下一幕">下一幕 ›</button>
       <button id="restart" type="button" title="从头播放">重播</button>
+      <button id="fullscreen" type="button" title="进入全屏演示">全屏</button>
     </div>
   </header>
 
@@ -178,8 +203,20 @@
         <div class="flow reveal" style="--d:.64s"><span class="pill hi">unsafe</span><span class="arrow">→</span><span class="pill">ostd 安全接口</span><span class="arrow">→</span><span class="pill">kernel 安全 Rust</span></div>
       </section>
 
-      <section class="scene" data-dur="18" data-caption="系统调用：HAL trap 保存 TrapFrame，按固定顺序分派到 7 个子系统 API；过程宏在定义处生成枚举与编译期 match。">
-        <div class="kicker reveal">03 / SYSCALLS</div>
+      <section class="scene" data-dur="18" data-caption="模块化源码布局：把大文件按抽象拆成目录模块，每个抽象在自己的文件里；process、fs、net、ostd 与测试都保持公开路径不变。">
+        <div class="kicker reveal">03 / MODULES</div>
+        <h2 class="reveal" style="--d:.08s">每个抽象，都有自己的文件位置</h2>
+        <p class="lead reveal" style="--d:.16s">代码从大文件拆成目录模块；公共路径与行为不变，阅读和修改的边界更清楚。</p>
+        <div class="module-grid">
+          <div class="module-card hi reveal" style="--d:.22s"><h4>kernel/src/task/process/</h4><ul><li>mod.rs · Process / TaskManager</li><li>vma.rs · MmState / LazyVma</li><li>shared_space.rs · SharedSpace</li><li>sched.rs · 调度 / timer / syscall</li><li>signal.rs · 信号投递 / 等待</li><li>timer.rs · ITIMER_REAL</li><li>pipe.rs · 管道与唤醒</li><li>futex.rs · futex / poll 等待</li><li>lifecycle.rs · clone / exec / exit</li><li>shm.rs · SysV 共享内存</li></ul><div class="foot">原 process.rs 约 3400 行 → 按抽象拆分</div></div>
+          <div class="module-card reveal" style="--d:.32s"><h4>kernel/src/fs/</h4><ul><li>api/mod.rs · syscall handlers</li><li>api/sys_impl/path.rs</li><li>api/sys_impl/file.rs</li><li>api/sys_impl/poll.rs · pselect6/ppoll</li><li>fd/description.rs · FileDescription</li><li>fd/table.rs · FdTable / CloseEvents</li><li>fd/pipe.rs · 管道读写</li><li>fd/syscalls.rs · fd 操作</li></ul><div class="foot">syscall 注册仍集中在 handlers 模块</div></div>
+          <div class="module-card reveal" style="--d:.42s"><h4>kernel/src/net/api/ · ostd table/</h4><ul><li>net/api/socket.rs · 连接与选项</li><li>net/api/udp.rs · UDP 收发</li><li>net/api/tcp.rs · TCP 收发</li><li>net/api/msg.rs · msghdr / iovec</li><li>net/api/select.rs · 就绪判断</li><li>ostd/table/page.rs · TablePage</li><li>ostd/table/mapping.rs · 映射 / COW</li><li>ostd/table/fork.rs · fork</li><li>ostd/table/user.rs · 用户闭包</li></ul><div class="foot">tests/frame_lock/ 也按测试主题拆分</div></div>
+        </div>
+        <div class="flow reveal" style="--d:.56s"><span class="pill hi">单文件大模块</span><span class="arrow">→</span><span class="pill">目录模块</span><span class="arrow">→</span><span class="pill">每个抽象一个文件</span><span class="arrow">→</span><span class="pill hi">公开路径保持不变</span></div>
+      </section>
+
+      <section class="scene" data-dur="17" data-caption="系统调用：HAL trap 保存 TrapFrame，按固定顺序分派到 7 个子系统 API；过程宏在定义处生成枚举与编译期 match。">
+        <div class="kicker reveal">04 / SYSCALLS</div>
         <h2 class="reveal" style="--d:.08s">注解式分派，没有运行时查找表</h2>
         <p class="lead reveal" style="--d:.16s">trap 入口保存共享 <span class="mono">TrapFrame</span>；各子系统处理函数在定义处用 <span class="mono">#[syscall]</span> 注册。</p>
         <div class="flow reveal" style="--d:.24s">
@@ -199,8 +236,8 @@
         </div>
       </section>
 
-      <section class="scene" data-dur="20" data-caption="内存：FrameTracker 由 Arc 管理物理页生命周期；页表页锁与内容页帧锁分层；用户闭包在持锁状态下直接拿到按页切片，COW 按需解析。">
-        <div class="kicker reveal">04 / MEMORY</div>
+      <section class="scene" data-dur="19" data-caption="内存：FrameTracker 由 Arc 管理物理页生命周期；页表页锁与内容页帧锁分层；用户闭包在持锁状态下直接拿到按页切片，COW 按需解析。">
+        <div class="kicker reveal">05 / MEMORY</div>
         <h2 class="reveal" style="--d:.08s">页表与页帧，两种锁各司其职</h2>
         <div class="cards">
           <div class="card reveal" style="--d:.16s"><h3>FrameTracker + 帧缓存</h3><p>RAII 所有权句柄，Arc 共享生命周期；单页回收进入有界帧缓存，避免频繁进入 buddy 分配器。</p><span class="tag">ostd/src/mm/frame.rs</span></div>
@@ -214,8 +251,8 @@
         <p class="note reveal" style="--d:.58s">页面权限、COW、shared、dirty 以叶 PTE 元数据为唯一硬件依据；地址空间策略保持架构无关。</p>
       </section>
 
-      <section class="scene" data-dur="20" data-caption="任务与信号：单 hart 协作切换 + supervisor timer 抢占用户态；rt_sigaction、信号帧与 trampoline 形成完整投递闭环，同时保留边界。">
-        <div class="kicker reveal">05 / TASK &amp; SIGNALS</div>
+      <section class="scene" data-dur="19" data-caption="任务与信号：单 hart 协作切换 + supervisor timer 抢占用户态；rt_sigaction、信号帧与 trampoline 形成完整投递闭环，同时保留边界。">
+        <div class="kicker reveal">06 / TASK &amp; SIGNALS</div>
         <h2 class="reveal" style="--d:.08s">单 hart 调度，真实信号投递</h2>
         <div class="cards">
           <div class="card reveal" style="--d:.16s"><h3>TaskManager</h3><p>优先级 + FIFO 运行队列；系统调用边界协作切换，supervisor timer 仅抢占用户态任务；无 SMP、无内核抢占。</p><span class="tag">clone / fork / execve / wait4</span></div>
@@ -227,8 +264,8 @@
         <p class="note reveal" style="--d:.44s">边界：每信号 1 个 pending 位、不排队；无 sigaltstack 系统调用、无 SA_RESTART、无作业控制；阻塞等待可被信号打断返回 EINTR。</p>
       </section>
 
-      <section class="scene" data-dur="20" data-caption="文件系统与网络：RootFs 组件各持独立锁；只读 EXT4 叠加内存 overlay；fd 共享打开描述；网络为进程内 loopback IPv4/IPv6 TCP/UDP。">
-        <div class="kicker reveal">06 / FS &amp; NET</div>
+      <section class="scene" data-dur="19" data-caption="文件系统与网络：RootFs 组件各持独立锁；只读 EXT4 叠加内存 overlay；fd 共享打开描述；网络为进程内 loopback IPv4/IPv6 TCP/UDP。">
+        <div class="kicker reveal">07 / FS &amp; NET</div>
         <h2 class="reveal" style="--d:.08s">组件化 VFS，进程内网络栈</h2>
         <div class="cards three">
           <div class="card reveal" style="--d:.16s"><h3>RootFs 路由</h3><p>根 overlay、/dev/shm、ProcFs、DevFs 各自持有组件 Mutex；Ext4Overlay 内部缓存路径与元数据。</p><span class="tag">一次性 VFS · 无全局锁</span></div>
@@ -240,8 +277,8 @@
         </div>
       </section>
 
-      <section class="scene" data-dur="23" data-caption="QEMU virt 实测数据（lia）。Stage 8–10 优化持续降低 syscall、read/write、pipe 与 fork/execve 延迟。">
-        <div class="kicker reveal">07 / MEASURED</div>
+      <section class="scene" data-dur="21" data-caption="QEMU virt 实测数据（单位 μs）。Stage 8–11 优化持续降低 syscall、read/write、pipe、select 与 fork/execve 延迟。">
+        <div class="kicker reveal">08 / MEASURED</div>
         <h2 class="reveal" style="--d:.08s">实测性能（QEMU virt）</h2>
         <p class="lead reveal" style="--d:.16s">单位 μs，数值按 <span style="color:#93c5fd">riscv64</span> / <span style="color:#99f6e4">loongarch64</span> 排列；来源：<span class="mono">Stage 10 final glibc lmbench</span>。</p>
         <table class="metric-table reveal" style="--d:.24s">
@@ -256,11 +293,16 @@
             <tr><td>Process fork+execve</td><td class="num rv">556.70</td><td class="num la">1127.20</td><td class="note">992 / 1889 → -40~43%</td></tr>
           </tbody>
         </table>
-        <p class="note reveal" style="--d:.34s">数值取 QEMU virt（<span class="mono">-smp 1</span>）下的实测日志，四舍五入到两位小数；不代表裸机性能。</p>
+        <div class="metric-cards reveal" style="--d:.34s">
+          <div class="metric-card"><div class="big">-48%</div><div class="lbl">fork+exit（riscv64）</div><div class="bar-track"><div class="bar-fill" style="--w:48%"></div></div></div>
+          <div class="metric-card"><div class="big">-43%</div><div class="lbl">fork+execve（riscv64）</div><div class="bar-track"><div class="bar-fill" style="--w:43%"></div></div></div>
+          <div class="metric-card"><div class="big">-16%</div><div class="lbl">Simple syscall（双架构）</div><div class="bar-track"><div class="bar-fill" style="--w:16%"></div></div></div>
+        </div>
+        <p class="note reveal" style="--d:.44s">数值取 QEMU virt（<span class="mono">-smp 1</span>）下的实测日志，四舍五入到两位小数；不代表裸机性能。</p>
       </section>
 
-      <section class="scene" data-dur="20" data-caption="验证闭环：离线构建，双架构 QEMU 官方组自然关机；libctest 保留 36 个已知基线/环境失败，不宣称全部通过。">
-        <div class="kicker reveal">08 / VERIFY</div>
+      <section class="scene" data-dur="16" data-caption="验证闭环：离线构建，双架构 QEMU 官方组自然关机；libctest 保留 36 个已知基线/环境失败，不宣称全部通过。">
+        <div class="kicker reveal">09 / VERIFY</div>
         <h2 class="reveal" style="--d:.08s">从离线构建到自然关机</h2>
         <ul class="check-list">
           <li class="reveal" style="--d:.16s">所有第三方依赖 vendored，构建离线、可复现</li>
@@ -276,6 +318,20 @@
           <a class="btn" href="architecture/README.md">阅读架构文档</a>
           <a class="btn" href="../README.md">返回 README</a>
         </div>
+      </section>
+
+      <section class="scene" data-dur="16" data-caption="工程闭环：长文需求与人工架构决策先定边界，AI 并行探索/实现/测试；文档、交互式可视化和网页动态演示随代码同步。">
+        <div class="kicker reveal"><span class="pulse-dot"></span>10 / METHOD</div>
+        <h2 class="reveal" style="--d:.08s">人主导架构，AI 加速工程闭环</h2>
+        <div class="mini-flow">
+          <div class="mini-step reveal" style="--d:.18s"><div class="idx">01 · SPEC</div><div class="t">长文需求</div><div class="d">边界、锁顺序、验收标准先写清楚；方案比较后再推进。</div></div>
+          <div class="mini-step reveal" style="--d:.26s"><div class="idx">02 · PARALLEL</div><div class="t">多 Agent 协作</div><div class="d">探索、实现、审查并行；修改范围与写入权限明确限定。</div></div>
+          <div class="mini-step reveal" style="--d:.34s"><div class="idx">03 · VERIFY</div><div class="t">分阶段验证</div><div class="d">每阶段双架构编译 + QEMU 测试，公共路径保持一致。</div></div>
+          <div class="mini-step reveal" style="--d:.42s"><div class="idx">04 · DOCS</div><div class="t">声明式文档</div><div class="d">架构主题拆分、互相链接；接口契约与代码同步。</div></div>
+          <div class="mini-step reveal" style="--d:.5s"><div class="idx">05 · DEMO</div><div class="t">交互式可视化</div><div class="d">离线单文件架构图，支持搜索、过滤、流程步骤与抽屉。</div></div>
+          <div class="mini-step reveal" style="--d:.58s"><div class="idx">06 · CLOSE</div><div class="t">收尾与复盘</div><div class="d">性能数据、已知边界与 AI 使用说明一并进入仓库。</div></div>
+        </div>
+        <p class="note reveal" style="--d:.66s">本页本身就是演示交付物：无需视频文件，浏览器打开即可全屏播放，也可直接进入可交互架构可视化继续探索。</p>
       </section>
     </div>
   </main>
@@ -375,11 +431,20 @@
   document.getElementById('prev').addEventListener('click', () => go(current - 1));
   document.getElementById('next').addEventListener('click', () => go(current + 1));
   document.getElementById('restart').addEventListener('click', () => { go(0); play(); });
+  const fullscreen = document.getElementById('fullscreen');
+  fullscreen.addEventListener('click', () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.();
+    } else {
+      document.documentElement.requestFullscreen?.();
+    }
+  });
   document.addEventListener('keydown', (event) => {
     if (event.code === 'Space') { event.preventDefault(); playing ? pause() : play(); }
     if (event.code === 'ArrowLeft') { go(current - 1); }
     if (event.code === 'ArrowRight') { go(current + 1); }
     if (event.code === 'KeyR') { go(0); play(); }
+    if (event.code === 'KeyF') { fullscreen.click(); }
   });
 
   go(0);
