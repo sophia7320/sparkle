@@ -831,8 +831,7 @@ pub fn rearm_timer() {
                 }
                 let deliverable = (proc.sig_pending & !proc.sig_mask) != 0
                     || proc.sig_pending & sig_bit(SIGKILL) != 0;
-                (deliverable || state.has_other_runnable(state.current))
-                    .then(|| now.saturating_add(SCHED_TIMESLICE_US))
+                deliverable.then(|| now.saturating_add(SCHED_TIMESLICE_US))
             });
             match (deadline, tick) {
                 (Some(deadline), Some(tick)) => Some(deadline.min(tick)),
@@ -1336,12 +1335,8 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                         deliver_now = true;
                     } else if proc.resched {
                         proc.resched = false;
-                        if state.has_other_runnable(current) {
-                            enqueue_current = true;
-                            need_schedule = true;
-                        } else {
-                            deliver_now = true;
-                        }
+                        enqueue_current = true;
+                        need_schedule = true;
                     } else {
                         deliver_now = true;
                     }
