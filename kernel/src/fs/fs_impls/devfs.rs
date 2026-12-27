@@ -35,7 +35,13 @@ const DEV_RTC_PATHS: &[&str] = &["/dev/misc/rtc", "/dev/rtc", "/dev/rtc0"];
 fn is_device(path: &str) -> bool {
     matches!(
         path,
-        "/dev/null" | "/dev/zero" | "/dev/random" | "/dev/urandom" | "/dev/tty" | "/dev/console"
+        "/dev/null"
+            | "/dev/zero"
+            | "/dev/random"
+            | "/dev/urandom"
+            | "/dev/tty"
+            | "/dev/console"
+            | "/dev/cpu_dma_latency"
     ) || DEV_RTC_PATHS.contains(&path)
 }
 
@@ -52,6 +58,7 @@ fn inode_for(path: &str) -> u64 {
         "/dev/misc/rtc" => 0x20008,
         "/dev/random" => 0x20009,
         "/dev/urandom" => 0x2000a,
+        "/dev/cpu_dma_latency" => 0x2000b,
         _ => 0,
     }
 }
@@ -119,7 +126,7 @@ impl Vfs for DevFs {
 
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
         match path {
-            "/dev/null" | "/dev/tty" | "/dev/console" => Some(0),
+            "/dev/null" | "/dev/tty" | "/dev/console" | "/dev/cpu_dma_latency" => Some(0),
             "/dev/zero" => {
                 out.fill(0);
                 Some(out.len())
@@ -150,6 +157,7 @@ impl Vfs for DevFs {
                 ("rtc0".to_string(), false),
                 ("misc".to_string(), true),
                 ("shm".to_string(), true),
+                ("cpu_dma_latency".to_string(), false),
             ]),
             "/dev/misc" => Some(vec![("rtc".to_string(), false)]),
             _ => None,
