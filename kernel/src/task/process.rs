@@ -793,6 +793,7 @@ impl TaskManager {
 
 /// Absolute microsecond deadline of the next armed HAL timer, or `0` when disarmed.
 static TIMER_ARMED_DEADLINE: AtomicU64 = AtomicU64::new(0);
+const SCHED_TIMESLICE_US: u64 = 5_000;
 
 fn earliest_deadline_us(state: &TaskManager) -> Option<u64> {
     state
@@ -819,14 +820,29 @@ fn earliest_deadline_us(state: &TaskManager) -> Option<u64> {
 
 /// Arms or disarms the supervisor timer for the earliest pending deadline.
 pub fn rearm_timer() {
+    let now = ostd::hal::current_time_us();
     let earliest = {
         let guard = TASK_MANAGER.lock();
-        guard.as_ref().and_then(earliest_deadline_us)
+        guard.as_ref().and_then(|state| {
+            let deadline = earliest_deadline_us(state);
+            let tick = state.procs.get(&state.current).and_then(|proc| {
+                if proc.state != ProcState::Runnable {
+                    return None;
+                }
+                let deliverable = (proc.sig_pending & !proc.sig_mask) != 0
+                    || proc.sig_pending & sig_bit(SIGKILL) != 0;
+                (deliverable || state.has_other_runnable(state.current))
+                    .then(|| now.saturating_add(SCHED_TIMESLICE_US))
+            });
+            match (deadline, tick) {
+                (Some(deadline), Some(tick)) => Some(deadline.min(tick)),
+                (deadline, tick) => deadline.or(tick),
+            }
+        })
     };
     let prev = TIMER_ARMED_DEADLINE.load(AtomicOrdering::Relaxed);
     match earliest {
         Some(deadline) => {
-            let now = ostd::hal::current_time_us();
             if prev == 0 || deadline < prev || prev <= now {
                 let delta = deadline.saturating_sub(now).max(1);
                 ostd::hal::set_next_timer_after_us(delta);
