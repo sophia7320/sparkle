@@ -52,7 +52,7 @@ pub trait Vfs: Send {
 - `read_file` 返回完整内容拷贝；`read_at` 返回实际读取字节数，目录或越过末尾通常返回 `Some(0)`，路径不存在返回 `None`。
 - `write_at` 返回实际写入字节数，路径不存在/为目录返回 `None`；`truncate` 默认返回 `false`，成功返回 `true`；`rename`/`remove_dir` 默认返回 `false`，表示不支持或失败。
 - `list_dir` 返回 `(名称, 是否目录)` 列表，非目录/不存在返回 `None`。
-- 管道：`create_pipe` 返回管道 id；`pipe_write`/`pipe_read` 返回实际字节数，id 不存在返回 `None`；`pipe_poll` 返回 `None` 表示管道不存在；缓冲区容量由实现决定（当前 `MemVfs` 为 16 KiB）。
+- 管道：`create_pipe` 返回管道 id；`pipe_write`/`pipe_read` 返回实际字节数，id 不存在返回 `None`；`pipe_poll` 返回 `None` 表示管道不存在；缓冲区容量由实现决定（当前 `MemVfs` 为 16 KiB）。`ppoll`/`pselect6` 使用 `pipe_poll` 计算管道与 socketpair 的就绪位；`process::wake_pipe_*` 在管道事件/关闭时还会唤醒 `WaitingPoll` 任务与网络等待者。
 - trait 要求 `Send`，因为全局 `Box<dyn Vfs>` 在互斥锁下被跨调用共享；`with_vfs` 提供 `&mut dyn Vfs` 访问。
 
 ## 全局挂载

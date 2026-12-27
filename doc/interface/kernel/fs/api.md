@@ -1,6 +1,6 @@
 # `kernel::fs::api`
 
-源文件：`fs/api.rs`。模块通过 `#[syscall_api] mod handlers { ... }` 生成 `pub enum Syscall`（37 个变体）与 `pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>`，并用 `pub use handlers::*;` 导出全部 `pub fn sys_*` 处理函数（签名均为 `pub fn sys_*(args: &SyscallArgs) -> SyscallResult`）。具体实现位于私有模块 `sys_impl`，仅通过 glob 导入在模块内调用；下表中的实现名（`*_impl`）不是公开 API。
+源文件：`fs/api.rs`。模块通过 `#[syscall_api] mod handlers { ... }` 生成 `pub enum Syscall`（38 个变体）与 `pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>`，并用 `pub use handlers::*;` 导出全部 `pub fn sys_*` 处理函数（签名均为 `pub fn sys_*(args: &SyscallArgs) -> SyscallResult`）。具体实现位于私有模块 `sys_impl`，仅通过 glob 导入在模块内调用；下表中的实现名（`*_impl`）不是公开 API。
 
 ## 处理函数清单
 
@@ -43,6 +43,7 @@
 | 276 | `RenameAt2` / `sys_renameat2` | `renameat2_impl` |
 | 291 | `Statx` / `sys_statx` | `statx_impl` |
 | 439 | `FaccessAt2` / `sys_faccessat2` | `faccessat_impl` |
+| 227 | `Msync` / `sys_msync` | `handlers::sys_msync`（内联，恒 `Ok(0)`） |
 
 ## 内部解析与文件描述符操作
 
@@ -153,4 +154,16 @@
 | 48 | `1024` | 56 | `0` |
 | 64 | `255` | 72 | `PAGE_SIZE` (4096) |
 
-`ppoll_impl` 按每个 8 字节用户项处理：`fd = i32 LE (bytes 0..4)`、`events = u16 LE (4..6)`、写回 `revents u16 LE (6..8)`；`fd < 0` → `revents=0`；`get_fd_kind(fd).is_ok()` → `revents = events & (0x1 | 0x4)`；否则 `revents = 0x20`（POLLNVAL）；计数 `revents != 0` 的项并返回该计数；不阻塞、不解析 timeout/sigmask、不使用 `Vfs::pipe_poll`。
+`ppoll_impl`（`Ppoll=73`）当前语义：
+
+- 参数：`args[0]=fds`（每项 8 字节：`fd: i32 LE`、`events: u16 LE`、用户写回 `revents: u16 LE`）、`args[1]=nfds`、`args[2]=timeout`（`timespec` 指针或 0）、`args[3]=sigmask`（未用）。`nfds > 4096` → `EINVAL`。
+- 超时解析：`args[2]==0` 为无限等待；否则读取 16 字节 `timespec`（`sec: i64 LE`、`nsec: i64 LE`，拷贝失败 `EFAULT`），`sec < 0 || nsec < 0 || nsec >= 1_000_000_000` → `EINVAL`；`timeout_ms = sec.saturating_mul(1000).saturating_add(ceil(nsec/1_000_000))`（`None` 表示无限）。
+- 读/写就绪：先读取当前进程的 `poll_active` 与 `poll_deadline_ms`；`active` 时沿用已存 `poll_deadline_ms`（`0` 无限），否则 `deadline_ms = timeout_ms.map(|ms| now_ms.saturating_add(ms)).unwrap_or(0)`。
+- 每个 fd 读取 8 字节（偏移溢出 `EINVAL`、地址溢出/读取失败 `EFAULT`）；`fd < 0` → `revents=0`；`get_fd_kind` 不存在 → `0x20`（POLLNVAL）；否则按 `ppoll_revents(kind, events)` 计算 `revents`（`POLLIN=0x1`, `POLLOUT=0x4`, `POLLERR=0x8`, `POLLHUP=0x10`, `POLLNVAL=0x20`）：
+  - `FdKind::PipeRead(id)`：`pipe_poll(id)` 为 `None` → `POLLNVAL`；请求 `POLLIN` 且 `readable` → 置 `POLLIN`；`!has_pipe_writer(id)` → 另置 `POLLHUP`。
+  - `FdKind::PipeWrite(id)`：`pipe_poll(id)` 为 `None` → `POLLNVAL`；`!has_pipe_reader(id)` → `POLLERR`；否则请求 `POLLOUT` 且 `writable` → `POLLOUT`，否则 `0`。
+  - `FdKind::Socket { read_id, write_id }` 且 `!net::is_token(write_id)`（socketpair）：`pipe_poll(read_id)` 为 `None` → `POLLNVAL`；请求 `POLLIN` 且 `readable` 置 `POLLIN`，`!has_pipe_writer(read_id)` 置 `POLLHUP`，`!has_pipe_reader(write_id)` 置 `POLLERR`，否则请求 `POLLOUT` 且 `pipe_poll(write_id).writable` 置 `POLLOUT`。
+  - 其他 fd（net socket、stdin/stdout/stderr、普通文件、目录）：直接返回 `events & (POLLIN | POLLOUT)`（请求即就绪，无真实文件/socket 状态检查）。
+- 写回与阻塞：计数 `revents != 0` 的项为 `ready`；若 `ready > 0` 或 `deadline_ms != 0 && now_ms >= deadline_ms`，`active` 时调用 `clear_poll_wait()`，将全部 `revents` 写回用户（失败 `EFAULT`）并返回 `Ok(ready)`。否则若 `!active` 调用 `begin_poll_wait(deadline_ms)`；随后调用 `block_waiting_poll()`：成功返回 `Ok(0)`（进程置 `WaitingPoll` 并把保存 `ctx` 的 `sepc` 回退 4 字节，由 `wake_poll_waiters`/timer 唤醒后重跑本 syscall），失败（无任务/进程）返回 `Err(EINVAL)`。
+- `sigmask` 未使用；`ppoll` 不检查 `fd` 的事件位是否合法，仅保留上述位；阻塞等待在 `task/process.md` 的 `WaitingPoll`/`poll_active` 机制中描述；信号打断返回 `EINTR`。
+- `sys_msync`（`Msync=227`）忽略参数直接返回 `Ok(0)`（无回写/同步实现）。

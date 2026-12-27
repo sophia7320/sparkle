@@ -22,6 +22,7 @@ pub enum Errno {
     EPERM = 1,
     ENOENT = 2,
     ESRCH = 3,
+    EINTR = 4,
     ENOEXEC = 8,
     EBADF = 9,
     ECHILD = 10,
@@ -59,7 +60,7 @@ impl Errno {
 pub type SyscallResult = Result<isize, Errno>;
 ```
 
-说明：`Errno` 的判别值与 Linux asm-generic 一致，`as_isize()` 返回负值供 ABI 使用；当前枚举只包含内核实际使用的错误号，未列出的错误号不可表达。
+说明：`Errno` 的判别值与 Linux asm-generic 一致（当前包含 `EINTR = 4`），`as_isize()` 返回负值供 ABI 使用；当前枚举只包含内核实际使用的错误号，未列出的错误号不可表达。
 
 ## 系统调用处理函数契约
 
@@ -69,7 +70,7 @@ pub type SyscallResult = Result<isize, Errno>;
 pub fn <handler>(args: &SyscallArgs) -> SyscallResult
 ```
 
-`args.args` 对应寄存器 `a0..a5`，按小端/架构 ABI 解释。处理函数在当前进程 trap 现场已保存（`prepare_syscall` 完成）后调用；返回 `Ok(value)` 为成功返回值，`Err(err)` 由分派入口转换为 `err.as_isize()`。需要阻塞的处理函数通过进程状态（`WaitingPipe`/`WaitingChild`/`Sleeping`/`WaitingFutex`）与保存的 `TrapFrame` 协作等待，不返回内核阻塞循环；具体见各子系统与 `task/process.md`。
+`args.args` 对应寄存器 `a0..a5`，按小端/架构 ABI 解释。处理函数在当前进程 trap 现场已保存（`prepare_syscall` 完成）后调用；返回 `Ok(value)` 为成功返回值，`Err(err)` 由分派入口转换为 `err.as_isize()`。需要阻塞的处理函数通过进程状态（`WaitingPipe`/`WaitingChild`/`Sleeping`/`WaitingFutex`/`WaitingPoll`）与保存的 `TrapFrame` 协作等待，不返回内核阻塞循环；信号可打断阻塞路径使保存的 `ctx` 返回 `EINTR`（`Errno::EINTR=4`）；具体见各子系统与 `task/process.md`。
 
 ## 字符串与参数读取辅助函数
 

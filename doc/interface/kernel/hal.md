@@ -83,15 +83,17 @@ pub fn decode_rt_sigframe(
 | `USER_STACK_INITIAL_OFFSET` | `16` | `16` | `0` |
 | `RT_SIGFRAME_SIZE` / `UC_OFFSET` | `1088` / `128` | `576` / `128` | 见 `trap_stub` |
 | `SIGRETURN_TRAMPOLINE_VA` | `0x0000_003f_ffff_f000` | 同左 | 见 `trap_stub` |
+| `SIGRETURN_TRAMPOLINE_BYTES` | `&[0x93,0x08,0xb0,0x08,0x73,0x00,0x00,0x00]` | `&[0x0b,0x2c,0x82,0x03,0x00,0x00,0x2b,0x00]` | 见 `trap_stub` |
 | `virtio_mmio_slots()` | 8 个槽（`0x1000_1000` 起，每槽 `0x1000`） | 空 | 空 |
 | `pci_ecam()` / `pci_mmio_window()` | `None` / `None` | `Some((0x2000_0000, 0x0800_0000))` / `Some((0x4000_0000, 0x4000_0000))` | `None` / `None` |
 | `ram_range()` | `(0x8400_0000, 0x8400_0000 + FRAME_POOL_BYTES)` | `(0x0400_0000, 0x0400_0000 + FRAME_POOL_BYTES)` | `(0, 0)` |
 
-`TrapFrame` 安全方法（内核 trap 策略使用）：`is_syscall() -> bool`、`is_write_page_fault() -> bool`、`is_timer_interrupt() -> bool`、`syscall_number() -> usize`、`syscall_args() -> [usize; 6]`、`syscall_arg(usize) -> Option<usize>`、`set_syscall_arg(usize, usize) -> bool`、`set_syscall_return(isize)`、`reg(usize) -> Option<usize>`、`set_reg(usize, usize) -> bool`、`sp() -> UserAddr`、`set_sp(UserAddr)`、`ra() -> UserAddr`、`set_ra(UserAddr)`、`set_sepc(UserAddr)`、`advance_sepc(usize)`、`rewind_sepc(usize)`、`set_tls(usize)`、`fork_child(Option<UserAddr>) -> TrapFrame`、`reset_user(UserAddr, UserAddr)`、`cause() -> usize`、`sepc() -> UserAddr`、`stval() -> UserAddr`。`enter_user_root`/`switch_root` 只在 `ostd::hal` 内 `pub(crate)`，内核经 `ostd::task::{enter_user, enter_user_root_phys}` 与 `AddressSpace::activate` 调用。
+`TrapFrame` 安全方法（内核 trap 策略与信号投递使用）：`is_syscall() -> bool`、`is_write_page_fault() -> bool`、`is_timer_interrupt() -> bool`、`syscall_number() -> usize`、`syscall_args() -> [usize; 6]`、`syscall_arg(usize) -> Option<usize>`、`set_syscall_arg(usize, usize) -> bool`、`set_syscall_return(isize)`、`reg(usize) -> Option<usize>`、`set_reg(usize, usize) -> bool`、`sp() -> UserAddr`、`set_sp(UserAddr)`、`ra() -> UserAddr`、`set_ra(UserAddr)`、`set_sepc(UserAddr)`、`set_user_interrupts_enabled(bool)`、`advance_sepc(usize)`、`rewind_sepc(usize)`、`set_tls(usize)`、`fork_child(Option<UserAddr>) -> TrapFrame`、`reset_user(UserAddr, UserAddr)`、`cause() -> usize`、`sepc() -> UserAddr`、`stval() -> UserAddr`。`enter_user_root`/`switch_root` 只在 `ostd::hal` 内 `pub(crate)`，内核经 `ostd::task::{enter_user, enter_user_root_phys}` 与 `AddressSpace::activate` 调用。
 
 ## 不变量与使用约束
 
 - `hal` 的所有转发函数为安全函数；底层 `unsafe` 仅在 `ostd::hal` 内。
-- `TrapFrame::fork_child` 把子进程 `a0` 清零并可覆盖 `sp`；`reset_user` 清空通用寄存器并设置 `sepc=entry`、`sp=stack_pointer`。
-- 信号帧编解码当前已由 HAL 提供（riscv64/loongarch64），但 `kernel/src` 尚未接入信号投递；`hal::api` 为空。
-- `exit`/`halt` 不返回；`fence`/`flush_tlb` 对应平台内存屏障/TLB 刷新；`current_time_us`/`current_time_ms` 为单调时间。
+- `TrapFrame::fork_child` 把子进程 `a0` 清零并可覆盖 `sp`；`reset_user` 清空通用寄存器并设置 `sepc=entry`、`sp=stack_pointer`；信号投递通过 `set_syscall_arg`/`set_ra`/`set_sepc`/`set_sp`/`set_user_interrupts_enabled` 构造用户处理函数现场，`sigreturn` 通过 `decode_rt_sigframe` 恢复寄存器、PC、mask 与 altstack。
+- 信号帧编解码（`encode_rt_sigframe`/`decode_rt_sigframe`）与 `SignalInfo`/`SignalAltStack`/`SignalFrameState` 已被 `task/process.rs` 的信号投递与 `rt_sigreturn` 使用；`kernel/src/task/elf.rs` 把 `SIGRETURN_TRAMPOLINE_BYTES` 映射到 `SIGRETURN_TRAMPOLINE_VA` 页（R+X）。`enable_timer_interrupt`/`acknowledge_timer_interrupt`/`set_next_timer_after_us` 已由 `task/process.rs` 的定时器调度使用（`start_init` 启用 `enable_timer_interrupt`，`rearm_timer` 编程下一次中断，`handle_timer_interrupt` 确认中断）。`hal::api` 为空。
+- `exit`/`halt` 不返回；`fence`/`flush_tlb` 对应平台内存屏障/TLB 刷新；`current_time_us`/`current_time_ms` 为单调时间，供 `ITIMER_REAL`、睡眠与 futex/poll 截止转换使用。
+- `RT_SIGFRAME_SIZE` 为 0 的 host/stub 配置下，信号投递函数返回无帧支持状态，`trap.rs` 的用户故障路径退化为日志 + `exit(1)`；`task/api.rs` 的 `rt_sigreturn` 返回 `EINVAL`。

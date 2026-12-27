@@ -70,8 +70,8 @@ pub struct NetState {
     next_token: usize, // 私有
     next_port: u16,    // 私有，初始 40000
     pub sockets: BTreeMap<usize, Socket>,
-    pub select_deadlines: BTreeMap<usize, Option<u64>>, // pid -> deadline（None 无超时）
-    pub wait_args: BTreeMap<usize, usize>,              // pid -> 重试时恢复的 args[0]
+    pub select_deadlines: BTreeMap<usize, Option<u64>>, // 结构保留字段；当前 pselect6 不再读写
+    pub wait_args: BTreeMap<usize, usize>,              // 结构保留字段；当前 dispatch/block_retry 不再读写
 }
 ```
 
@@ -92,7 +92,7 @@ pub fn prune_dead(state: &mut NetState);
 
 - `NetState::alloc_token(&mut self) -> usize`：返回 `TOKEN_BASE + next_token`，`next_token = (next_token + 1) % TOKEN_COUNT`；token 范围 `0x4000_0000..0x4400_0000`（`is_token` 判定）。net socket 以 `FdKind::Socket { read_id: WAKE_ID, write_id: token }` 关联该 token。
 - `NetState::alloc_port(&mut self) -> u16`：从 `next_port`（初始 `40000`，到 `60000` 回绕 `40000`）最多扫描 20000 个端口，跳过任意满足 `proto==Udp && bound && local.port==port && process::has_pipe_writer(token)` 的已占用端口；无可用端口回退 `40000`。
-- `with_net(f)`：锁定全局 `NET` 互斥锁并对 `NetState` 执行闭包；闭包内禁止重入 `with_net`、阻塞或休眠。`net` 闭包内可调用 `has_pipe_writer`/`futex_wake`/`alloc_fd`，形成 `NET -> TASK_MANAGER` 顺序。
-- `wake_net()`：调用 `crate::task::process::futex_wake(UserAddr::from_usize(WAKE_ID), usize::MAX)`，唤醒所有等待 futex 地址 `WAKE_ID` 的任务（网络阻塞重试等待者）。
+- `with_net(f)`：锁定全局 `NET` 互斥锁并对 `NetState` 执行闭包；闭包内禁止重入 `with_net`、阻塞或休眠。`net` 闭包内可调用 `has_pipe_writer`/`futex_wake`/`alloc_fd`，形成 `NET -> TASK_MANAGER`；`pselect6_impl` 在 `with_net` 闭包内调用 `Vfs::pipe_poll`，形成 `NET -> VFS`（见顶层 README 锁顺序）。
+- `wake_net()`：调用 `crate::task::process::futex_wake(UserAddr::from_usize(WAKE_ID), usize::MAX)`，唤醒所有等待 futex 地址 `WAKE_ID` 的任务（网络阻塞/pselect 重试等待者）；`process::notify_pipe_event` 在管道读写/关闭唤醒时也调用 `net::wake_net()` 以唤醒 pselect 等待者。
 - `prune_dead(state)`：收集所有 socket 的 `pending` 队列中出现的 token；对 `sockets` 中不在 `pending` 且 `!has_pipe_writer(token)` 的 token，删除对应 `Socket`；若有删除则调用 `wake_net()`。用于回收无进程持有且无监听者挂起的 socket。
 - 零成本说明：所有网络状态集中在单张 `BTreeMap` 锁内，无逐包分配对象之外的原型；TCP/UDP 数据在 `VecDeque` 中自有存储，发送/接收路径不保留设备 DMA 缓冲。

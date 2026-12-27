@@ -1,6 +1,6 @@
 # `kernel` 接口文档
 
-本目录描述 `sparkle-kernel`（库名 `sparkle_kernel`）在 `master cda4553` 下的对外与内核内部接口。所有签名使用 `no_std` Rust，代码标识符与类型名为英文，说明为中文。`ostd` 侧接口见 `../ostd/`；本目录只覆盖 `kernel/src/**` 及其直接依赖的既有 `ostd`/`virtio` 接口契约。
+本目录描述 `sparkle-kernel`（库名 `sparkle_kernel`）在 `master 0bf9eba` 下的对外与内核内部接口。所有签名使用 `no_std` Rust，代码标识符与类型名为英文，说明为中文。`ostd` 侧接口见 `../ostd/`；本目录只覆盖 `kernel/src/**` 及其直接依赖的既有 `ostd`/`virtio` 接口契约。
 
 ## 文件索引
 
@@ -63,7 +63,7 @@ net::api::dispatch
 
 ### 系统调用映射表
 
-#### `fs::api`（37 个）
+#### `fs::api`（38 个）
 
 | 编号 | 变体 / 处理函数 | 编号 | 变体 / 处理函数 |
 | --- | --- | --- | --- |
@@ -85,7 +85,7 @@ net::api::dispatch
 | 82 | `Fsync` / `sys_fsync` | 83 | `Fdatasync` / `sys_fdatasync` |
 | 88 | `UtimensAt` / `sys_utimensat` | 199 | `SocketPair` / `sys_socketpair` |
 | 276 | `RenameAt2` / `sys_renameat2` | 291 | `Statx` / `sys_statx` |
-| 439 | `FaccessAt2` / `sys_faccessat2` | | |
+| 439 | `FaccessAt2` / `sys_faccessat2` | 227 | `Msync` / `sys_msync` |
 
 #### `mm::api`（4 个）
 
@@ -94,13 +94,14 @@ net::api::dispatch
 | 214 | `Brk` / `sys_brk` | 215 | `Munmap` / `sys_munmap` |
 | 222 | `Mmap` / `sys_mmap` | 226 | `Mprotect` / `sys_mprotect` |
 
-#### `task::api`（45 个）
+#### `task::api`（47 个）
 
 | 编号 | 变体 / 处理函数 | 编号 | 变体 / 处理函数 |
 | --- | --- | --- | --- |
 | 93 | `Exit` / `sys_exit` | 94 | `ExitGroup` / `sys_exit_group` |
 | 96 | `SetTidAddress` / `sys_set_tid_address` | 99 | `SetRobustList` / `sys_set_robust_list` |
-| 101 | `Nanosleep` / `sys_nanosleep` | 113 | `ClockGettime` / `sys_clock_gettime` |
+| 101 | `Nanosleep` / `sys_nanosleep` | 102 | `Getitimer` / `sys_getitimer` |
+| 103 | `Setitimer` / `sys_setitimer` | 113 | `ClockGettime` / `sys_clock_gettime` |
 | 114 | `ClockGetres` / `sys_clock_getres` | 115 | `ClockNanosleep` / `sys_clock_nanosleep` |
 | 118 | `SchedSetParam` / `sys_sched_setparam` | 119 | `SchedSetScheduler` / `sys_sched_setscheduler` |
 | 120 | `SchedGetScheduler` / `sys_sched_getscheduler` | 121 | `SchedGetParam` / `sys_sched_getparam` |
@@ -148,7 +149,7 @@ net::api::dispatch
 | `net` | 242 | `accept4` | 复用 `accept_impl`（忽略 flags） |
 | `net`（前置拦截） | 25 / 57 / 63 / 64 | `fcntl` / `close` / `read` / `write` | 仅 net socket token 归属网络栈，否则回落 `fs::api` |
 
-合计独立编号 106 个；`net::api` 的 18 个宏外编号与 `fs`/`mm`/`task`/`sync`/`syscall` 的 88 个宏生成编号无重复，`25/57/63/64` 的归属由 fd 类型决定。`hal::api` 不注册任何编号。
+合计独立编号 109 个；`net::api` 的 18 个宏外编号与 `fs`/`mm`/`task`/`sync`/`syscall` 的 91 个宏生成编号无重复，`25/57/63/64` 的归属由 fd 类型决定。`hal::api` 不注册任何编号。
 
 ## 锁顺序与并发不变量
 
@@ -156,20 +157,19 @@ net::api::dispatch
 
 - 全局状态锁：`TASK_MANAGER`（`task/process.rs`）、`VFS`（`fs/vfs.rs`）、`NET`（`net/mod.rs`）。
 - 每地址空间锁：`SharedSpaceInner.mm`（`Mutex<MmState>`）与 `SharedSpaceInner.space`（`Mutex<AddressSpace>`），固定获取顺序为 `mm -> space`；`SharedSpace::with_user_read`/`with_user_write` 在持有 `mm` 和 `space` 时映射延迟页，随后释放 `mm`、保持 `space` 锁调用 `AddressSpace::with_user_*` 闭包。
-- 全局锁顺序：`VFS` 或 `NET`（两者互不嵌套）可进入 `TASK_MANAGER`；`TASK_MANAGER` 可进入 `SharedSpace`（`mm -> space`）。不存在持有 `TASK_MANAGER` 时获取 `VFS` 或 `NET` 的路径；`TASK_MANAGER` 相关函数在进入 VFS/网络处理前先释放任务锁（`execve_current` 在加载新镜像前读 VFS，`wake_pipe_readers`/`wake_pipe_writers` 在释放任务锁后操作 VFS/唤醒，`mmap_current` 先释放任务锁再读文件）。`ProcFs` 在 `VFS` 锁内调用 `process_snapshot`/`current_pid_value`/`process_exists`，形成 `VFS -> TASK_MANAGER`；`net` 在 `NET` 锁内调用 `has_pipe_writer`/`futex_wake`/`alloc_fd`，形成 `NET -> TASK_MANAGER`。
+- 全局锁顺序：`NET` 可进入 `VFS`（`pselect6_impl` 的管道就绪闭包在 `with_net` 内调用 `Vfs::pipe_poll`）与 `TASK_MANAGER`（`has_pipe_writer`/`futex_wake`/`alloc_fd`）；`VFS` 可进入 `TASK_MANAGER`（`ProcFs` 在 `with_vfs` 锁内调用 `process_snapshot`/`current_pid_value`/`process_exists`）；`TASK_MANAGER` 可进入 `SharedSpace`（`mm -> space`）。不存在持有 `TASK_MANAGER` 时获取 `VFS`/`NET`，或持有 `VFS` 时获取 `NET` 的路径；`TASK_MANAGER` 相关函数在进入 VFS/网络处理前先释放任务锁（`execve_current` 在加载新镜像前读 VFS，`wake_pipe_readers`/`wake_pipe_writers` 在释放任务锁后操作 VFS/唤醒，`mmap_current` 先释放任务锁再读文件）。因此允许链为 `NET -> VFS -> TASK_MANAGER -> SharedSpace(mm -> space)` 与 `NET -> TASK_MANAGER -> SharedSpace(mm -> space)`。
 - 闭包限制：`with_vfs`、`with_net`、`with_current_process`、`AddressSpace::with_user_*` 的闭包在自旋锁持有期间执行，不得阻塞、睡眠或执行重 CPU 计算；`AddressSpace::with_user_*` 还持有内容页帧锁（见 `ostd` 文档）。
-- 调度器 `finish_syscall` 在释放 `TASK_MANAGER` 锁后才调用 `osstd::hal::busy_wait_ms` 等待最近的睡眠/futex 截止时间；等待期间无任何全局锁。
+- 调度器 `finish_syscall`/`handle_timer_interrupt` 在释放 `TASK_MANAGER` 锁后才调用 `ostd::hal::busy_wait_ms` 等待最近的 alarm/sleep/futex/poll 截止时间、`ClosedEvents::wake` 唤醒等待者与 `rearm_timer` 重装 HAL 定时器；等待期间无任何全局锁。`rearm_timer` 在锁外调用 `ostd::hal::{set_next_timer_after_us, acknowledge_timer_interrupt}`；`start_init` 调用 `ostd::hal::enable_timer_interrupt()` 启用 supervisor timer。
 
 ## 当前实现限制与已知捷径
 
 - 源码中的显式捷径注释仅两处，保持原文语义：
   - `fs/api.rs` `ftruncate_impl`：`shortcut: unlinked path-backed fd cannot resize data, accept for compatibility until inode refs`（路径不再存在时返回成功但不改变数据）。
   - `task/process.rs` `mmap_current`：`shortcut: unlinked open file mmap falls back to zero pages until inode refs`（文件路径不存在时按匿名零页映射）。
-- 文件描述符按路径字符串标识而非 inode 对象，因此 `dup`/`dup2`/`fork` 复制路径与偏移而非共享文件对象；`SocketPair` 使用管道队列实现为流式 socketpair；管道与 socketpair 的 Vfs 轮询仅通过 `pipe_poll` 查询，`ppoll`/`pselect6` 目前不消费该查询结果（`ppoll` 按 fd 存在性返回事件，`pselect6` 按 fd 类别与 socket 可读/可写状态返回）。
-- 信号接口 `rt_sigaction`/`rt_sigprocmask`/`rt_sigreturn` 当前为返回 `Ok(0)` 的占位实现，无信号投递与处理；`HAL` 已导出 `SignalInfo`/`SignalAltStack`/`SignalFrameState`/`encode_rt_sigframe`/`decode_rt_sigframe`/`RT_SIGFRAME_SIZE`/`RT_SIGFRAME_UC_OFFSET`/`SIGRETURN_TRAMPOLINE_*`，但 `kernel/src` 尚未调用。
-- 定时器接口（`HAL` 的 `enable_timer_interrupt`/`acknowledge_timer_interrupt`/`set_next_timer_after_us` 与 `TrapFrame::is_timer_interrupt`）在 `kernel/src` 中未接入；`trap.rs` 未处理 timer trap，调度采用协作式忙等。
+- 文件描述符按路径字符串标识而非 inode 对象，因此 `dup`/`dup2`/`fork` 复制路径与偏移而非共享文件对象；`SocketPair` 使用管道队列实现为流式 socketpair。`ppoll` 按 `pipe_poll` 消费管道/socketpair 可读、可写与 HUP/ERR/NVAL 就绪，并支持 `timespec` 超时与 `WaitingPoll` 阻塞；`pselect6` 对管道/socketpair 使用同样 `pipe_poll` 就绪检查，对其他 fd 与 socketpair 以外的 `Other` fd（普通文件/stdin/stdout/stderr）请求即就绪；`ppoll` 对 net socket 与普通文件仍按 `events & (POLLIN|POLLOUT)` 处理（未接入 net socket 可读/可写状态），`pselect6` 对 net socket 使用 `socket_readable`/`socket_writable`；两者均不处理 sigmask、except 监控或真实文件状态；`pselect6` 忽略 fd 错误（只不置位）。`ppoll` 使用 `WaitingPoll` + `poll_active`/`poll_deadline_ms`；`pselect6` 复用 `WaitingFutex + net::WAKE_ID` 重试（`block_retry_until`）并共享 `poll_active`/`poll_deadline_ms`；`NetState.select_deadlines`/`wait_args` 字段保留但当前未被读写。
+- 信号已实现：`rt_sigaction`/`rt_sigprocmask`/`rt_sigreturn`、`getitimer`/`setitimer`（仅 `ITIMER_REAL`）及 `kill`/`tkill`/`tgkill` 信号投递；每进程 `[SigAction; 65]`、`sig_mask`、`sig_pending` 位图、`altstack` 与 `alarm_*` 字段；信号投递经 HAL `encode_rt_sigframe`/`decode_rt_sigframe`，`load_elf` 为每个新地址空间映射 `SIGRETURN_TRAMPOLINE_VA` 页（`SIGRETURN_TRAMPOLINE_BYTES`，R+X）。`SIGCHLD` 仅在父进程显式设置非默认/非忽略处理器时置 pending；`SIGSEGV` 由用户页故障路径投递；`SIGALRM` 由 `ITIMER_REAL` 到期置 pending；`rt_sigreturn` 解码失败退出码 139。限制：无信号排队（单 pending 位/信号）、无 `sigaltstack` 系统调用、无 `SA_RESTART`（阻塞路径被信号打断返回 `EINTR`）、无作业停止/继续状态（`SIGSTOP` 默认按终止处理）、`fatal` 集合 `{4,7,8,11}` 绕过忽略分支（显式 `SIG_IGN` 仍进入信号帧路径）、`restorer` 字段仅保存/回传、`execve` 保留 `sig_mask` 且不清 `alarm_*`。
+- 定时器已接入：`start_init` 启用 supervisor timer；`rearm_timer` 在 alarm/sleep/futex/poll 截止时间中选择最近值调用 `set_next_timer_after_us`；`handle_timer_interrupt` 确认中断、处理 `ITIMER_REAL`/睡眠/futex/poll 超时、投递 pending 信号并可抢占用户态进程；`trap.rs` 首先处理 `is_timer_interrupt()`。调度器仍可由 `finish_syscall` 在无就绪任务时用 `busy_wait_ms` 等待最近截止时间；无 SMP/内核抢占，无 `ITIMER_VIRTUAL`/`ITIMER_PROF`。
 - 网络为纯内存 loopback IPv4/IPv6 TCP/UDP 实现（每 socket `VecDeque` 队列），`driver::probe_net` 仅完成 virtio-net 设备探测、特性协商与队列配置，不接入 `kernel::net` 栈；无真实网卡收发。
-- 无凭据模型：`getuid/geteuid/getgid/getegid` 恒返回 0，`set*uid/set*gid` 返回 0 且不保存状态；无权限检查。
-- 无信号、无进程组/会话/作业控制状态（`setsid` 返回当前 pid），无 `fork` 专用编号（统一 `clone`）。
+- 无凭据模型：`getuid/geteuid/getgid/getegid` 恒返回 0，`set*uid/set*gid` 返回 0 且不保存状态；无权限检查；无进程组/会话/作业控制状态（`setsid` 返回当前 pid），无 `fork` 专用编号（统一 `clone`）；`exit_group` 不终止同线程组其他线程。
 
-> 本文档对应工作树 `cda4553` 的源码。`kernel/src/task`、`kernel/src/trap.rs`、`kernel/src/hal` 后续若合入信号/定时器实现，需要以新源码重新核对并同步本目录中的签名与语义。
+> 本文档对应 master `0bf9eba` 的源码；后续 kernel 接口变更应以新源码重新核对并同步本目录中的签名与语义。
