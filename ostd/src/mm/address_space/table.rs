@@ -271,6 +271,16 @@ impl AddressSpace {
     /// Maps a zeroed user page at `va`. If a user page already exists at
     /// `va`, its permissions are updated. Returns false on conflict or OOM.
     pub fn map_user_page(&mut self, va: UserAddr, perm: UserPerm) -> bool {
+        self.map_user_page_inner(va, perm, true)
+    }
+
+    /// Maps a zeroed user page without flushing the TLB. The caller must
+    /// flush or switch to this address space before user access.
+    pub fn map_user_page_no_flush(&mut self, va: UserAddr, perm: UserPerm) -> bool {
+        self.map_user_page_inner(va, perm, false)
+    }
+
+    fn map_user_page_inner(&mut self, va: UserAddr, perm: UserPerm, flush: bool) -> bool {
         let va = va.align_down_4k();
         let raw = va.as_usize();
         if raw >= USER_VA_LIMIT {
@@ -282,7 +292,9 @@ impl AddressSpace {
             }
             let updated = ActivePaging::replace_perm(pte, perm);
             self.update_entry_perm(table, entry, updated, perm.contains(UserPerm::WRITE));
-            flush_tlb();
+            if flush {
+                flush_tlb();
+            }
             return true;
         }
         let Some(table0) = self.ensure_leaf_table(raw) else {
@@ -303,7 +315,9 @@ impl AddressSpace {
         if !self.write_entry_meta(table0, Self::index(raw, 0), pte, meta) {
             return false;
         }
-        flush_tlb();
+        if flush {
+            flush_tlb();
+        }
         true
     }
 
@@ -424,6 +438,16 @@ impl AddressSpace {
     }
 
     pub fn set_user_page_perm(&mut self, va: UserAddr, perm: UserPerm) -> bool {
+        self.set_user_page_perm_inner(va, perm, true)
+    }
+
+    /// Updates a user page's permissions without flushing the TLB. The caller
+    /// must flush or switch to this address space before user access.
+    pub fn set_user_page_perm_no_flush(&mut self, va: UserAddr, perm: UserPerm) -> bool {
+        self.set_user_page_perm_inner(va, perm, false)
+    }
+
+    fn set_user_page_perm_inner(&mut self, va: UserAddr, perm: UserPerm, flush: bool) -> bool {
         let va = va.align_down_4k();
         let Some((table, entry, pte)) = self.find_leaf(VirtAddr::from_usize(va.as_usize())) else {
             return false;
@@ -433,7 +457,9 @@ impl AddressSpace {
         }
         let updated = ActivePaging::replace_perm(pte, perm);
         self.update_entry_perm(table, entry, updated, perm.contains(UserPerm::WRITE));
-        flush_tlb();
+        if flush {
+            flush_tlb();
+        }
         true
     }
 

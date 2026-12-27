@@ -161,7 +161,7 @@ fn load_image(space: &mut AddressSpace, elf: &[u8], bias: usize) -> Option<Image
         brk_end = core::cmp::max(brk_end, page_end);
         let perm = user_perm(flags);
         for page in (page_start..page_end).step_by(PAGE_SIZE) {
-            if !space.map_user_page(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
+            if !space.map_user_page_no_flush(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
                 return None;
             }
             if let Some((_, existing)) = page_perms.iter_mut().find(|(addr, _)| *addr == page) {
@@ -184,7 +184,7 @@ fn load_image(space: &mut AddressSpace, elf: &[u8], bias: usize) -> Option<Image
         }
     };
     for (page, perm) in page_perms {
-        if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
+        if !space.set_user_page_perm_no_flush(UserAddr::from_usize(page), perm) {
             return None;
         }
     }
@@ -232,19 +232,21 @@ pub fn load_elf(
         return None;
     }
     for page in (eager_start..USER_STACK_TOP.as_usize()).step_by(PAGE_SIZE) {
-        if !space.map_user_page(UserAddr::from_usize(page), UserPerm::READ | UserPerm::WRITE) {
+        if !space
+            .map_user_page_no_flush(UserAddr::from_usize(page), UserPerm::READ | UserPerm::WRITE)
+        {
             return None;
         }
     }
     if !SIGRETURN_TRAMPOLINE_BYTES.is_empty() {
         let page = SIGRETURN_TRAMPOLINE_VA.align_down_4k();
-        if !space.map_user_page(page, UserPerm::READ | UserPerm::WRITE) {
+        if !space.map_user_page_no_flush(page, UserPerm::READ | UserPerm::WRITE) {
             return None;
         }
         if !space.write_user(page, SIGRETURN_TRAMPOLINE_BYTES) {
             return None;
         }
-        if !space.set_user_page_perm(page, UserPerm::READ | UserPerm::EXEC) {
+        if !space.set_user_page_perm_no_flush(page, UserPerm::READ | UserPerm::EXEC) {
             return None;
         }
     }

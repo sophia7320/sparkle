@@ -3234,13 +3234,14 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
     let env_refs: Vec<&str> = envp.iter().map(String::as_str).collect();
     let sp = setup_user_stack(&mut loaded, &arg_refs, &env_refs).ok_or(Errno::ENOMEM)?;
     let mut closed = CloseEvents::default();
+    let retired_space: Option<SharedSpace>;
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
     let proc = find_proc_mut(state, current).ok_or(Errno::EINVAL)?;
     let mut ctx = *proc.ctx.as_deref().ok_or(Errno::EINVAL)?;
     ctx.reset_user(loaded.entry, sp);
-    let old_space = core::mem::replace(
+    retired_space = core::mem::replace(
         &mut proc.space,
         Some(SharedSpace::new(loaded.space, loaded.brk_start)),
     );
@@ -3248,7 +3249,6 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
         return Err(Errno::EFAULT);
     };
     new_space.activate();
-    drop(old_space);
     proc.set_ctx(&ctx);
     proc.jump_to_user = true;
     proc.sig_actions = [SigAction::default(); 65];
@@ -3279,5 +3279,6 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
     }
     drop(guard);
     closed.wake();
+    drop(retired_space);
     Ok(0)
 }

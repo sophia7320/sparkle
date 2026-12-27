@@ -90,6 +90,7 @@ impl AddressSpace {
     pub fn root_phys_addr(&self) -> PhysAddr;
 
     pub fn map_user_page(&mut self, va: UserAddr, perm: UserPerm) -> bool;
+    pub fn map_user_page_no_flush(&mut self, va: UserAddr, perm: UserPerm) -> bool;
     pub fn map_shared_frame(
         &mut self,
         va: UserAddr,
@@ -97,6 +98,7 @@ impl AddressSpace {
         frame: Arc<FrameTracker>,
     ) -> bool;
     pub fn set_user_page_perm(&mut self, va: UserAddr, perm: UserPerm) -> bool;
+    pub fn set_user_page_perm_no_flush(&mut self, va: UserAddr, perm: UserPerm) -> bool;
     pub fn unmap_user_page(&mut self, va: UserAddr) -> bool;
     pub fn resolve_cow(&mut self, va: UserAddr) -> bool;
     pub fn fork(&mut self) -> Option<Self>;
@@ -132,6 +134,8 @@ impl AddressSpace {
 
 #### 用户页映射与 COW
 
+- `map_user_page_no_flush(va, perm)`：与 `map_user_page` 相同的映射/权限更新语义但不调用 `flush_tlb()`；调用者必须在用户态访问前刷新 TLB 或切换到该地址空间（`activate`/`switch_root` 会刷新）。
+- `set_user_page_perm_no_flush(va, perm)`：与 `set_user_page_perm` 相同但不调用 `flush_tlb()`；调用者必须随后刷新 TLB 或切换地址空间。
 - `map_user_page(va, perm)`：
   - `va = va.align_down_4k()`；`va >= USER_VA_LIMIT` 返回 `false`。
   - 若该页已有有效叶项：要求 `ActivePaging::is_user(pte)`（非用户页返回 `false`）；以 `ActivePaging::replace_perm(pte, perm)` 更新权限并经 `update_entry_perm` 安装，`flush_tlb()`，返回 `true`。**若该页为 COW 页，`update_entry_perm` 会清除硬件写位**，只更新逻辑 `writable`，写权限在 `resolve_cow` 后才生效。
