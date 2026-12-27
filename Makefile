@@ -125,7 +125,7 @@ VENDOR_DIR := $(CURDIR)/vendor
 CARGO_VENDOR_ARGS := --config 'source.crates-io.replace-with="vendored-sources"' \
 	--config 'source.vendored-sources.directory="$(VENDOR_DIR)"'
 
-.PHONY: all build verus kernel-rv kernel-la vendor-restore \
+.PHONY: all build verus verus-sync kernel-rv kernel-la vendor-restore \
 	run-riscv64 run-loongarch64 \
 	debug-riscv64 debug-loongarch64 gdb-riscv64 gdb-loongarch64 \
 	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la \
@@ -138,6 +138,9 @@ build: all
 # Experimental formal-verification suite; optional, not part of `all`/`build`.
 verus:
 	./verified/check.sh
+
+verus-sync:
+	./verified/sync_master.sh
 
 # Judge clones strip hidden files; restore hidden vendor metadata from the non-hidden tar.
 vendor-restore:

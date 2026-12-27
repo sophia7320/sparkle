@@ -2,6 +2,33 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+ROOT="$(cd .. && pwd)"
+MANIFEST="$PWD/source_manifest.txt"
+
+if [ ! -f "$MANIFEST" ]; then
+    echo "FAIL: missing $MANIFEST" >&2
+    exit 1
+fi
+
+stale=0
+while read -r expected path; do
+    [ -n "${path:-}" ] || continue
+    if [ ! -f "$ROOT/$path" ]; then
+        echo "STALE: mapped source file missing: $path" >&2
+        stale=1
+        continue
+    fi
+    actual="$(sha256sum "$ROOT/$path" | awk '{print $1}')"
+    if [ "$actual" != "$expected" ]; then
+        echo "STALE: $path changed since the proof model was synced (review proofs, then run verified/update_manifest.sh)" >&2
+        stale=1
+    fi
+done < "$MANIFEST"
+if [ "$stale" -ne 0 ]; then
+    echo "FAIL: proof models may be stale; re-sync proofs with mapped sources and update verified/source_manifest.txt" >&2
+    exit 1
+fi
+
 VERUS="${VERUS:-}"
 if [ -z "$VERUS" ]; then
     if command -v verus >/dev/null 2>&1; then
