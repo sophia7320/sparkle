@@ -605,6 +605,7 @@ pub struct Process {
     pub alarm_interval_us: u64,
     pub clear_child_tid: UserAddr,
     pub resched: bool,
+    pub suppress_resched: bool,
     pub jump_to_user: bool,
     pub priority: i32,
     pub in_queue: bool,
@@ -643,6 +644,7 @@ impl Process {
             alarm_interval_us: 0,
             clear_child_tid: UserAddr::default(),
             resched: false,
+            suppress_resched: false,
             jump_to_user: false,
             priority: 0,
             in_queue: false,
@@ -1273,6 +1275,7 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
             let mut need_schedule = false;
             let mut enqueue_current = false;
             let mut deliver_now = false;
+            let mut suppress_next = false;
             if let Some(proc) = state.procs.get_mut(&current) {
                 if proc.jump_to_user {
                     proc.jump_to_user = false;
@@ -1289,7 +1292,12 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                         frame.set_syscall_return(r);
                     }
                     proc.ctx = Some(*frame);
-                    if proc.resched {
+                    if proc.suppress_resched {
+                        proc.suppress_resched = false;
+                        proc.resched = false;
+                        suppress_next = true;
+                        deliver_now = true;
+                    } else if proc.resched {
                         proc.resched = false;
                         if state.has_other_runnable(current) {
                             enqueue_current = true;
@@ -1314,7 +1322,7 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                     if let Some(proc) = state.procs.get_mut(&current) {
                         proc.ctx = Some(*frame);
                     }
-                    if woke {
+                    if !suppress_next && (woke || state.has_other_runnable(current)) {
                         enqueue_current = true;
                         need_schedule = true;
                     } else {
@@ -1595,6 +1603,7 @@ fn clone_process(
             UserAddr::default()
         },
         resched: false,
+        suppress_resched: false,
         jump_to_user: false,
         priority,
         in_queue: false,
@@ -2239,6 +2248,13 @@ pub fn block_retry_until(deadline_ms: u64) -> SyscallResult {
 pub fn request_resched() {
     with_current_process(|proc| {
         proc.resched = true;
+    });
+}
+
+/// Keeps the current console write burst unscheduled until the syscall returns.
+pub fn suppress_resched() {
+    with_current_process(|proc| {
+        proc.suppress_resched = true;
     });
 }
 

@@ -893,6 +893,7 @@ fn write_console(addr: UserAddr, len: usize) -> SyscallResult {
         ostd::hal::console_write_bytes(&chunk[..want]);
         total += want;
     }
+    crate::task::process::suppress_resched();
     Ok(total as isize)
 }
 
