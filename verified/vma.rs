@@ -518,6 +518,9 @@ fn overlaps_kernel_identity_model(
     start < kernel_end && end > kernel_start
 }
 
+/// 源码 `MAX_SINGLE_ALLOC_BYTES = 20 * 1024 * 1024`（2026-12 master）。
+const MAX_SINGLE_ALLOC_BYTES: usize = 20 * 1024 * 1024;
+
 /// 对应 `process.rs` 的 brk 扩展限制：单次增量不超过 `MAX_SINGLE_ALLOC_BYTES` 且
 /// 新地址不超过 `USER_VA_LIMIT`。
 fn brk_extension_allowed(
@@ -541,7 +544,7 @@ fn single_alloc_allowed(total: usize, reserved: bool, max_single: usize) -> (all
     reserved || total <= max_single
 }
 
-spec fn next_mmap_candidate(start: usize, total: usize, kernel_start: usize, kernel_end: usize) -> usize {
+spec fn next_mmap_candidate(start: u64, total: u64, kernel_start: u64, kernel_end: u64) -> u64 {
     if start < kernel_end && (start as int) + (total as int) > (kernel_start as int) {
         kernel_end
     } else {
@@ -552,17 +555,17 @@ spec fn next_mmap_candidate(start: usize, total: usize, kernel_start: usize, ker
 /// 对应 `process.rs::next_mmap_addr` 的内核 identity 区间跳过与用户上限检查
 /// （页对齐由调用方保证/抽象）。
 fn next_mmap_addr_model(
-    start: usize,
-    total: usize,
-    kernel_start: usize,
-    kernel_end: usize,
-    user_limit: usize,
-) -> (res: Option<usize>)
+    start: u64,
+    total: u64,
+    kernel_start: u64,
+    kernel_end: u64,
+    user_limit: u64,
+) -> (res: Option<u64>)
     requires
         start <= user_limit,
         kernel_start <= kernel_end,
-        total <= usize::MAX - start,
-        total <= usize::MAX - kernel_end,
+        total <= u64::MAX - start,
+        total <= u64::MAX - kernel_end,
     ensures
         res == if next_mmap_candidate(start, total, kernel_start, kernel_end) <= user_limit && (
         total as int) <= (user_limit as int) - (next_mmap_candidate(
@@ -589,6 +592,96 @@ fn next_mmap_addr_model(
     Some(candidate)
 }
 
+/// 对应 `process.rs::allocate_mmap_addr`：从 `mmap_next` 起按 `next_mmap_addr`
+/// 跳过内核 identity，遇 VMA 重叠则推进到候选区末尾，返回首个无重叠区间起点。
+fn allocate_mmap_addr_model(
+    vmas: &Vec<Vma>,
+    mmap_next: u64,
+    total: u64,
+    kernel_start: u64,
+    kernel_end: u64,
+    user_limit: u64,
+) -> (res: Option<u64>)
+    requires
+        vmas_sorted(vmas@),
+        vmas_wellformed(vmas@),
+        total > 0,
+        mmap_next <= user_limit,
+        kernel_start <= kernel_end,
+        total <= u64::MAX - user_limit,
+        user_limit <= u64::MAX - total,
+        total <= u64::MAX - kernel_end,
+    ensures
+        match res {
+            Some(start) => start >= mmap_next && start <= user_limit && (start as int) + (total
+                as int) <= (user_limit as int) && !(exists|i: int|
+                0 <= i < vmas@.len() && max_u64(vmas@[i].start, start) < (start + total)
+                    && vmas@[i].end > start),
+            None => true,
+        },
+{
+    let mut candidate = mmap_next;
+    while candidate <= user_limit
+        invariant
+            candidate <= user_limit,
+            candidate >= mmap_next,
+            total > 0,
+            total <= u64::MAX - candidate,
+            kernel_start <= kernel_end,
+            total <= u64::MAX - kernel_end,
+            user_limit <= u64::MAX - total,
+        decreases user_limit - candidate,
+    {
+        let next = next_mmap_addr_model(candidate, total, kernel_start, kernel_end, user_limit);
+        let start = match next {
+            Some(value) => value,
+            None => return None,
+        };
+        proof {
+            if candidate < kernel_end && candidate + total > kernel_start {
+                assert(next_mmap_candidate(candidate, total, kernel_start, kernel_end)
+                    == kernel_end);
+                assert(kernel_end > candidate);
+            } else {
+                assert(next_mmap_candidate(candidate, total, kernel_start, kernel_end)
+                    == candidate);
+            }
+            assert(start == next_mmap_candidate(candidate, total, kernel_start, kernel_end));
+            assert(start >= candidate);
+            assert(start + total <= user_limit);
+        }
+        let end = match start.checked_add(total) {
+            Some(value) => value,
+            None => return None,
+        };
+        proof {
+            assert(start >= candidate);
+            assert(total > 0);
+            assert(end as int == (start as int) + (total as int));
+            assert((start as int) + (total as int) > (candidate as int));
+            assert(end > candidate);
+            assert(end <= user_limit);
+            assert((end as int) <= (user_limit as int));
+            assert((user_limit as int) <= (u64::MAX as int) - (total as int));
+            assert((end as int) <= (u64::MAX as int) - (total as int));
+            assert((total as int) <= (u64::MAX as int) - (end as int));
+            assert(total <= u64::MAX - end);
+        }
+        if !overlaps_model(vmas, start, end) {
+            proof {
+                assert(!(exists|i: int| 0 <= i < vmas@.len() && max_u64(vmas@[i].start, start)
+                    < end && vmas@[i].end > start));
+                assert(start >= mmap_next);
+                assert(start <= user_limit);
+                assert((start as int) + (total as int) <= (user_limit as int));
+            }
+            return Some(start);
+        }
+        candidate = end;
+    }
+    None
+}
+
 /// 定理：新增 mmap/brk 边界检查的核心后果。
 fn verify_mmap_allocation_guards() -> (ok: bool)
     ensures
@@ -601,6 +694,8 @@ fn verify_mmap_allocation_guards() -> (ok: bool)
     let big = single_alloc_allowed(0x2000, false, 0x1000);
     let reserved = single_alloc_allowed(0x2000, true, 0x1000);
     let small = single_alloc_allowed(0x800, false, 0x1000);
+    let at_cap = single_alloc_allowed(MAX_SINGLE_ALLOC_BYTES, false, MAX_SINGLE_ALLOC_BYTES);
+    let over_cap = single_alloc_allowed(MAX_SINGLE_ALLOC_BYTES + 1, false, MAX_SINGLE_ALLOC_BYTES);
     let brk_too_big = brk_extension_allowed(0x2000, 0x4000, 0x10000, 0x1000);
     let brk_above_limit = brk_extension_allowed(0x100, 0x20000, 0x10000, 0x1000);
     let brk_ok = brk_extension_allowed(0x100, 0x4000, 0x10000, 0x1000);
@@ -612,6 +707,7 @@ fn verify_mmap_allocation_guards() -> (ok: bool)
         assert(!big);
         assert(reserved);
         assert(small);
+        assert(at_cap && !over_cap);
         assert(!brk_too_big);
         assert(!brk_above_limit);
         assert(brk_ok);

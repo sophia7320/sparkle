@@ -3,7 +3,8 @@
 //! 对应源码：`kernel/src/fs/fs_impls/overlay.rs`
 //! - `exists`/`combined_is_dir`/`metadata` 均先检查 `whiteouts.contains(path)`；
 //!   命中 whiteout 时一律不可见，即使 `mem` 或基础 ext4 存在同名节点。
-//! - `unlink`：内存文件删除；若基础层存在则插入 whiteout。
+//! - `unlink`：删除非目录记录并返回移交的 `(data, FileMeta)`；内存文件删除或
+//!   只读基础层文件读取成功后，若基础层存在则插入 whiteout；目录或读取失败不改变状态。
 //! - `remove_dir`：拒绝根 `/`、要求合并视图为空目录；删除 mem 目录并对基础层加 whiteout。
 //! - `rename`：`old == new` 返回 `exists(old)`；目标已存在或源不存在失败；否则移动
 //!   mem 节点（仅基础层文件需先 materialize）；若源基础层存在则给 `old` 加 whiteout。
@@ -70,8 +71,13 @@ fn overlay_is_dir(state: PathState) -> (dir: bool)
     state.base_is_dir && state.base_exists
 }
 
-/// 对应 `Ext4Overlay::unlink` 的单节点状态转移；`mem_unlink_ok` 抽象内存删除结果。
-fn overlay_unlink(state: PathState, mem_unlink_ok: bool) -> (res: Result<PathState, ()>)
+/// 对应 `Ext4Overlay::unlink` 的单节点状态转移；`mem_unlink_ok` 抽象内存删除结果，
+/// `base_read_ok` 抽象基础层 `metadata`/`read` 成功。
+fn overlay_unlink(
+    state: PathState,
+    mem_unlink_ok: bool,
+    base_read_ok: bool,
+) -> (res: Result<PathState, ()>)
     ensures
         match res {
             Ok(next) => {
@@ -86,16 +92,24 @@ fn overlay_unlink(state: PathState, mem_unlink_ok: bool) -> (res: Result<PathSta
                     == state.base_is_dir
             },
             Err(()) => {
-                // 失败：不存在，或目标是目录，或内存删除失败。
+                // 失败：不存在、目标是目录、内存删除失败或基础层读取失败。
                 !visible(state) || (state.mem_exists && (state.mem_is_dir || !mem_unlink_ok))
+                    || (!state.mem_exists && state.base_exists && !base_read_ok)
             },
         },
+        (res is Ok) <==> (
+            if state.mem_exists {
+                !state.mem_is_dir && mem_unlink_ok
+            } else {
+                state.base_exists && base_read_ok
+            }
+        ),
 {
     if state.mem_exists {
         if state.mem_is_dir || !mem_unlink_ok {
             return Err(());
         }
-    } else if !state.base_exists {
+    } else if !state.base_exists || !base_read_ok {
         return Err(());
     }
     let next = PathState {
@@ -362,7 +376,7 @@ fn verify_whiteout_precedence() -> (ok: bool)
         base_is_dir: false,
         whiteout: false,
     };
-    let removed = overlay_unlink(base_file, true);
+    let removed = overlay_unlink(base_file, true, true);
     let after_unlink = match removed {
         Ok(next) => next,
         Err(()) => base_file,

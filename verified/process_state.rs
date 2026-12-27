@@ -32,6 +32,7 @@
 //! - `interrupt_blocked_proc`：阻塞态 `Sleeping`/`WaitingPipe`/`WaitingFutex`/
 //!   `WaitingPoll`/`WaitingChild` 被唤醒为 `Runnable` 并清空对应等待字段；
 //!   `Runnable`/`Zombie` 返回 false 且不变。
+//! - `get_robust_list`：仅允许当前任务或 pid=0，写回 robust list 头指针与 ABI 长度 24。
 //!
 //! 模型抽象掉 `TASK_MANAGER` 锁、进程表/hash、信号处理函数调用与 trap frame。
 
@@ -482,8 +483,7 @@ fn wake_delivery_decision(
     has_other_runnable: bool,
 ) -> (decision: DeliveryDecision)
     ensures
-        decision.enqueue_current == (delivered && !suppress_next && (woke
-            || has_other_runnable)),
+        decision.enqueue_current == decision.need_schedule,
         decision.returned == (delivered && (suppress_next || (!woke && !has_other_runnable))),
         decision.need_schedule == (!delivered || (delivered && !suppress_next && (woke
             || has_other_runnable))),
@@ -505,7 +505,7 @@ fn wake_delivery_decision(
     } else {
         DeliveryDecision {
             returned: false,
-            enqueue_current: false,
+            enqueue_current: true,
             need_schedule: true,
         }
     }
@@ -777,6 +777,44 @@ fn robust_walk_steps(limit: usize) -> (steps: usize)
         }
     }
     steps
+}
+
+const ROBUST_LIST_HEAD_SIZE: usize = 24;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RobustListError {
+    Esrch,
+    Efault,
+}
+
+/// 对应 `get_robust_list` 的 pid 校验、空地址检查与写回结果。
+fn get_robust_list_model(
+    pid: i32,
+    current: usize,
+    head: u64,
+    head_ptr: usize,
+    len_ptr: usize,
+    writes_ok: bool,
+) -> (res: Result<(u64, u64), RobustListError>)
+    requires
+        current <= i32::MAX as usize,
+    ensures
+        match res {
+            Ok((written_head, written_len)) => (pid == 0 || pid == current as i32) && head_ptr
+                != 0 && len_ptr != 0 && writes_ok && written_head == head && written_len
+                == ROBUST_LIST_HEAD_SIZE as u64,
+            Err(RobustListError::Esrch) => pid != 0 && pid != current as i32,
+            Err(RobustListError::Efault) => (pid == 0 || pid == current as i32) && (head_ptr == 0
+                || len_ptr == 0 || !writes_ok),
+        },
+{
+    if pid != 0 && pid != current as i32 {
+        return Err(RobustListError::Esrch);
+    }
+    if head_ptr == 0 || len_ptr == 0 || !writes_ok {
+        return Err(RobustListError::Efault);
+    }
+    Ok((head, ROBUST_LIST_HEAD_SIZE as u64))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1071,6 +1109,26 @@ fn clone_enqueue_order(parent_pid: usize, child_pid: usize) -> (order: EnqueueOr
         first: parent_pid,
         second: child_pid,
     }
+}
+
+/// 定理：`get_robust_list` 当前进程/任意进程选择、空指针和写回失败分支。
+fn verify_get_robust_list() -> (ok: bool)
+    ensures
+        ok,
+{
+    let ok_self = get_robust_list_model(0, 7, 0x1000, 0x2000, 0x3000, true);
+    let ok_pid = get_robust_list_model(7, 7, 0x1000, 0x2000, 0x3000, true);
+    let wrong_pid = get_robust_list_model(8, 7, 0x1000, 0x2000, 0x3000, true);
+    let null_head = get_robust_list_model(0, 7, 0x1000, 0, 0x3000, true);
+    let write_fault = get_robust_list_model(0, 7, 0x1000, 0x2000, 0x3000, false);
+    proof {
+        assert(ok_self == Ok((0x1000u64, 24u64)));
+        assert(ok_pid == Ok((0x1000u64, 24u64)));
+        assert(wrong_pid == Err(RobustListError::Esrch));
+        assert(null_head == Err(RobustListError::Efault));
+        assert(write_fault == Err(RobustListError::Efault));
+    }
+    true
 }
 
 /// 定理：sigsuspend 掩码保存/恢复、dequeue 哨兵与定时兜底调度、wait pid<=0 匹配、
@@ -1422,7 +1480,7 @@ fn verify_wait_status_and_sigwait() -> (ok: bool)
     proof {
         assert(d1.enqueue_current && !d1.returned && d1.need_schedule);
         assert(d2.returned && !d2.enqueue_current && !d2.need_schedule);
-        assert(!d3.returned && !d3.enqueue_current && d3.need_schedule);
+        assert(!d3.returned && d3.enqueue_current && d3.need_schedule);
         assert(d4.returned && !d4.enqueue_current && !d4.need_schedule);
         assert(d5.enqueue_current && !d5.returned && d5.need_schedule);
     }
