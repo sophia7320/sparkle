@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Run official-full groups in parallel with isolated rootfs, images, logs and net ports."""
+"""Run official-full groups in parallel with isolated rootfs, images, logs and net ports.
+
+Timeouts are per group: --timeout sets the default and --group-timeouts accepts
+comma/whitespace-separated GROUP=SECONDS overrides. A value of 0 disables the
+external timeout for that group so the guest must shut down naturally.
+"""
 
 import argparse
 import concurrent.futures
@@ -16,6 +21,41 @@ SUITE_SUFFIX = "_testcode.sh"
 
 def parse_groups(text):
     return [item for item in re.split(r"[\s,]+", text.strip()) if item]
+
+
+def parse_group_timeouts(text):
+    overrides = {}
+    for item in re.split(r"[\s,]+", text.strip()):
+        if not item:
+            continue
+        group, sep, value = item.partition("=")
+        if not sep or not group:
+            raise SystemExit(f"invalid group timeout {item!r}: expected GROUP=SECONDS")
+        try:
+            seconds = int(value)
+        except ValueError:
+            raise SystemExit(f"invalid group timeout {item!r}: seconds must be an integer")
+        if seconds < 0:
+            raise SystemExit(f"invalid group timeout {item!r}: seconds must be >= 0")
+        overrides[group] = seconds
+    return overrides
+
+
+def format_timeout(seconds):
+    return "none" if seconds == 0 else f"{seconds}s"
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def classify_result(result):
+    if result.get("timed_out"):
+        return "TIMEOUT"
+    return "PASS" if result["returncode"] == 0 else "FAIL"
 
 
 def discover_groups(release_img, suite, exclude):
@@ -82,6 +122,7 @@ def run_group(args, group, index, base_dir):
 
     port = args.port_base + index
     net = make_network_args(args.arch, port)
+    group_timeout = args.group_timeouts.get(group, args.timeout)
     cmd = [
         "make",
         "-s",
@@ -93,7 +134,7 @@ def run_group(args, group, index, base_dir):
         f"OFFICIAL_FULL_ROOT={root}",
         f"OFFICIAL_FULL_IMG={image}",
         f"OFFICIAL_FULL_LOG={log}",
-        f"OFFICIAL_FULL_TIMEOUT={args.timeout}",
+        f"OFFICIAL_FULL_TIMEOUT={group_timeout}",
         f"OFFICIAL_NET={net}",
         "official-full-image",
         "official-full-run",
@@ -109,14 +150,18 @@ def run_group(args, group, index, base_dir):
             env=clean_make_env(),
         )
     elapsed = time.monotonic() - started
-    timed_out = False
-    if log.exists():
-        try:
-            timed_out = "terminating on signal 15" in log.read_text(
-                encoding="utf-8", errors="replace"
-            )
-        except OSError:
-            pass
+    log_text = read_text(log)
+    make_text = read_text(make_log)
+    timed_out = (
+        "official-full-run: timeout" in make_text
+        or "terminating on signal 15" in log_text
+    )
+    if timed_out:
+        exit_kind = "timeout"
+    elif "official-full-run: natural exit" in make_text or proc.returncode == 0:
+        exit_kind = "natural"
+    else:
+        exit_kind = "error"
     return {
         "group": group,
         "returncode": proc.returncode,
@@ -124,6 +169,8 @@ def run_group(args, group, index, base_dir):
         "log": log,
         "make_log": make_log,
         "timed_out": timed_out,
+        "exit_kind": exit_kind,
+        "timeout": group_timeout,
         "port": port,
     }
 
@@ -132,7 +179,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", default=os.environ.get("OFFICIAL_ARCH", "riscv64"))
     parser.add_argument("--jobs", "-j", type=int, default=int(os.environ.get("JOBS", "4")))
-    parser.add_argument("--timeout", type=int, default=int(os.environ.get("OFFICIAL_FULL_TIMEOUT", "300")))
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=int(os.environ.get("OFFICIAL_FULL_TIMEOUT", "300")),
+        help="default external timeout per group in seconds; 0 disables it",
+    )
+    parser.add_argument(
+        "--group-timeouts",
+        default=os.environ.get("OFFICIAL_FULL_GROUP_TIMEOUTS", ""),
+        help="comma/space-separated GROUP=SECONDS overrides; 0 disables that group's timeout",
+    )
     parser.add_argument("--suite", default=os.environ.get("OFFICIAL_SUITE", "glibc"))
     parser.add_argument("--groups", default=os.environ.get("OFFICIAL_GROUP", ""))
     parser.add_argument("--exclude", default=os.environ.get("OFFICIAL_FULL_EXCLUDE", "ltp"))
@@ -144,6 +201,9 @@ def main(argv=None):
 
     if args.jobs < 1:
         raise SystemExit("--jobs must be >= 1")
+    if args.timeout < 0:
+        raise SystemExit("--timeout must be >= 0")
+    args.group_timeouts = parse_group_timeouts(args.group_timeouts)
     if args.arch not in ("riscv64", "loongarch64"):
         raise SystemExit("--arch must be riscv64 or loongarch64")
 
@@ -177,48 +237,65 @@ def main(argv=None):
 
     print(
         f"[parallel] arch={args.arch} groups={len(groups)} jobs={args.jobs} "
-        f"timeout={args.timeout}s base={base_dir}",
+        f"timeout={format_timeout(args.timeout)} base={base_dir}",
         flush=True,
     )
+    if args.group_timeouts:
+        overrides = " ".join(
+            f"{group}={format_timeout(seconds)}"
+            for group, seconds in sorted(args.group_timeouts.items())
+        )
+        print(f"[group-timeouts] {overrides} (none disables the external timeout)", flush=True)
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         future_map = {
-            pool.submit(run_group, args, group, index, base_dir): group
+            pool.submit(run_group, args, group, index, base_dir): (index, group)
             for index, group in enumerate(groups)
         }
         for future in concurrent.futures.as_completed(future_map):
-            group = future_map[future]
+            index, group = future_map[future]
             try:
                 result = future.result()
             except Exception as exc:  # keep other groups running
+                safe = re.sub(r"[^A-Za-z0-9_.-]", "_", group)
                 result = {
                     "group": group,
                     "returncode": 1,
                     "elapsed": 0.0,
-                    "log": base_dir / group / "log",
-                    "make_log": base_dir / group / "make.log",
+                    "log": base_dir / safe / "log",
+                    "make_log": base_dir / safe / "make.log",
+                    "port": args.port_base + index,
+                    "timeout": args.group_timeouts.get(group, args.timeout),
                     "timed_out": False,
+                    "exit_kind": "error",
                     "error": str(exc),
                 }
             results.append(result)
-            state = "PASS" if result["returncode"] == 0 else "FAIL"
-            extra = " timeout" if result.get("timed_out") else ""
+            state = classify_result(result)
             print(
-                f"[{state}] {group} {result['elapsed']:.1f}s port={result['port']} "
-                f"log={result['log']}{extra}",
+                f"[{state}] {group} {result['elapsed']:.1f}s "
+                f"timeout={format_timeout(result['timeout'])} port={result['port']} "
+                f"exit={result['exit_kind']} log={result['log']}",
                 flush=True,
             )
+            if result.get("error"):
+                print(f"  error: {result['error']}", flush=True)
 
     print("\nsummary:")
-    failed = 0
+    counts = {"PASS": 0, "FAIL": 0, "TIMEOUT": 0}
     for result in sorted(results, key=lambda item: item["group"]):
-        state = "PASS" if result["returncode"] == 0 else "FAIL"
-        failed += result["returncode"] != 0
+        state = classify_result(result)
+        counts[state] += 1
         print(
-            f"  {state:4} {result['group']:12} {result['elapsed']:7.1f}s "
-            f"rc={result['returncode']} log={result['log']}"
+            f"  {state:7} {result['group']:12} {result['elapsed']:7.1f}s "
+            f"rc={result['returncode']} timeout={format_timeout(result['timeout'])} "
+            f"exit={result['exit_kind']} log={result['log']}"
         )
-    print(f"failed: {failed}/{len(results)}; logs under {base_dir}")
+    failed = counts["FAIL"] + counts["TIMEOUT"]
+    print(
+        f"passed: {counts['PASS']}; failed: {counts['FAIL']}; "
+        f"timed out: {counts['TIMEOUT']}; total: {len(results)}; logs under {base_dir}"
+    )
     return 0 if failed == 0 else 1
 
 

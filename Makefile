@@ -104,6 +104,10 @@ OFFICIAL_FULL_ROOT := target/official-full-$(OFFICIAL_ARCH)-root
 OFFICIAL_FULL_IMG := target/official-full-$(OFFICIAL_ARCH).img
 OFFICIAL_FULL_LOG := target/official-full-$(OFFICIAL_ARCH).log
 OFFICIAL_FULL_TIMEOUT ?= 300
+# 0 disables the external timeout so the guest must shut down naturally.
+OFFICIAL_FULL_TIMEOUT_CMD := $(if $(filter 0,$(OFFICIAL_FULL_TIMEOUT)),,timeout --foreground $(OFFICIAL_FULL_TIMEOUT))
+# Comma/space-separated GROUP=SECONDS overrides for official-full-parallel; 0 disables a group timeout.
+OFFICIAL_FULL_GROUP_TIMEOUTS ?=
 OFFICIAL_FULL_EXCLUDE ?= ltp
 JOBS ?= 4
 OFFICIAL_FULL_PORT_BASE ?= 5600
@@ -397,13 +401,16 @@ official-full: all official-full-image official-full-run
 
 official-full-run:
 	@rm -f $(OFFICIAL_FULL_LOG).status; \
-	( timeout --foreground $(OFFICIAL_FULL_TIMEOUT) $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m $(OFFICIAL_MEM) -nographic -smp $(OFFICIAL_SMP) $(OFFICIAL_BIOS) \
+	( $(OFFICIAL_FULL_TIMEOUT_CMD) $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m $(OFFICIAL_MEM) -nographic -smp $(OFFICIAL_SMP) $(OFFICIAL_BIOS) \
 		-drive file=$(OFFICIAL_FULL_IMG),if=none,format=raw,id=x0 \
 		$(OFFICIAL_BLK) -no-reboot \
 		$(OFFICIAL_NET) \
 		-icount $(OFFICIAL_ICOUNT) -rtc base=utc,clock=vm \
 		$(OFFICIAL_X1) </dev/null 2>&1; echo $$? > $(OFFICIAL_FULL_LOG).status ) | tee $(OFFICIAL_FULL_LOG); \
 	status=$$(cat $(OFFICIAL_FULL_LOG).status); rm -f $(OFFICIAL_FULL_LOG).status; \
+	if [ $$status -eq 0 ]; then echo "official-full-run: natural exit (status 0)"; \
+	elif [ $$status -eq 124 ]; then echo "official-full-run: timeout (status 124)" >&2; \
+	else echo "official-full-run: qemu exited with status $$status" >&2; fi; \
 	test $$status -eq 0
 	@python3 -c 'import glob,os,re,sys; log=open(sys.argv[1]).read(); st=re.findall(r"#### OS COMP TEST GROUP START (\S+) ####", log); en=re.findall(r"#### OS COMP TEST GROUP END (\S+) ####", log); exp=[os.path.basename(p)[:-len("_testcode.sh")] for p in glob.glob(os.path.join(sys.argv[2], "*_testcode.sh"))]; assert st, "no test groups executed"; assert st == en, f"group markers mismatch: {st} vs {en}"; missing=[g for g in exp if g not in st]; assert not missing, f"missing groups: {missing} (ran {st})"; print("official-full groups:", ", ".join(st))' $(OFFICIAL_FULL_LOG) $(OFFICIAL_FULL_ROOT)
 	@if grep -q "GROUP START basic" $(OFFICIAL_FULL_LOG); then \
@@ -420,6 +427,7 @@ official-full-parallel:
 		--release-img "$(OFFICIAL_RELEASE_IMG)" \
 		--exclude "$(OFFICIAL_FULL_EXCLUDE)" \
 		--timeout "$(OFFICIAL_FULL_TIMEOUT)" \
+		--group-timeouts "$(OFFICIAL_FULL_GROUP_TIMEOUTS)" \
 		--port-base "$(OFFICIAL_FULL_PORT_BASE)" \
 		--groups "$(OFFICIAL_GROUP)"
 
