@@ -237,11 +237,11 @@
 
 当前测试状态（官方测试流程）：
 
-- riscv64 的 glibc 与 musl 快速测试组均在无外部超时延长下自然退出并通过（`exit_kind=natural`）。
-- loongarch64 的 `busybox` 组已通过。
-- `libctest` 仍有套件/环境相关残留失败：glibc 侧涉及 locale/libgcc 等环境项，musl 侧 robust 构建返回 `ENOSYS`。
-- `unixbench` 在 `-icount` 下 guest 时间推进缓慢，300 秒超时发生在 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前；可通过增大 `OFFICIAL_FULL_TIMEOUT` 继续观察。
-- loongarch64 静态 glibc 的 `fwscanf` 受上游 glibc 缺陷影响，不属于内核实现缺陷。
+- riscv64 的 glibc/musl 快速组（`basic`、`busybox`、`cyclictest`、`iperf`、`libcbench`、`lmbench`、`lua`、`netperf`）、`iozone` 与 `unixbench` 均在 `timeout 0` 下自然退出并通过，日志无告警；`musl libctest` 全部 217 项通过。
+- riscv64 `glibc libctest` 自然退出并执行全部 217 项，剩余 36 个基线/环境失败（glibc 语义差异、locale 数据缺失、动态 `pthread_cancel*` 缺 `libgcc_s.so.1`）；`setvbuf_unget` 通过。
+- loongarch64 在 `timeout 0` 下全部 20 组自然退出：glibc 9/10 组通过、musl 9/10 组通过；两侧 `libctest`、`iperf`、`libcbench`、`iozone`、`lmbench` 等内核相关项均已完成，无挂起、无 `missing trap context`、无 `Memory allocation failed`/`tempnam failed`/`Exec format error`/`No such device`。
+- loongarch64 `glibc libctest` 剩余同类 36 个基线/环境失败（含上游静态 glibc `fwscanf`/`fgetwc_buffering` 缺陷）；`musl cyclictest` 因 rootfs musl libc 的 `sched_getparam`/`getscheduler`/`setscheduler` 返回 `-ENOSYS` 报调度参数错误，但进程自然退出且 hackbench 完成。
+- 以上测试均使用 `OFFICIAL_FULL_TIMEOUT=0`，不存在超时关机。
 
 已知限制：
 
