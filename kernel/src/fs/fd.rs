@@ -878,6 +878,7 @@ fn write_pipe(id: usize, addr: UserAddr, len: usize) -> SyscallResult {
     }
     if total > 0 {
         wake_pipe_readers(id);
+        crate::task::process::request_resched();
     }
     Ok(total as isize)
 }

@@ -287,14 +287,17 @@ fn stack_write_string(
 }
 
 /// Writes an initial `argc/argv/envp/auxv` frame onto the user stack.
-pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str]) -> Option<UserAddr> {
+pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str], envp: &[&str]) -> Option<UserAddr> {
     let space = &mut loaded.space;
     let base_usize = (USER_STACK_TOP
         .as_usize()
         .checked_sub(0x1000 + USER_STACK_INITIAL_OFFSET)?)
         & !0xf;
     let base = UserAddr::from_usize(base_usize);
-    let mut string_cursor = base.checked_add(0x400)?;
+    let env_count = envp.len().max(1);
+    let pointer_words = 41 + argv.len() + env_count;
+    let string_offset = (pointer_words * 8 + 15) & !15;
+    let mut string_cursor = base.checked_add(string_offset.max(0x100))?;
     let mut argv_pointers = Vec::new();
     for arg in argv {
         argv_pointers.push(stack_write_string(space, &mut string_cursor, arg)?);
@@ -304,11 +307,18 @@ pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str]) -> Option<UserAdd
     } else {
         stack_write_string(space, &mut string_cursor, "/init")?
     };
-    let path_pointer = stack_write_string(
-        space,
-        &mut string_cursor,
-        "PATH=/sbin:/usr/sbin:/bin:/usr/bin",
-    )?;
+    let mut env_pointers = Vec::new();
+    if envp.is_empty() {
+        env_pointers.push(stack_write_string(
+            space,
+            &mut string_cursor,
+            "PATH=/sbin:/usr/sbin:/bin:/usr/bin",
+        )?);
+    } else {
+        for var in envp {
+            env_pointers.push(stack_write_string(space, &mut string_cursor, var)?);
+        }
+    }
     let platform_pointer = stack_write_string(space, &mut string_cursor, ARCH_NAME)?;
     let mut random_bytes = [0u8; 16];
     fill_entropy(&mut random_bytes);
@@ -330,12 +340,10 @@ pub fn setup_user_stack(loaded: &mut LoadedElf, argv: &[&str]) -> Option<UserAdd
     }
     stack_write(space, cursor, &0u64.to_le_bytes())?;
     cursor = cursor.checked_add(8)?;
-    stack_write(
-        space,
-        cursor,
-        &(path_pointer.as_usize() as u64).to_le_bytes(),
-    )?;
-    cursor = cursor.checked_add(8)?;
+    for pointer in &env_pointers {
+        stack_write(space, cursor, &(pointer.as_usize() as u64).to_le_bytes())?;
+        cursor = cursor.checked_add(8)?;
+    }
     stack_write(space, cursor, &0u64.to_le_bytes())?;
     cursor = cursor.checked_add(8)?;
 
