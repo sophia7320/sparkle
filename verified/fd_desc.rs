@@ -142,6 +142,86 @@ fn read_slice_len(data_len: u64, offset: u64, len: u64) -> (total: u64)
     }
 }
 
+/// 对应 `FileDescription::set_times` 在 detached 目标上的时间戳更新。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Timestamps {
+    atime: u64,
+    mtime: u64,
+    ctime: u64,
+}
+
+fn set_times_detached(
+    times: Timestamps,
+    atime: Option<u64>,
+    mtime: Option<u64>,
+    now: u64,
+) -> (updated: Timestamps)
+    ensures
+        match atime {
+            Some(value) => updated.atime == value,
+            None => updated.atime == times.atime,
+        },
+        match mtime {
+            Some(value) => updated.mtime == value,
+            None => updated.mtime == times.mtime,
+        },
+        updated.ctime == if atime.is_some() || mtime.is_some() { now } else { times.ctime },
+{
+    let mut out = times;
+    if let Some(value) = atime {
+        out.atime = value;
+    }
+    if let Some(value) = mtime {
+        out.mtime = value;
+    }
+    if atime.is_some() || mtime.is_some() {
+        out.ctime = now;
+    }
+    out
+}
+
+/// 对应 `set_times` 的 Path 分支：`vfs.set_times || vfs.exists` 成功，否则 ENOENT。
+fn set_times_path_result(set_times_ok: bool, exists: bool) -> (res: Result<(), ()>)
+    ensures
+        (res == Ok(())) == (set_times_ok || exists),
+        (!set_times_ok && !exists) ==> res == Err(()),
+        (set_times_ok || exists) ==> res == Ok(()),
+{
+    if set_times_ok || exists {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+/// 对应 `read_pipe`/`write_pipe` 零字节分支：`nonblock` 返回 EAGAIN，否则等待。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PipeEmptyAction {
+    Eagain,
+    Wait,
+}
+
+fn pipe_empty_action(nonblock: bool) -> (action: PipeEmptyAction)
+    ensures
+        nonblock ==> action == PipeEmptyAction::Eagain,
+        !nonblock ==> action == PipeEmptyAction::Wait,
+{
+    if nonblock {
+        PipeEmptyAction::Eagain
+    } else {
+        PipeEmptyAction::Wait
+    }
+}
+
+/// 对应 `write_console` 完成后无条件调用 `suppress_resched()`。
+fn write_console_suppresses_resched(total: u64) -> (suppressed: bool)
+    ensures
+        suppressed,
+{
+    let _ = total;
+    true
+}
+
 /// 对应 `write_pipe` 成功写入后的副作用：`total > 0` 时唤醒读端并
 /// `request_resched()`；`total == 0` 时不唤醒、不请求重调度。
 fn write_pipe_completion(total: u64) -> (effects: (bool, bool))
@@ -574,6 +654,37 @@ fn verify_slice_bounds() -> (ok: bool)
         assert(w2 == Some((20, 100)));
         assert(pipe0 == (false, false));
         assert(pipe1 == (true, true));
+    }
+    let before = Timestamps {
+        atime: 10,
+        mtime: 20,
+        ctime: 30,
+    };
+    let same = set_times_detached(before, None, None, 99);
+    let touched = set_times_detached(before, Some(11), None, 99);
+    let both = set_times_detached(before, None, Some(22), 99);
+    let path_ok = set_times_path_result(false, true);
+    let path_err = set_times_path_result(false, false);
+    let nb = pipe_empty_action(true);
+    let blocking = pipe_empty_action(false);
+    let suppressed = write_console_suppresses_resched(17);
+    proof {
+        assert(same == before);
+        assert(touched == Timestamps {
+            atime: 11,
+            mtime: 20,
+            ctime: 99,
+        });
+        assert(both == Timestamps {
+            atime: 10,
+            mtime: 22,
+            ctime: 99,
+        });
+        assert(path_ok == Ok(()));
+        assert(path_err == Err(()));
+        assert(nb == PipeEmptyAction::Eagain);
+        assert(blocking == PipeEmptyAction::Wait);
+        assert(suppressed);
     }
     true
 }

@@ -7,11 +7,20 @@
 //!   返回 `EINVAL`；返回旧掩码。
 //! - `set_sigaction`：`signo` 越界拒绝；`SIGKILL`/`SIGSTOP` 只允许
 //!   `SIG_DFL`（handler=0, flags=0, mask=0）；`SIG_IGN` 清除对应 pending 位；
-//!   返回旧动作。
+//!   返回旧动作。源码把动作安装到同 `tgid` 的所有进程；模型抽象为单进程。
 //! - `set_real_timer`/`get_real_timer`：`ITIMER_REAL` 仅支持 `which == 0`；
 //!   `value_us != 0` 时 `alarm_next_us = now.saturating_add(value_us)`；
 //!   否则为 0；remaining 使用 `alarm_next_us.saturating_sub(now)`（0 表示未 armed）。
-//! - `wait_status(code)`：状态字为 `(code & 0xff) << 8` 的小端 4 字节。
+//! - `exit_wait_status(code)`：`(code & 0xff) << 8`；`signal_wait_status(sig)`：
+//!   `sig & 0x7f`。
+//! - `complete_sigwait_locked`：等待匹配后按 `sig_codes`/`sig_pids` 填 siginfo，
+//!   `write_siginfo` 写 signo@[0..4]、code@[8..12]、pid@[16..20]。
+//! - `finish_syscall`：`suppress_resched` 清除 resched 并抑制下一次排队；
+//!   `deliver_pending_locked` 在非 suppress 且（woke 或存在其他 runnable）时入队。
+//! - `default_rlimits`/`prlimit_current`：16 个资源，stack(3)=8MiB/INF,
+//!   nofile(7)=1024/1024；非法 resource/新 cur>max 返回 EINVAL，非法 pid 返回 ESRCH。
+//! - `handle_robust_futex`/`wake_robust_list`：owner-died 位写回并唤醒 waiter，
+//!   链表遍历受 `ROBUST_LIST_LIMIT=128` 限制。
 //! - `interrupt_blocked_proc`：阻塞态 `Sleeping`/`WaitingPipe`/`WaitingFutex`/
 //!   `WaitingPoll`/`WaitingChild` 被唤醒为 `Runnable` 并清空对应等待字段；
 //!   `Runnable`/`Zombie` 返回 false 且不变。
@@ -110,7 +119,7 @@ fn set_sigprocmask_model(
     Ok((old, mask))
 }
 
-/// 对应 `set_sigaction` 的单进程状态转移抽象。
+/// 对应 `set_sigaction` 的单进程状态转移抽象（多线程同组安装抽象为一份状态）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SigActionModel {
     handler: u64,
@@ -382,30 +391,50 @@ fn complete_sigwait_model(w: SigWaitState, signo: i32) -> (res: (bool, SigWaitSt
     (true, out)
 }
 
-/// `finish_syscall` 中 resched 决策：仅当有其它可运行进程时才入队并调度，
-/// 否则直接继续返回用户态。
+/// `finish_syscall` 中 `Runnable` 且有 pending_result 时的预调度决策。
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ReschedDecision {
-    DeliverNow,
-    EnqueueAndSchedule,
+struct FinishPreDecision {
+    enqueue_current: bool,
+    need_schedule: bool,
+    suppress_next: bool,
+    deliver_now: bool,
 }
 
-fn resched_decision(resched: bool, has_other_runnable: bool) -> (decision: ReschedDecision)
+fn finish_pre_decision(suppress_resched: bool, resched: bool) -> (decision: FinishPreDecision)
     ensures
-        (decision == ReschedDecision::EnqueueAndSchedule) == (resched && has_other_runnable),
+        suppress_resched ==> (decision.suppress_next && decision.deliver_now
+            && !decision.enqueue_current && !decision.need_schedule),
+        (!suppress_resched && resched) ==> (!decision.suppress_next
+            && decision.enqueue_current && decision.need_schedule && !decision.deliver_now),
+        (!suppress_resched && !resched) ==> (!decision.suppress_next && decision.deliver_now
+            && !decision.enqueue_current && !decision.need_schedule),
 {
-    if resched {
-        if has_other_runnable {
-            ReschedDecision::EnqueueAndSchedule
-        } else {
-            ReschedDecision::DeliverNow
+    if suppress_resched {
+        FinishPreDecision {
+            enqueue_current: false,
+            need_schedule: false,
+            suppress_next: true,
+            deliver_now: true,
+        }
+    } else if resched {
+        FinishPreDecision {
+            enqueue_current: true,
+            need_schedule: true,
+            suppress_next: false,
+            deliver_now: false,
         }
     } else {
-        ReschedDecision::DeliverNow
+        FinishPreDecision {
+            enqueue_current: false,
+            need_schedule: false,
+            suppress_next: false,
+            deliver_now: true,
+        }
     }
 }
 
-/// `deliver_pending_locked` 交付后的调度决策。
+/// `deliver_pending_locked` 交付后的调度决策（含 `suppress_next` 与
+/// `has_other_runnable` 分支）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct DeliveryDecision {
     returned: bool,
@@ -413,14 +442,21 @@ struct DeliveryDecision {
     need_schedule: bool,
 }
 
-fn wake_delivery_decision(woke: bool, delivered: bool) -> (decision: DeliveryDecision)
+fn wake_delivery_decision(
+    suppress_next: bool,
+    woke: bool,
+    delivered: bool,
+    has_other_runnable: bool,
+) -> (decision: DeliveryDecision)
     ensures
-        decision.enqueue_current == (delivered && woke),
-        decision.returned == (delivered && !woke),
-        decision.need_schedule == (!delivered || woke),
+        decision.enqueue_current == (delivered && !suppress_next && (woke
+            || has_other_runnable)),
+        decision.returned == (delivered && (suppress_next || (!woke && !has_other_runnable))),
+        decision.need_schedule == (!delivered || (delivered && !suppress_next && (woke
+            || has_other_runnable))),
 {
     if delivered {
-        if woke {
+        if !suppress_next && (woke || has_other_runnable) {
             DeliveryDecision {
                 returned: false,
                 enqueue_current: true,
@@ -442,14 +478,272 @@ fn wake_delivery_decision(woke: bool, delivered: bool) -> (decision: DeliveryDec
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SchedFlags {
+    resched: bool,
+    suppress_resched: bool,
+}
+
 /// 对应 `request_resched` / `yield_current`：设置 `resched = true`。
-fn request_resched_model(resched: bool) -> (next: bool)
+fn request_resched_model(flags: SchedFlags) -> (next: SchedFlags)
     ensures
-        next,
-        !resched ==> next,
+        next.resched,
+        next.suppress_resched == flags.suppress_resched,
 {
-    let _ = resched;
-    true
+    SchedFlags {
+        resched: true,
+        suppress_resched: flags.suppress_resched,
+    }
+}
+
+/// 对应 `suppress_resched`：设置 `suppress_resched = true`。
+fn suppress_resched_model(flags: SchedFlags) -> (next: SchedFlags)
+    ensures
+        next.suppress_resched,
+        next.resched == flags.resched,
+{
+    SchedFlags {
+        resched: flags.resched,
+        suppress_resched: true,
+    }
+}
+
+/// 对应 `write_siginfo` 的 128 字节布局与零地址短路。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SigInfoLayout {
+    signo: u32,
+    code: i32,
+    pid: u32,
+}
+
+fn siginfo_layout(signo: i32, code: i32, pid: usize) -> (layout: SigInfoLayout)
+    requires
+        pid <= 0xffff_ffff,
+    ensures
+        layout.signo == signo as u32,
+        layout.code == code,
+        layout.pid == pid as u32,
+{
+    SigInfoLayout {
+        signo: signo as u32,
+        code,
+        pid: pid as u32,
+    }
+}
+
+fn write_siginfo_decision(
+    addr_zero: bool,
+    space_present: bool,
+    signo: i32,
+    code: i32,
+    pid: usize,
+) -> (res: (bool, SigInfoLayout))
+    requires
+        pid <= 0xffff_ffff,
+    ensures
+        addr_zero ==> res.0,
+        (!addr_zero && !space_present) ==> !res.0,
+        (!addr_zero && space_present) ==> res.0,
+        res.1.signo == signo as u32 && res.1.code == code && res.1.pid == pid as u32,
+{
+    let layout = siginfo_layout(signo, code, pid);
+    if addr_zero {
+        return (true, layout);
+    }
+    if !space_present {
+        return (false, layout);
+    }
+    (true, layout)
+}
+
+/// 对应 `complete_sigwait_locked` 写入结果：写成功返回 signo，否则 EFAULT。
+fn complete_sigwait_result(signo: i32, write_ok: bool) -> (res: Result<i32, ()>)
+    requires
+        1 <= signo <= 64,
+    ensures
+        write_ok ==> res == Ok(signo),
+        !write_ok ==> res == Err(()),
+{
+    if write_ok {
+        Ok(signo)
+    } else {
+        Err(())
+    }
+}
+
+/// 对应 `default_rlimits` 的每个资源默认值。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Rlimit {
+    cur: u64,
+    max: u64,
+}
+
+const RLIMIT_COUNT: usize = 16;
+const RLIMIT_STACK: usize = 3;
+const RLIMIT_NOFILE: usize = 7;
+const RLIM_INFINITY: u64 = u64::MAX;
+const DEFAULT_STACK_RLIMIT: u64 = 8 * 1024 * 1024;
+const DEFAULT_NOFILE_RLIMIT: u64 = 1024;
+
+fn default_rlimit(resource: usize) -> (limit: Rlimit)
+    ensures
+        resource == RLIMIT_STACK ==> limit == (Rlimit {
+            cur: DEFAULT_STACK_RLIMIT,
+            max: RLIM_INFINITY,
+        }),
+        resource == RLIMIT_NOFILE ==> limit == (Rlimit {
+            cur: DEFAULT_NOFILE_RLIMIT,
+            max: DEFAULT_NOFILE_RLIMIT,
+        }),
+        resource != RLIMIT_STACK && resource != RLIMIT_NOFILE ==> limit == (Rlimit {
+            cur: RLIM_INFINITY,
+            max: RLIM_INFINITY,
+        }),
+{
+    if resource == RLIMIT_STACK {
+        Rlimit {
+            cur: DEFAULT_STACK_RLIMIT,
+            max: RLIM_INFINITY,
+        }
+    } else if resource == RLIMIT_NOFILE {
+        Rlimit {
+            cur: DEFAULT_NOFILE_RLIMIT,
+            max: DEFAULT_NOFILE_RLIMIT,
+        }
+    } else {
+        Rlimit {
+            cur: RLIM_INFINITY,
+            max: RLIM_INFINITY,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrlimitError {
+    Einval,
+    Esrch,
+}
+
+fn prlimit_current_model(
+    resource: usize,
+    pid: i32,
+    current_pid: u32,
+    proc_exists: bool,
+    old: Rlimit,
+    new_limit: Option<Rlimit>,
+) -> (res: Result<(Rlimit, Rlimit), PrlimitError>)
+    ensures
+        match res {
+            Ok((prev, next)) => {
+                resource < RLIMIT_COUNT && proc_exists && (pid == 0 || pid as u32
+                    == current_pid) && prev == old && match new_limit {
+                    None => next == old,
+                    Some(value) => value.cur <= value.max && next == value,
+                }
+            },
+            Err(PrlimitError::Einval) => {
+                resource >= RLIMIT_COUNT || !proc_exists || (match new_limit {
+                    Some(value) => value.cur > value.max,
+                    None => false,
+                })
+            },
+            Err(PrlimitError::Esrch) => {
+                resource < RLIMIT_COUNT && proc_exists && pid != 0 && pid as u32
+                    != current_pid
+            },
+        },
+{
+    if resource >= RLIMIT_COUNT {
+        return Err(PrlimitError::Einval);
+    }
+    if !proc_exists {
+        return Err(PrlimitError::Einval);
+    }
+    if pid != 0 && pid as u32 != current_pid {
+        return Err(PrlimitError::Esrch);
+    }
+    if let Some(value) = new_limit {
+        if value.cur > value.max {
+            return Err(PrlimitError::Einval);
+        }
+        return Ok((old, value));
+    }
+    Ok((old, old))
+}
+
+const FUTEX_TID_MASK: u32 = 0x3fff_ffff;
+const FUTEX_OWNER_DIED: u32 = 0x4000_0000;
+const FUTEX_WAITERS: u32 = 0x8000_0000;
+const ROBUST_LIST_LIMIT: usize = 128;
+
+/// 对应 `handle_robust_futex` 的目标检查：TID 匹配且 OWNER_DIED 未置位。
+fn robust_futex_matches(value: u32, tid: usize) -> (matched: bool)
+    requires
+        tid <= 0xffff_ffff,
+    ensures
+        matched == ((value & FUTEX_TID_MASK) == (tid as u32) && (value & FUTEX_OWNER_DIED)
+            == 0),
+{
+    (value & FUTEX_TID_MASK) == (tid as u32) && (value & FUTEX_OWNER_DIED) == 0
+}
+
+/// 对应 owner-died 写回值：`(value & FUTEX_WAITERS) | FUTEX_OWNER_DIED`。
+fn robust_futex_died_value(value: u32) -> (died: u32)
+    ensures
+        (died & FUTEX_OWNER_DIED) != 0,
+        (died & FUTEX_TID_MASK) == 0,
+        (died & FUTEX_WAITERS) == (value & FUTEX_WAITERS),
+{
+    let died = (value & FUTEX_WAITERS) | FUTEX_OWNER_DIED;
+    proof {
+        assert((died & FUTEX_OWNER_DIED) != 0) by(bit_vector)
+            requires
+                died == (value & FUTEX_WAITERS) | FUTEX_OWNER_DIED;
+        assert((died & FUTEX_TID_MASK) == 0) by(bit_vector)
+            requires
+                died == (value & FUTEX_WAITERS) | FUTEX_OWNER_DIED;
+        assert((died & FUTEX_WAITERS) == (value & FUTEX_WAITERS)) by(bit_vector)
+            requires
+                died == (value & FUTEX_WAITERS) | FUTEX_OWNER_DIED;
+    }
+    died
+}
+
+/// 对应是否把该地址加入唤醒列表：WAITERS 置位时才唤醒。
+fn robust_futex_wakes(value: u32) -> (wakes: bool)
+    ensures
+        wakes == ((value & FUTEX_WAITERS) != 0),
+{
+    (value & FUTEX_WAITERS) != 0
+}
+
+/// 对应 `wake_robust_list` 的遍历上限：循环至多执行 `ROBUST_LIST_LIMIT` 次。
+fn robust_walk_steps(limit: usize) -> (steps: usize)
+    ensures
+        steps <= ROBUST_LIST_LIMIT,
+        steps == if limit < ROBUST_LIST_LIMIT { limit } else { ROBUST_LIST_LIMIT },
+{
+    let cap = limit.min(ROBUST_LIST_LIMIT);
+    let mut remaining = cap;
+    let mut steps: usize = 0;
+    while remaining > 0
+        invariant
+            cap <= ROBUST_LIST_LIMIT,
+            remaining <= ROBUST_LIST_LIMIT,
+            steps <= ROBUST_LIST_LIMIT,
+            steps + remaining == cap,
+        decreases remaining,
+    {
+        proof {
+            assert(steps + 1 <= cap);
+        }
+        remaining = remaining - 1;
+        steps = steps + 1;
+        proof {
+            assert(steps + remaining == cap);
+        }
+    }
+    steps
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -749,37 +1043,116 @@ fn verify_wait_status_and_sigwait() -> (ok: bool)
     proof {
         assert(!no_match.0);
     }
-    let r1 = resched_decision(true, true);
-    let r2 = resched_decision(true, false);
-    let r3 = resched_decision(false, true);
+    let p1 = finish_pre_decision(true, true);
+    let p2 = finish_pre_decision(false, true);
+    let p3 = finish_pre_decision(false, false);
     proof {
-        assert(r1 == ReschedDecision::EnqueueAndSchedule);
-        assert(r2 == ReschedDecision::DeliverNow);
-        assert(r3 == ReschedDecision::DeliverNow);
+        assert(p1.suppress_next && p1.deliver_now && !p1.enqueue_current
+            && !p1.need_schedule);
+        assert(!p2.suppress_next && p2.enqueue_current && p2.need_schedule
+            && !p2.deliver_now);
+        assert(!p3.suppress_next && p3.deliver_now && !p3.enqueue_current
+            && !p3.need_schedule);
     }
-    let d1 = wake_delivery_decision(true, true);
-    let d2 = wake_delivery_decision(false, true);
-    let d3 = wake_delivery_decision(true, false);
+    let d1 = wake_delivery_decision(false, true, true, false);
+    let d2 = wake_delivery_decision(false, false, true, false);
+    let d3 = wake_delivery_decision(false, true, false, false);
+    let d4 = wake_delivery_decision(true, true, true, true);
+    let d5 = wake_delivery_decision(false, false, true, true);
     proof {
-        assert(d1 == DeliveryDecision {
-            returned: false,
-            enqueue_current: true,
-            need_schedule: true,
+        assert(d1.enqueue_current && !d1.returned && d1.need_schedule);
+        assert(d2.returned && !d2.enqueue_current && !d2.need_schedule);
+        assert(!d3.returned && !d3.enqueue_current && d3.need_schedule);
+        assert(d4.returned && !d4.enqueue_current && !d4.need_schedule);
+        assert(d5.enqueue_current && !d5.returned && d5.need_schedule);
+    }
+    let flags = SchedFlags {
+        resched: false,
+        suppress_resched: false,
+    };
+    let requested = request_resched_model(flags);
+    let suppressed = suppress_resched_model(flags);
+    proof {
+        assert(requested.resched && !requested.suppress_resched);
+        assert(suppressed.suppress_resched && !suppressed.resched);
+    }
+    let info = write_siginfo_decision(false, true, 2, 0x1234, 7);
+    let info_zero = write_siginfo_decision(true, false, 2, 1, 8);
+    let info_fault = write_siginfo_decision(false, false, 2, 1, 8);
+    let sig_ok = complete_sigwait_result(2, true);
+    let sig_fault = complete_sigwait_result(2, false);
+    proof {
+        assert(info.0);
+        assert(info.1 == SigInfoLayout {
+            signo: 2,
+            code: 0x1234,
+            pid: 7,
         });
-        assert(d2 == DeliveryDecision {
-            returned: true,
-            enqueue_current: false,
-            need_schedule: false,
+        assert(info_zero.0);
+        assert(!info_fault.0);
+        assert(sig_ok == Ok(2));
+        assert(sig_fault == Err(()));
+    }
+    let stack_limit = default_rlimit(RLIMIT_STACK);
+    let nofile_limit = default_rlimit(RLIMIT_NOFILE);
+    let other_limit = default_rlimit(0);
+    proof {
+        assert(stack_limit.cur == 8 * 1024 * 1024 && stack_limit.max == u64::MAX);
+        assert(nofile_limit == Rlimit {
+            cur: 1024,
+            max: 1024,
         });
-        assert(d3 == DeliveryDecision {
-            returned: false,
-            enqueue_current: false,
-            need_schedule: true,
+        assert(other_limit == Rlimit {
+            cur: u64::MAX,
+            max: u64::MAX,
         });
     }
-    let yielded = request_resched_model(false);
+    let old_limit = Rlimit {
+        cur: 10,
+        max: 20,
+    };
+    let set = Rlimit {
+        cur: 5,
+        max: 15,
+    };
+    let update = prlimit_current_model(7, 0, 42, true, old_limit, Some(set));
+    let bad_res = prlimit_current_model(16, 0, 42, true, old_limit, None);
+    let bad_pid = prlimit_current_model(7, 1, 42, true, old_limit, None);
+    let bad_pair = prlimit_current_model(7, 0, 42, true, old_limit, Some(Rlimit {
+        cur: 30,
+        max: 20,
+    }));
     proof {
-        assert(yielded);
+        assert(update == Ok((old_limit, set)));
+        assert(bad_res == Err(PrlimitError::Einval));
+        assert(bad_pid == Err(PrlimitError::Esrch));
+        assert(bad_pair == Err(PrlimitError::Einval));
+    }
+    let tid = 99usize;
+    let owned: u32 = 0x8000_0063;
+    let match_ok = robust_futex_matches(owned, tid);
+    let match_waiters = robust_futex_matches(owned, tid + 1);
+    let died = robust_futex_died_value(owned);
+    let wakes = robust_futex_wakes(owned);
+    let steps = robust_walk_steps(1000);
+    proof {
+        assert(tid as u32 == 99);
+        assert((owned & FUTEX_TID_MASK) == 99) by(bit_vector)
+            requires
+                owned == 0x8000_0063u32;
+        assert((owned & FUTEX_TID_MASK) == tid as u32);
+        assert((owned & FUTEX_OWNER_DIED) == 0) by(bit_vector)
+            requires
+                owned == 0x8000_0063u32;
+        assert((owned & FUTEX_WAITERS) != 0) by(bit_vector)
+            requires
+                owned == 0x8000_0063u32;
+        assert(match_ok);
+        assert(!match_waiters);
+        assert((died & FUTEX_OWNER_DIED) != 0);
+        assert((died & FUTEX_WAITERS) != 0);
+        assert(wakes);
+        assert(steps == 128);
     }
     true
 }

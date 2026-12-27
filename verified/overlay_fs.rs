@@ -270,6 +270,85 @@ fn overlay_create(
     Ok(next)
 }
 
+/// 对应 `path_inode` 末段：`(hash & 0x7fff_ffff) | 1`。
+fn finalize_inode(hash: u64) -> (inode: u64)
+    ensures
+        inode == (hash & 0x7fffffff) | 1,
+        inode <= 0x7fffffff,
+        (inode & 1) == 1,
+{
+    let masked = hash & 0x7fffffff;
+    let inode = masked | 1;
+    proof {
+        assert(inode <= 0x7fffffff) by(bit_vector)
+            requires
+                inode == (hash & 0x7fffffff) | 1;
+        assert((inode & 1) == 1) by(bit_vector)
+            requires
+                inode == (hash & 0x7fffffff) | 1;
+    }
+    inode
+}
+
+/// 对应 `Ext4Overlay::set_times`：whiteout 或不存在返回 false；否则必要时
+/// materialize 基础层目录/文件到 mem 后调用 `mem.set_times`。
+fn overlay_set_times(
+    state: PathState,
+    parents_ok: bool,
+    create_mem_ok: bool,
+    materialize_ok: bool,
+    mem_set_times_ok: bool,
+) -> (res: Result<PathState, ()>)
+    ensures
+        match res {
+            Ok(next) => {
+                // 成功路径必然原本可见（未被 whiteout 且存在）。
+                visible(state) && !state.whiteout && next.whiteout == state.whiteout
+                    && next.base_exists == state.base_exists && next.base_is_dir
+                    == state.base_is_dir && next.mem_exists && visible(next)
+            },
+            Err(()) => {
+                state.whiteout || !visible(state) || !mem_set_times_ok || (!state.mem_exists
+                    && is_dir(state) && (!parents_ok || !create_mem_ok))
+                    || (!state.mem_exists && !is_dir(state) && !materialize_ok)
+            },
+        },
+        (res is Ok) <==> (visible(state) && !state.whiteout && mem_set_times_ok && (
+        state.mem_exists || (is_dir(state) && parents_ok && create_mem_ok) || (
+        !is_dir(state) && materialize_ok))),
+{
+    if state.whiteout || !overlay_exists(state) {
+        return Err(());
+    }
+    if !state.mem_exists {
+        if overlay_is_dir(state) {
+            if !parents_ok || !create_mem_ok {
+                return Err(());
+            }
+        } else if !materialize_ok {
+            return Err(());
+        }
+    }
+    if !mem_set_times_ok {
+        return Err(());
+    }
+    let next = PathState {
+        mem_exists: true,
+        mem_is_dir: if state.mem_exists {
+            state.mem_is_dir
+        } else {
+            overlay_is_dir(state)
+        },
+        base_exists: state.base_exists,
+        base_is_dir: state.base_is_dir,
+        whiteout: state.whiteout,
+    };
+    proof {
+        assert(visible(next));
+    }
+    Ok(next)
+}
+
 /// 定理：whiteout 对 mem 与基础层都具有最高优先级；`unlink` 成功后隐藏路径，
 /// 而 `create_file` 不清理 whiteout，因此 whiteout 路径重建后仍不可见。
 fn verify_whiteout_precedence() -> (ok: bool)
@@ -347,6 +426,7 @@ enum MapPath {
     UsrLib,
     UsrLib64,
     LibChild(u64),
+    LibMuslLoader(u64),
     BinChild(u64),
 }
 
@@ -362,6 +442,28 @@ struct BaseProbe {
     musl_busybox: bool,
     rest_glibc_exists: bool,
     rest_musl_exists: bool,
+    musl_libc_so: bool,
+}
+
+spec fn is_other_path(path: MapPath) -> bool {
+    match path {
+        MapPath::Other(_) => true,
+        _ => false,
+    }
+}
+
+spec fn is_musl_loader_path(path: MapPath) -> bool {
+    match path {
+        MapPath::LibMuslLoader(_) => true,
+        _ => false,
+    }
+}
+
+spec fn is_bin_child_path(path: MapPath) -> bool {
+    match path {
+        MapPath::BinChild(_) => true,
+        _ => false,
+    }
 }
 
 /// 对应 `Ext4Overlay::map_base_path` 的分支顺序。
@@ -370,20 +472,16 @@ fn map_base_path(path: MapPath, probe: BaseProbe) -> (mapped: MapPath)
         // 原路径直接存在时恒等映射。
         probe.direct_exists ==> mapped == path,
         // 非直接存在时，Other 类别保持原路径。
-        (!probe.direct_exists && match path {
-            MapPath::Other(_) => true,
-            _ => false,
-        }) ==> mapped == path,
-        // LibChild 永远保留后缀类别。
-        (match path {
-            MapPath::LibChild(rest) => mapped == MapPath::LibChild(rest),
-            _ => true,
-        }),
+        (!probe.direct_exists && is_other_path(path)) ==> mapped == path,
+        // lib 前缀的 musl loader 路径在 /musl/lib/libc.so 存在时优先映射到它。
+        (!probe.direct_exists && probe.musl_libc_so && is_musl_loader_path(path))
+            ==> mapped == MapPath::Other(17),
+        (!probe.direct_exists && !probe.musl_libc_so && is_musl_loader_path(path))
+            ==> is_musl_loader_path(mapped),
         // BinChild 在只有 musl busybox 可用时映射到 musl busybox。
-        (!probe.direct_exists && !probe.glibc_busybox && probe.musl_busybox && match path {
-            MapPath::BinChild(_) => true,
-            _ => false,
-        }) ==> mapped == MapPath::Other(16),
+        (!probe.direct_exists && !probe.glibc_busybox && probe.musl_busybox && is_bin_child_path(
+            path,
+        )) ==> mapped == MapPath::Other(16),
 {
     if probe.direct_exists {
         return path;
@@ -403,6 +501,17 @@ fn map_base_path(path: MapPath, probe: BaseProbe) -> (mapped: MapPath)
             }
             if probe.musl_lib {
                 return MapPath::Other(14); // "/musl/lib"
+            }
+        }
+        MapPath::LibMuslLoader(rest) => {
+            if probe.musl_libc_so {
+                return MapPath::Other(17); // "/musl/lib/libc.so"
+            }
+            if probe.rest_glibc_exists {
+                return MapPath::LibMuslLoader(rest);
+            }
+            if probe.rest_musl_exists {
+                return MapPath::LibMuslLoader(rest);
             }
         }
         MapPath::LibChild(rest) => {
@@ -442,14 +551,48 @@ fn verify_base_path_mapping() -> (ok: bool)
         musl_busybox: true,
         rest_glibc_exists: false,
         rest_musl_exists: true,
+        musl_libc_so: true,
     };
     let bin_child = map_base_path(MapPath::BinChild(7), probe);
     let lib_child = map_base_path(MapPath::LibChild(9), probe);
     let other = map_base_path(MapPath::Other(3), probe);
+    let loader = map_base_path(MapPath::LibMuslLoader(5), probe);
     proof {
         assert(other == MapPath::Other(3));
-        assert(lib_child == MapPath::LibChild(9));
         assert(bin_child != MapPath::BinChild(7));
+        assert(loader == MapPath::Other(17));
+        assert(is_musl_loader_path(MapPath::LibMuslLoader(5)));
+        assert(is_musl_loader_path(MapPath::LibChild(5)) == false);
+    }
+    let without_so = BaseProbe {
+        musl_libc_so: false,
+        ..probe
+    };
+    let loader_fallback = map_base_path(MapPath::LibMuslLoader(5), without_so);
+    proof {
+        assert(is_musl_loader_path(loader_fallback));
+    }
+    let inode = finalize_inode(0xffff_ffff_ffff_ffff);
+    proof {
+        assert(inode <= 0x7fffffff);
+        assert((inode & 1) == 1);
+    }
+    let mem_file = PathState {
+        mem_exists: true,
+        mem_is_dir: false,
+        base_exists: false,
+        base_is_dir: false,
+        whiteout: false,
+    };
+    let st = overlay_set_times(mem_file, true, true, false, true);
+    let dead = PathState {
+        whiteout: true,
+        ..mem_file
+    };
+    let st_dead = overlay_set_times(dead, true, true, true, true);
+    proof {
+        assert(st is Ok);
+        assert(!(st_dead is Ok));
     }
     true
 }

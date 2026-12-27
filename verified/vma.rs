@@ -505,6 +505,120 @@ fn split_set_perm(vma: Vma, start: u64, end: u64, perm: u8) -> (res: SplitResult
     }
 }
 
+/// 对应 `process.rs::overlaps_kernel_identity`。
+fn overlaps_kernel_identity_model(
+    start: usize,
+    end: usize,
+    kernel_start: usize,
+    kernel_end: usize,
+) -> (overlaps: bool)
+    ensures
+        overlaps == (start < kernel_end && end > kernel_start),
+{
+    start < kernel_end && end > kernel_start
+}
+
+/// 对应 `process.rs` 的 brk 扩展限制：单次增量不超过 `MAX_SINGLE_ALLOC_BYTES` 且
+/// 新地址不超过 `USER_VA_LIMIT`。
+fn brk_extension_allowed(
+    delta: usize,
+    addr: usize,
+    user_limit: usize,
+    max_single: usize,
+) -> (allowed: bool)
+    ensures
+        allowed == (delta <= max_single && addr <= user_limit),
+{
+    delta <= max_single && addr <= user_limit
+}
+
+/// 对应 `process.rs::mmap` 的 committed 分配上限检查：非 reserved 且
+/// `total > MAX_SINGLE_ALLOC_BYTES` 时返回 ENOMEM。
+fn single_alloc_allowed(total: usize, reserved: bool, max_single: usize) -> (allowed: bool)
+    ensures
+        allowed == (reserved || total <= max_single),
+{
+    reserved || total <= max_single
+}
+
+spec fn next_mmap_candidate(start: usize, total: usize, kernel_start: usize, kernel_end: usize) -> usize {
+    if start < kernel_end && (start as int) + (total as int) > (kernel_start as int) {
+        kernel_end
+    } else {
+        start
+    }
+}
+
+/// 对应 `process.rs::next_mmap_addr` 的内核 identity 区间跳过与用户上限检查
+/// （页对齐由调用方保证/抽象）。
+fn next_mmap_addr_model(
+    start: usize,
+    total: usize,
+    kernel_start: usize,
+    kernel_end: usize,
+    user_limit: usize,
+) -> (res: Option<usize>)
+    requires
+        start <= user_limit,
+        kernel_start <= kernel_end,
+        total <= usize::MAX - start,
+        total <= usize::MAX - kernel_end,
+    ensures
+        res == if next_mmap_candidate(start, total, kernel_start, kernel_end) <= user_limit && (
+        total as int) <= (user_limit as int) - (next_mmap_candidate(
+            start,
+            total,
+            kernel_start,
+            kernel_end,
+        ) as int) {
+            Some(next_mmap_candidate(start, total, kernel_start, kernel_end))
+        } else {
+            None
+        },
+{
+    let mut candidate = start;
+    if candidate < kernel_end && candidate + total > kernel_start {
+        candidate = kernel_end;
+    }
+    proof {
+        assert(candidate == next_mmap_candidate(start, total, kernel_start, kernel_end));
+    }
+    if candidate > user_limit || total > user_limit - candidate {
+        return None;
+    }
+    Some(candidate)
+}
+
+/// 定理：新增 mmap/brk 边界检查的核心后果。
+fn verify_mmap_allocation_guards() -> (ok: bool)
+    ensures
+        ok,
+{
+    let hit = overlaps_kernel_identity_model(0x1000, 0x4000, 0x2000, 0x3000);
+    let miss = overlaps_kernel_identity_model(0x4000, 0x5000, 0x2000, 0x3000);
+    let skipped = next_mmap_addr_model(0x1000, 0x2000, 0x2000, 0x3000, 0x10000);
+    let overflow = next_mmap_addr_model(0xf000, 0x2000, 0x2000, 0x3000, 0x10000);
+    let big = single_alloc_allowed(0x2000, false, 0x1000);
+    let reserved = single_alloc_allowed(0x2000, true, 0x1000);
+    let small = single_alloc_allowed(0x800, false, 0x1000);
+    let brk_too_big = brk_extension_allowed(0x2000, 0x4000, 0x10000, 0x1000);
+    let brk_above_limit = brk_extension_allowed(0x100, 0x20000, 0x10000, 0x1000);
+    let brk_ok = brk_extension_allowed(0x100, 0x4000, 0x10000, 0x1000);
+    proof {
+        assert(hit);
+        assert(!miss);
+        assert(skipped == Some(0x3000));
+        assert(overflow == None);
+        assert(!big);
+        assert(reserved);
+        assert(small);
+        assert(!brk_too_big);
+        assert(!brk_above_limit);
+        assert(brk_ok);
+    }
+    true
+}
+
 /// 定理：VMA 重叠/权限规则与区间切分核心性质。
 fn verify_vma_operations() -> (ok: bool)
     ensures

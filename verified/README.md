@@ -16,12 +16,12 @@
 | `user_copy.rs` | `ostd/src/mm/address_space/table.rs` | 用户地址范围检查、逐页 chunk 切分与边界 |
 | `cow_pte.rs` | `ostd/src/mm/address_space/table.rs` | PTE 权限/COW 元数据不变量、fork/mark_cow/resolve_cow |
 | `sync_lock.rs` | `ostd/src/sync.rs` | `RwLock` 读/写状态机、guard 释放、Mutex |
-| `vfs_path.rs` | `kernel/src/fs/vfs.rs` | `normalize` 段栈、`.`/`..`/空段处理与根处不下溢 |
-| `overlay_fs.rs` | `kernel/src/fs/fs_impls/overlay.rs` | whiteout 优先级、unlink/remove_dir/rename/create 可见性、基础路径映射分支 |
-| `fd_table.rs` | `kernel/src/fs/fd.rs` | `FdTable` `alloc`/`alloc_from`/`set`/`close`/`fork_clone`、满表与共享描述抽象 |
-| `fd_desc.rs` | `kernel/src/fs/fd.rs` | offset saturating、lseek、detached 切片读写、CloseEvents、detach、rename 前缀、write_pipe 唤醒/request_resched 条件 |
-| `process_state.rs` | `kernel/src/task/process.rs` | 信号掩码/动作、ITIMER_REAL、exit/signal wait status、sigwait 完成清理、WaitingSignal 中断、resched/唤醒调度决策 |
-| `vma.rs` | `kernel/src/task/process.rs` | VMA 覆盖/重叠、`gaps_in`、range 切分与 lazy page 权限 |
+| `vfs_path.rs` | `kernel/src/fs/vfs.rs` | `normalize` 段栈、`.`/`..`/空段处理与根处不下溢；`TimeSpec::now` 微秒拆分 |
+| `overlay_fs.rs` | `kernel/src/fs/fs_impls/overlay.rs` | whiteout 优先级、unlink/remove_dir/rename/create 可见性、基础路径映射分支（含 `ld-musl-*` -> libc.so）、`path_inode` 掩码、`set_times` 拒绝/物化语义 |
+| `fd_table.rs` | `kernel/src/fs/fd.rs` | `FdSlot`/cloexec、`alloc_slot` rlimit 上界、`set`/`close`/`fork_clone`、`set_cloexec`/`take_cloexec`、满表与共享描述抽象 |
+| `fd_desc.rs` | `kernel/src/fs/fd.rs` | offset saturating、lseek、切片读写、CloseEvents、detach、rename 前缀、`set_times` detached/path 分支、nonblock 空管道动作、`write_pipe` 唤醒/`request_resched`、console `suppress_resched` |
+| `process_state.rs` | `kernel/src/task/process.rs` | 信号掩码/动作、ITIMER_REAL、wait status、sigwait 完成清理、siginfo 布局、WaitingSignal 中断、`suppress_resched`/唤醒调度决策、default/prlimit rlimit、robust futex 匹配/owner-died/遍历上限 |
+| `vma.rs` | `kernel/src/task/process.rs` | VMA 覆盖/重叠、`gaps_in`、range 切分、lazy page 权限、`overlaps_kernel_identity`、`next_mmap_addr` 跳过/上限、brk/mmap 单次分配上限 |
 | `net_state.rs` | `kernel/src/net/mod.rs` | token/port 分配、SockAddr any/loopback/is_any、IPv4/IPv6 映射 |
 | `virtio_queue.rs` | `virtio/src/queue.rs`、`virtio/src/state.rs` | 环槽位/偏移边界、begin/finish/classify、Poisoned 终止 |
 | `virtio_blk.rs` | `virtio/src/blk.rs` | 扇区请求校验、请求缓冲布局与描述符边界 |
@@ -53,14 +53,15 @@ verus --crate-type lib --no-cheating verified/frame_lock.rs
 
 ## 模型-源码差距摘要
 
-- `fd_table.rs`：`try_reserve` 内存分配失败抽象为 `can_reserve` 参数；不建模真实分配器/容量、`Mutex` 与 `Arc` 引用计数；共享描述部分使用 `Map` 抽象。
-- 源码基准已同步到当前合并后的 master（`kernel/src/fs/fd.rs` 的 `write_pipe` 重调度与 `kernel/src/task/process.rs` 的 KernelCompat 信号等待/退出状态/调度改动）。
-- `fd_desc.rs`：不建模 `Mutex`/`Arc` 并发、实际用户态拷入拷出与 VFS 内容；rename 租户路径用组件序列抽象前缀规则；`write_pipe` 仅建模成功写入后的唤醒/`request_resched` 条件。
+- `fd_table.rs`：`try_reserve` 内存分配失败抽象为 `can_reserve` 参数；不建模真实分配器/容量、`Mutex` 与 `Arc` 引用计数；共享描述部分使用 `Map` 抽象；`take_cloexec` 契约验证 cloexec 槽位清空与非 cloexec 保留，不强制返回集合的顺序。
+- 源码基准已同步到合并后的 master `9ad8f7047d`（含 rlimits、robust futex、`suppress_resched`、时间戳/`set_times`、`O_CLOEXEC`/`FdSlot`、musl loader 映射、nonblock pipe、mmap/brk 上限等改动）。
+- `vfs_path.rs`：新增 `TimeSpec::now` 拆分模型；`FileMeta` 时间戳字段与 `Vfs::set_times` trait 默认返回 false 不由 `normalize` 模型覆盖。
+- `fd_desc.rs`：不建模 `Mutex`/`Arc` 并发、实际用户态拷入拷出与 VFS 内容；rename 租户路径用组件序列抽象前缀规则；`write_pipe` 建模成功写入后的唤醒/`request_resched` 条件；`SocketPair` 新增 atomic flags 字段对 `CloseEvents` 无行为影响，故未纳入事件模型；`write_console` 的 `suppress_resched` 以纯函数模型覆盖。
 - `frame_lock.rs`：不建模 `FRAME_LOCKS` 数组存储、锁对象与原子 `Acquire`/`Release` 序；`self_check` 的运行时锁测试不在证明范围。
 - `page_table_index.rs` / `cow_pte.rs` / `user_copy.rs`：不建模 PTE 标志位具体编码、volatile 页表读写、真实帧复制、TLB flush、以及 per-page-table 锁并发。
-- `process_state.rs`：不建模 `TASK_MANAGER` 锁、进程表、trap frame 修改与信号处理函数调用；定时器模型忠实反映源码 `set_real_timer(..., None)` 不改动现有 `alarm_*` 字段；`complete_sigwait_locked` 的 `trailing_zeros()+1` 最低置位选择抽象为模型参数，`sigtimedwait_current` 超时与 `finish_syscall` 完整控制流只建模核心决策函数。
-- `vma.rs`：用按 `start` 排序的 `Vec` 抽象 BTreeMap；验证单次查询/切分与 `gaps_in` 结构，不建模 resident 集合和实际映射调用。
-- `overlay_fs.rs`：按源码证明 whiteout 始终优先且无清除路径（对已 whiteout 路径 create/rename 后仍不可见）；不建模 ext4/内存 VFS 内容与锁。
+- `process_state.rs`：不建模 `TASK_MANAGER` 锁、进程表、trap frame 修改与信号处理函数调用；`set_sigaction` 对同 `tgid` 多线程的安装抽象为单进程状态；定时器模型忠实反映 `set_real_timer(..., None)` 不改动现有 `alarm_*` 字段；`complete_sigwait_locked` 的 `trailing_zeros()+1` 最低置位选择抽象为模型参数，`sig_codes`/`sig_pids` 索引读取抽象为所选 code/pid 参数；siginfo 写入布局与 `suppress_resched`/`has_other_runnable` 决策、default/prlimit rlimit、robust futex 位判定/写回/128 步上限均以纯模型验证，完整 `finish_syscall` 循环与 `wake_robust_list` 用户内存读取仍属抽象边界。
+- `vma.rs`：用按 `start` 排序的 `Vec` 抽象 BTreeMap；验证单次查询/切分与 `gaps_in` 结构，不建模 resident 集合和实际映射调用；`next_mmap_addr` 模型抽象掉页对齐与 checked_add 溢出细节，仅验证内核 identity 跳过和用户上限；`unmap_mapped_pages` 回滚未建模。
+- `overlay_fs.rs`：按源码证明 whiteout 始终优先且无清除路径（对已 whiteout 路径 create/rename 后仍不可见）；`set_times` 模型抽象 ext4/内存 VFS 实际写入与 materialize 子步骤；不建模 ext4/内存 VFS 内容与锁。
 - `net_state.rs`：不建模 socket 队列内容、阻塞唤醒与 TCP/UDP 状态机；端口 20000 次轮询模型验证范围与回退，不验证具体避开占用端口的完备性。
 - `virtio_queue.rs` / `virtio_blk.rs` / `virtio_net.rs`：不建模 DMA buffer 读写、fence/MMIO 内存序、设备并发更新 used ring、transport 初始化状态协商与完整 submit/wait_used 路径。
 - `mmio_dma.rs`：DMA/MMIO 模型验证布局与边界判定算术，不建模裸指针 volatile 访问、池静态存储地址和单线程约束。

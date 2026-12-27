@@ -109,6 +109,49 @@ fn push_cwd_component(parts: &mut Vec<Vec<u8>>, component: &[u8])
     parts.push(owned);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TimeSpecModel {
+    sec: i64,
+    nsec: i64,
+}
+
+/// 对应 `TimeSpec::now`：微秒拆分为秒与纳秒。
+fn time_spec_now(us: u64) -> (time: TimeSpecModel)
+    requires
+        us <= 9223372036854775807,
+    ensures
+        time.sec as int == ((us as int) / 1000000),
+        time.nsec as int == (((us as int) % 1000000) * 1000),
+        0 <= time.nsec && time.nsec < 1000000000,
+{
+    let sec_u = us / 1_000_000;
+    let nsec_u = (us % 1_000_000) * 1000;
+    proof {
+        assert(sec_u <= 9223372036854);
+        assert(us % 1_000_000 <= 999_999);
+        assert(nsec_u <= 999_999_000);
+        assert(nsec_u < 1_000_000_000);
+    }
+    TimeSpecModel {
+        sec: sec_u as i64,
+        nsec: nsec_u as i64,
+    }
+}
+
+/// 定理：TimeSpec::now 的秒/纳秒拆分满足范围约束。
+fn verify_time_spec_now() -> (ok: bool)
+    ensures
+        ok,
+{
+    let t = time_spec_now(1_234_567);
+    proof {
+        assert(t.sec == 1);
+        assert(t.nsec == 234_567_000);
+        assert(0 <= t.nsec && t.nsec < 1_000_000_000);
+    }
+    t.sec == 1 && t.nsec == 234_567_000
+}
+
 /// 路径段栈模型：返回规范化后的非空段列表。
 fn normalize_parts(cwd: &[u8], path: &[u8]) -> (parts: Vec<Vec<u8>>)
     requires

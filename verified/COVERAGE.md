@@ -14,12 +14,12 @@
 | `user_copy.rs` | `ostd/src/mm/address_space/table.rs` | `with_user_read/write` 范围检查 `checked_add`/`USER_VA_LIMIT`、逐页 chunk 切分边界与推进 |
 | `cow_pte.rs` | `ostd/src/mm/address_space/table.rs` | PTE/COW 元数据不变量：`map_user_page`/`map_shared_page`/`update_entry_perm`/`mark_cow`/`resolve_cow`；COW 页禁止 PTE 写位，只有 resolve 恢复写权限并置 dirty |
 | `sync_lock.rs` | `ostd/src/sync.rs` | `RwLock` 读者/写者状态机：`try_read` 计数与上界、`try_write` 独占、读/写 guard drop；`Mutex` try/unlock；合法状态保持 |
-| `vfs_path.rs` | `kernel/src/fs/vfs.rs` | `normalize` 段栈模型：cwd 仅过滤空段、path 空段/`.` 忽略、`..` 弹栈且根处不下溢、普通段追加、输出非空且以 `/` 开头 |
-| `overlay_fs.rs` | `kernel/src/fs/fs_impls/overlay.rs` | whiteout 优先级、`exists`/`is_dir`、`unlink`/`remove_dir`/`rename`/`create` 可见性与状态转移、`map_base_path` 分支顺序与后缀保留 |
-| `fd_table.rs` | `kernel/src/fs/fd.rs` | `FdTable::alloc`/`alloc_from`/`set`/`close`/`fork_clone`：结果 `< MAX_FDS`、旧槽位保持、最低空洞、满表 `EMFILE`、连续分配 `0..1023`、fork 槽位独立、dup/fork/CLONE_FILES 描述共享抽象 |
-| `fd_desc.rs` | `kernel/src/fs/fd.rs` | `advance` saturating；`lseek` SET/CUR/END 与溢出/负值/非法 whence；`read_slice_at`/`write_slice_at` 边界与增长；`CloseEvents` 记录/追加/清空；detach nlink 下溢保护与目标切换；rename 组件前缀替换；`write_pipe` 成功写入后唤醒读端并 `request_resched` 的条件 |
-| `process_state.rs` | `kernel/src/task/process.rs` | `sig_bit`、`set_sigprocmask` 清除 KILL/STOP、`set_sigaction` 拒绝与 `SIG_IGN` 清 pending、`set/get_real_timer` remaining/saturating、`exit_wait_status`/`signal_wait_status`、`complete_sigwait_locked` 匹配清理、`WaitingSignal` 中断、`finish_syscall` resched/唤醒决策、`request_resched` |
-| `vma.rs` | `kernel/src/task/process.rs` | `vma_perm` 覆盖查询、`overlaps` 等价、`gaps_in` 空洞边界/排序/不相交、`remove_vmas_range`/`set_vma_perms` 单 VMA 切分、`map_lazy_page` 权限规则 |
+| `vfs_path.rs` | `kernel/src/fs/vfs.rs` | `normalize` 段栈模型：cwd 仅过滤空段、path 空段/`.` 忽略、`..` 弹栈且根处不下溢、普通段追加、输出非空且以 `/` 开头；`TimeSpec::now` 微秒拆分与纳秒范围 |
+| `overlay_fs.rs` | `kernel/src/fs/fs_impls/overlay.rs` | whiteout 优先级、`exists`/`is_dir`、`unlink`/`remove_dir`/`rename`/`create` 可见性与状态转移、`map_base_path` 分支顺序与后缀保留（含 `ld-musl-*` -> `/musl/lib/libc.so`）、`path_inode` 掩码规则、`set_times` 拒绝/物化/失败语义 |
+| `fd_table.rs` | `kernel/src/fs/fd.rs` | `FdSlot{object,cloexec}`、`alloc_slot(min,limit)` rlimit 上界、`alloc`/`alloc_from`/`set`/`close`/`fork_clone`：结果 `< MAX_FDS`、旧槽位保持、最低空洞、满表 `EMFILE`、连续分配 `0..1023`、fork 槽位独立、`set_cloexec`/`cloexec`、`take_cloexec` 清空 cloexec 槽位并保留其他 |
+| `fd_desc.rs` | `kernel/src/fs/fd.rs` | `advance` saturating；`lseek` SET/CUR/END 与溢出/负值/非法 whence；`read_slice_at`/`write_slice_at` 边界与增长；`CloseEvents` 记录/追加/清空；detach nlink 下溢保护与目标切换；rename 组件前缀替换；`set_times` detached/path 分支；nonblock 空读/写动作；`write_pipe` 成功写入后唤醒读端并 `request_resched`；`write_console` 触发 `suppress_resched` |
+| `process_state.rs` | `kernel/src/task/process.rs` | `sig_bit`、`set_sigprocmask` 清除 KILL/STOP、`set_sigaction` 拒绝与 `SIG_IGN` 清 pending、`set/get_real_timer` remaining/saturating、`exit_wait_status`/`signal_wait_status`、`complete_sigwait_locked` 匹配清理与结果、`write_siginfo` 布局、`WaitingSignal` 中断、`finish_syscall` `suppress_resched`/唤醒决策、`request_resched`/`suppress_resched`、`default_rlimits`/`prlimit_current`、robust futex 匹配/owner-died/WAITERS/128 步遍历上限 |
+| `vma.rs` | `kernel/src/task/process.rs` | `vma_perm` 覆盖查询、`overlaps` 等价、`gaps_in` 空洞边界/排序/不相交、`remove_vmas_range`/`set_vma_perms` 单 VMA 切分、`map_lazy_page` 权限规则、`overlaps_kernel_identity`、`next_mmap_addr` 跳过 identity/用户上限、brk/mmap 单次分配上限 |
 | `net_state.rs` | `kernel/src/net/mod.rs` | `is_token` 范围、`alloc_token` 回绕、`alloc_port` 端口范围与 20000 次轮询、`SockAddr` any/loopback/is_any、`v4_from_v6`/`converted` 地址映射 |
 | `virtio_queue.rs` | `virtio/src/queue.rs`、`virtio/src/state.rs` | `ring_slot`/desc/avail/used 偏移边界、`begin`/`finish`/`classify_used`、timeout/协议违规 poison 且 Poisoned 终止 |
 | `virtio_blk.rs` | `virtio/src/blk.rs` | `validate_request` 零长度/对齐/最大长度/容量/加法溢出、请求 header/data/status 缓冲布局不重叠且不越界、描述符数量 `< QUEUE_SIZE` |
@@ -63,9 +63,10 @@
 
 - 独立模型不链接内核源码；常量与算法需随源码同步维护（`source_manifest.txt`）。
 - `usize` 位宽：Verus 默认 `usize` 位宽小于 64，地址/偏移/计数模型使用 `u64` 表示 64 位目标（少量计数器使用 `usize` 并加范围约束）。
-- `fd_table.rs`：`try_reserve` 失败抽象为 `can_reserve`；`Arc` 引用计数、锁、真实分配器能力未建模；共享描述用 `Map` 抽象。
-- 源码基准已同步到当前合并后的 master（含 `kernel/src/fs/fd.rs` 的 `write_pipe` 重调度与 `kernel/src/task/process.rs` 的 KernelCompat 信号等待/退出状态/调度改动）。
-- `process_state.rs`：定时器模型忠实反映源码 `set_real_timer(..., None)` 不会修改 `alarm_next_us/interval_us`（`None` 分支保持原状）；`SIGKILL`/`SIGSTOP` 拦截按源码条件建模。`complete_sigwait_locked` 将源码 `trailing_zeros()+1` 选出的 signo 作为参数，不验证最低置位选择算法；`sigtimedwait_current` 超时分支与 `finish_syscall` 完整控制流只建模核心决策函数。
-- `overlay_fs.rs`：源码中 `whiteouts` 只在 unlink/remove_dir/rename 插入、没有清除路径；模型证明了 whiteout 始终优先于 mem/base，因此对已 whiteout 路径 `create_file`/`mkdir` 成功后仍不可见（忠实反映当前源码行为）。
-- `vma.rs`：BTreeMap 用按 `start` 排序的 `Vec` 表示；VMA 完整集合的全局不重叠不变量在操作循环层面另行维护，本文件验证单次查询/切分与 `gaps_in` 的结构性质。
+- 源码基准已同步到合并后的 master `9ad8f7047d`（含 rlimits、robust futex、`suppress_resched`、时间戳/`set_times`、`O_CLOEXEC`/`FdSlot`、musl loader 映射、nonblock pipe、mmap/brk 上限等改动）。
+- `fd_table.rs`：`try_reserve` 失败抽象为 `can_reserve`；`Arc` 引用计数、锁、真实分配器能力未建模；共享描述用 `Map` 抽象；`take_cloexec` 契约保证 cloexec 槽位清空、其他槽位保留以及返回项均为 cloexec，但不强制返回顺序。
+- `process_state.rs`：定时器模型忠实反映源码 `set_real_timer(..., None)` 不会修改 `alarm_next_us/interval_us`（`None` 分支保持原状）；`SIGKILL`/`SIGSTOP` 拦截按源码条件建模。`set_sigaction` 对同 `tgid` 多线程的安装抽象为单进程状态。`complete_sigwait_locked` 将源码 `trailing_zeros()+1` 选出的 signo 与 `sig_codes`/`sig_pids` 读取作为模型参数，不验证最低置位选择算法与索引边界；`sigtimedwait_current` 超时分支与 `finish_syscall` 完整控制流只建模核心决策函数；rlimits/robust futex 仅建模纯逻辑部分。
+- `overlay_fs.rs`：源码中 `whiteouts` 只在 unlink/remove_dir/rename 插入、没有清除路径；模型证明了 whiteout 始终优先于 mem/base，因此对已 whiteout 路径 `create_file`/`mkdir` 成功后仍不可见（忠实反映当前源码行为）。`set_times` 模型抽象 ext4/内存 VFS 实际写入与 materialize 子步骤。
+- `vma.rs`：BTreeMap 用按 `start` 排序的 `Vec` 表示；VMA 完整集合的全局不重叠不变量在操作循环层面另行维护，本文件验证单次查询/切分与 `gaps_in` 的结构性质；`next_mmap_addr` 模型抽象掉页对齐与 checked_add 溢出细节，仅验证内核 identity 跳过和用户上限，`unmap_mapped_pages` 回滚未建模。
+- `vfs_path.rs`：`FileMeta` 时间戳字段与 `Vfs::set_times` trait 默认 false 不在 `normalize` 模型内，新增 `TimeSpec::now` 拆分模型。
 - 所有证明均使用 `verus --crate-type lib --no-cheating`，不包含 `assume`/`admit`/`external_body`/公理；信任 Verus 工具与 `vstd`。

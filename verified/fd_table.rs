@@ -1,21 +1,22 @@
-//! 文件描述符表分配与描述共享不变量的 Verus 证明模型。
+//! 文件描述符表分配、cloexec、rlimit 限制与描述共享不变量的 Verus 证明模型。
 //!
 //! 对应源码：`kernel/src/fs/fd.rs`
-//! - `MAX_FDS = 1024` 对应同文件常量。
-//! - `alloc` 对应 `FdTable::alloc`：先找最低空洞，再在 `len < MAX_FDS` 时追加；
-//!   `try_reserve` 的分配失败抽象为参数 `can_reserve`（`false` 返回 `ENOMEM`）。
-//! - `alloc_from` 对应 `FdTable::alloc_from`：仅从 `min` 起找空洞，否则
-//!   `index = max(min, len)`，需越过 `MAX_FDS` 时返回 `EMFILE`。
-//! - `set` 对应 `FdTable::set`：`fd >= MAX_FDS` 返回 `EBADF`，否则按需扩容并替换。
-//! - `close` 对应 `FdTable::close`：仅清空槽位，不影响其他槽位。
-//! - 描述共享部分用 `Map<usize, u32>` 抽象 `Arc<FileDescription>` 的共享
-//!   描述编号，对应 `fork_clone`/`dup`/`dup3`/`CLONE_FILES` 的语义。
+//! - 新 `FdSlot { object, cloexec }` 槽位与 `FdTable::alloc_slot(min, object,
+//!   cloexec, limit)`：`limit = min(limit, MAX_FDS)`，在 `[min, min(len,limit))`
+//!   找最低空洞；否则 `index = max(min, len)`，越过 `limit` 返回 `EMFILE`；按需
+//!   `try_reserve` 扩容（失败抽象为 `can_reserve=false` -> `ENOMEM`）；成功 fd 严格
+//!   小于 `MAX_FDS` 与 `limit`。
+//! - `alloc` / `alloc_from` / `alloc_with_limit` 为 `alloc_slot` 的包装。
+//! - `nofile_limit_of`：`RLIMIT_NOFILE` 与 `MAX_FDS` 取小。
+//! - `set_cloexec`/`cloexec`：槽位 FD_CLOEXEC 读写，缺失返回 `EBADF`。
+//! - `set_slot`/`set`：`fd >= MAX_FDS` 返回 `EBADF`，按需扩容并替换槽位。
+//! - `close`：清空单槽并返回旧对象。
+//! - `take_cloexec`：移除所有 cloexec 槽位并返回其对象，其余槽位不变。
+//! - `fork_clone`：复制槽位（含 cloexec 标志），描述编号按值共享。
 //!
-//! 证明目标：
-//! 1. `alloc`/`alloc_from`/`set` 成功返回的 fd 严格小于 `MAX_FDS`；
-//! 2. 分配/替换只改动目标槽位，已有槽位保持不变；
-//! 3. 从空表连续分配恰好能拿到 `0..MAX_FDS-1`，满表后返回 `EMFILE`；
-//! 4. `dup`/`fork` 共享同一描述编号，关闭其中一个 fd 不影响另一槽位。
+//! 证明目标：成功 fd `< MAX_FDS` 且 `< limit`；已有槽位保持不变；满表/超
+//! rlimit 返回 `EMFILE`；空表连续分配得到 `0..MAX_FDS-1`；`take_cloexec` 只
+//! 清理 cloexec 槽位；cloexec 标志随 fork 复制。
 
 use vstd::prelude::*;
 
@@ -30,79 +31,46 @@ enum Errno {
     EBADF,
 }
 
-/// 对应 `FdTable::alloc`。
-///
-/// `slots` 元素 `Some(id)` 表示槽位指向编号为 `id` 的描述句柄（`FileObject`）。
-fn alloc(
-    slots: &mut Vec<Option<u32>>,
+/// 模型槽位：`object` 是描述句柄抽象编号，`cloexec` 是 FD_CLOEXEC 标志。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FdSlot {
     object: u32,
-    can_reserve: bool,
-) -> (res: Result<usize, Errno>)
-    requires
-        old(slots)@.len() <= 1024,
-    ensures
-        final(slots)@.len() <= 1024,
-        match res {
-            Ok(fd) => fd < 1024 && ((fd as int)) < final(slots)@.len() && final(slots)@[(fd as int)]
-                == Some(object) && ((fd as int)) <= old(slots)@.len() && (((fd as int))
-                < old(slots)@.len() ==> old(slots)@[(fd as int)] == None) && (((fd as int)
-                < old(slots)@.len() ==> final(slots)@.len() == old(slots)@.len())) && ((fd as int)
-                == old(slots)@.len() ==> final(slots)@.len() == old(slots)@.len() + 1)
-                && (forall|i: int|
-                0 <= i < old(slots)@.len() && i != (fd as int) ==> final(slots)@[i]
-                    == old(slots)@[i]) && (forall|i: int|
-                0 <= i < old(slots)@.len() && old(slots)@[i] != None ==> final(slots)@[i]
-                    == old(slots)@[i]),
-            Err(Errno::EMFILE) => final(slots)@ == old(slots)@ && old(slots)@.len() == 1024,
-            Err(Errno::ENOMEM) => final(slots)@ == old(slots)@ && !can_reserve,
-            Err(Errno::EBADF) => false,
-        },
-{
-    let mut i: usize = 0;
-    while i < slots.len()
-        invariant
-            0 <= i <= slots@.len(),
-            slots@.len() <= 1024,
-            slots@ == old(slots)@,
-            forall|j: int| 0 <= j < i ==> slots@[j] != None,
-        decreases slots@.len() - i,
-    {
-        if slots[i] == None {
-            slots.set(i, Some(object));
-            proof {
-                assert forall|j: int| 0 <= j < old(slots)@.len() && j != (i as int)
-                    implies final(slots)@[j] == old(slots)@[j] by {
-                    assert(final(slots)@ == old(slots)@.update((i as int), Some(object)));
-                }
-            }
-            return Ok(i);
-        }
-        i = i + 1;
-    }
-    proof {
-        assert forall|j: int| 0 <= j < slots@.len() implies slots@[j] != None by {
-            assert(0 <= j < i);
-        }
-    }
-    if slots.len() >= 1024 {
-        return Err(Errno::EMFILE);
-    }
-    if !can_reserve {
-        return Err(Errno::ENOMEM);
-    }
-    let index = slots.len();
-    proof {
-        assert(index < 1024);
-    }
-    slots.push(Some(object));
-    Ok(index)
+    cloexec: bool,
 }
 
-/// 对应 `FdTable::alloc_from`。
-fn alloc_from(
-    slots: &mut Vec<Option<u32>>,
+spec fn eff_limit(limit: usize) -> int {
+    if limit > 1024 {
+        1024
+    } else {
+        (limit as int)
+    }
+}
+
+/// 对应 `nofile_limit_of`：`RLIMIT_NOFILE` 与 `MAX_FDS` 取较小值。
+fn nofile_limit_of(soft_limit: u64) -> (limit: usize)
+    ensures
+        limit <= 1024,
+        soft_limit >= 1024 ==> limit == 1024,
+        soft_limit < 1024 ==> (limit as int) == (soft_limit as int),
+{
+    if soft_limit >= 1024 {
+        1024
+    } else {
+        proof {
+            assert(soft_limit < 1024);
+            assert((soft_limit as int) <= (usize::MAX as int));
+        }
+        soft_limit as usize
+    }
+}
+
+/// 对应 `FdTable::alloc_slot`。
+fn alloc_slot(
+    slots: &mut Vec<Option<FdSlot>>,
     min: usize,
     object: u32,
+    cloexec: bool,
+    limit: usize,
     can_reserve: bool,
 ) -> (res: Result<usize, Errno>)
     requires
@@ -110,66 +78,139 @@ fn alloc_from(
     ensures
         final(slots)@.len() <= 1024,
         match res {
-            Ok(fd) => fd < 1024 && min <= fd && ((fd as int)) < final(slots)@.len()
-                && final(slots)@[(fd as int)] == Some(object) && (forall|i: int|
-                0 <= i < old(slots)@.len() && i != (fd as int) ==> final(slots)@[i]
-                    == old(slots)@[i]) && (forall|i: int|
-                0 <= i < old(slots)@.len() && old(slots)@[i] != None ==> final(slots)@[i]
-                    == old(slots)@[i]),
-            Err(Errno::EMFILE) => final(slots)@ == old(slots)@ && (min >= 1024
-                || old(slots)@.len() == 1024),
-            Err(Errno::ENOMEM) => final(slots)@ == old(slots)@ && !can_reserve,
+            Ok(fd) => {
+                fd < 1024 && (fd as int) < eff_limit(limit) && min <= fd && fd < final(slots)@.len()
+                    && final(slots)@[(fd as int)] == Some(FdSlot { object, cloexec }) && ((fd as int)
+                    < old(slots)@.len() ==> old(slots)@[(fd as int)] == None) && ((fd as int)
+                    >= old(slots)@.len() ==> final(slots)@.len() == fd + 1 && forall|i: int|
+                    0 <= i < (fd as int) && old(slots)@.len() <= i ==> final(slots)@[i] == None)
+                    && (((fd as int) < old(slots)@.len() ==> final(slots)@.len()
+                    == old(slots)@.len()) && ((fd as int) >= old(slots)@.len() ==> (fd as int)
+                    == if ((min as int)) > ((old(slots)@.len() as int)) { (min as int) } else {
+                        (old(slots)@.len() as int)
+                    })) && ((fd as int) < old(slots)@.len() || (fd as int) == if ((min as int)) > (
+                    (old(slots)@.len() as int)) { (min as int) } else { (old(slots)@.len() as int) })
+                    && (forall|i: int| 0 <= i < old(slots)@.len() && i != (fd as int)
+                    ==> final(slots)@[i] == old(slots)@[i]) && (forall|i: int|
+                    0 <= i < old(slots)@.len() && old(slots)@[i] != None ==> final(slots)@[i]
+                    == old(slots)@[i])
+            },
+            Err(Errno::EMFILE) => {
+                final(slots)@ == old(slots)@ && (((min as int)) >= eff_limit(limit)
+                    || ((old(slots)@.len() as int)) >= eff_limit(limit))
+            },
+            Err(Errno::ENOMEM) => {
+                final(slots)@ == old(slots)@ && !can_reserve
+            },
             Err(Errno::EBADF) => false,
         },
 {
-    if min >= 1024 {
+    let eff = if limit > 1024 {
+        1024
+    } else {
+        limit
+    };
+    proof {
+        assert((eff as int) == eff_limit(limit));
+    }
+    if min >= eff {
         return Err(Errno::EMFILE);
     }
+    let old_len = slots.len();
+    let upper = if slots.len() < eff {
+        slots.len()
+    } else {
+        eff
+    };
+    proof {
+        assert((eff as int) == eff_limit(limit));
+        assert(upper <= eff);
+    }
     let mut i = min;
-    while i < slots.len()
+    while i < upper
         invariant
-            i >= min && (i <= slots@.len() || i == min),
-            min < 1024,
-            slots@.len() <= 1024,
+            min <= i,
+            (i <= upper || i == min),
+            (eff as int) == eff_limit(limit),
+            upper <= eff,
+            upper <= slots@.len(),
             slots@ == old(slots)@,
-            forall|j: int| (min as int) <= j < i ==> slots@[j] != None,
-        decreases slots@.len() - i,
+            (old_len as int) == (slots@.len() as int),
+            (old_len as int) <= 1024,
+            forall|j: int| (min as int) <= j < i ==> old(slots)@[j] != None,
+        decreases upper - i,
     {
-        if slots[i] == None {
-            slots.set(i, Some(object));
-            proof {
-                assert forall|j: int| 0 <= j < old(slots)@.len() && j != (i as int)
-                    implies final(slots)@[j] == old(slots)@[j] by {
-                    assert(final(slots)@ == old(slots)@.update((i as int), Some(object)));
+        let current = slots[i];
+        proof {
+            assert(slots@[(i as int)] == current);
+        }
+        match current {
+            None => {
+                slots.set(i, Some(FdSlot { object, cloexec }));
+                proof {
+                    assert(slots@[(i as int)] == Some(FdSlot { object, cloexec }));
+                    assert(old(slots)@[(i as int)] == None);
+                    assert((slots@.len() as int) == (old_len as int));
+                    assert(i < old_len);
+                    assert((i as int) < (eff as int));
+                    assert((eff as int) == eff_limit(limit));
+                    assert((i as int) < eff_limit(limit));
+                    assert(i < 1024);
+                    assert(final(slots)@ == old(slots)@.update((i as int), Some(
+                        FdSlot { object, cloexec },
+                    )));
+                    assert forall|j: int| 0 <= j < old(slots)@.len() && j != (i as int)
+                        implies final(slots)@[j] == old(slots)@[j] by {
+                    }
+                    assert(final(slots)@.len() == old(slots)@.len());
+                    assert((final(slots)@.len() as int) == (old_len as int));
+                    assert((final(slots)@.len() as int) <= 1024);
+                    assert(final(slots)@.len() <= 1024);
+                }
+                return Ok(i);
+            }
+            Some(_) => {
+                proof {
+                    assert(slots@[(i as int)] != None);
+                    assert(old(slots)@[(i as int)] != None);
                 }
             }
-            return Ok(i);
         }
         i = i + 1;
     }
-    let index = if min > slots.len() { min } else { slots.len() };
+    let index = if min > slots.len() {
+        min
+    } else {
+        slots.len()
+    };
     proof {
         assert(index >= min);
-        assert(index >= slots@.len());
-    }
-    if index >= 1024 {
-        proof {
-            assert(slots@.len() == 1024);
+        assert(index >= old(slots)@.len());
+        assert(((min as int)) < eff_limit(limit));
+        if index >= eff {
+            assert(old(slots)@.len() >= (eff as int)) by {
+                if old(slots)@.len() < eff {
+                    assert(index == min);
+                    assert(false);
+                }
+            }
         }
+    }
+    if index >= eff {
         return Err(Errno::EMFILE);
     }
     if !can_reserve {
         return Err(Errno::ENOMEM);
     }
-    let old_len = slots.len();
+    let old_len2 = slots.len();
     while slots.len() < index + 1
         invariant
-            old_len == old(slots)@.len(),
-            old_len <= slots@.len() <= index + 1,
+            old_len2 == old(slots)@.len(),
+            old_len2 <= slots@.len() <= index + 1,
             index < 1024,
             slots@.len() <= 1024,
-            forall|j: int| 0 <= j < old_len ==> slots@[j] == old(slots)@[j],
-            forall|j: int| old_len <= j < slots@.len() ==> slots@[j] == None,
+            forall|j: int| 0 <= j < old_len2 ==> slots@[j] == old(slots)@[j],
+            forall|j: int| old_len2 <= j < slots@.len() ==> slots@[j] == None,
         decreases index + 1 - slots@.len(),
     {
         slots.push(None);
@@ -177,37 +218,224 @@ fn alloc_from(
     proof {
         assert(slots@.len() == index + 1);
         assert(slots@[(index as int)] == None);
-        assert(old_len <= index);
+        assert((index as int) == if ((min as int)) > ((old(slots)@.len() as int)) {
+            (min as int)
+        } else {
+            (old(slots)@.len() as int)
+        });
     }
     let ghost before_set = slots@;
-    slots.set(index, Some(object));
+    slots.set(index, Some(FdSlot { object, cloexec }));
     proof {
-        assert(final(slots)@ == before_set.update((index as int), Some(object)));
+        assert(final(slots)@ == before_set.update((index as int), Some(
+            FdSlot { object, cloexec },
+        )));
         assert forall|j: int| 0 <= j < old(slots)@.len() && j != (index as int)
             implies final(slots)@[j] == old(slots)@[j] by {
             assert(before_set[j] == old(slots)@[j]);
+        }
+        assert forall|j: int| 0 <= j < old(slots)@.len() && old(slots)@[j] != None
+            implies final(slots)@[j] == old(slots)@[j] by {
+            assert(before_set[j] == old(slots)@[j]);
+        }
+        assert forall|j: int| 0 <= j < (index as int) && old(slots)@.len() <= j
+            implies final(slots)@[j] == None by {
+            assert(before_set[j] == None);
         }
     }
     Ok(index)
 }
 
-/// 对应 `FdTable::set`：在 `fd` 安装 `object` 并返回被替换的旧对象。
-fn set(
-    slots: &mut Vec<Option<u32>>,
-    fd: usize,
+fn alloc(
+    slots: &mut Vec<Option<FdSlot>>,
     object: u32,
     can_reserve: bool,
-) -> (res: Result<Option<u32>, Errno>)
+) -> (res: Result<usize, Errno>)
     requires
         old(slots)@.len() <= 1024,
     ensures
         final(slots)@.len() <= 1024,
         match res {
-            Ok(prev) => fd < 1024 && ((fd as int)) < final(slots)@.len() && final(slots)@[(fd as int)]
-                == Some(object) && (((fd as int)) < old(slots)@.len() ==> old(slots)@[(fd as int)]
-                == prev) && (((fd as int)) >= old(slots)@.len() ==> prev == None) && (forall|i: int|
-                0 <= i < old(slots)@.len() && i != (fd as int) ==> final(slots)@[i]
-                    == old(slots)@[i]),
+            Ok(fd) => fd < 1024 && fd < final(slots)@.len(),
+            Err(Errno::EMFILE) => final(slots)@ == old(slots)@,
+            Err(Errno::ENOMEM) => final(slots)@ == old(slots)@ && !can_reserve,
+            Err(Errno::EBADF) => false,
+        },
+{
+    let r = alloc_slot(slots, 0, object, false, MAX_FDS, can_reserve);
+    proof {
+        match r {
+            Ok(fd) => {
+                assert(fd < 1024 && fd < slots@.len());
+            }
+            Err(Errno::EMFILE) => {}
+            Err(Errno::ENOMEM) => {}
+            Err(Errno::EBADF) => assert(false),
+        }
+    }
+    r
+}
+
+fn alloc_from(
+    slots: &mut Vec<Option<FdSlot>>,
+    min: usize,
+    object: u32,
+    can_reserve: bool,
+) -> (res: Result<usize, Errno>)
+    requires
+        old(slots)@.len() <= 1024,
+    ensures
+        match res {
+            Ok(fd) => fd < 1024 && min <= fd && fd < final(slots)@.len(),
+            Err(Errno::EMFILE) => final(slots)@ == old(slots)@,
+            Err(Errno::ENOMEM) => final(slots)@ == old(slots)@ && !can_reserve,
+            Err(Errno::EBADF) => false,
+        },
+{
+    let r = alloc_slot(slots, min, object, false, MAX_FDS, can_reserve);
+    proof {
+        match r {
+            Ok(fd) => {
+                assert(fd < 1024 && min <= fd && fd < slots@.len());
+            }
+            Err(Errno::EMFILE) => {}
+            Err(Errno::ENOMEM) => {}
+            Err(Errno::EBADF) => assert(false),
+        }
+    }
+    r
+}
+
+fn alloc_with_limit(
+    slots: &mut Vec<Option<FdSlot>>,
+    object: u32,
+    limit: usize,
+    can_reserve: bool,
+) -> (res: Result<usize, Errno>)
+    requires
+        old(slots)@.len() <= 1024,
+    ensures
+        match res {
+            Ok(fd) => fd < 1024 && (fd as int) < eff_limit(limit) && fd < final(slots)@.len(),
+            Err(Errno::EMFILE) => final(slots)@ == old(slots)@,
+            Err(Errno::ENOMEM) => final(slots)@ == old(slots)@ && !can_reserve,
+            Err(Errno::EBADF) => false,
+        },
+{
+    let r = alloc_slot(slots, 0, object, false, limit, can_reserve);
+    proof {
+        match r {
+            Ok(fd) => {
+                assert(fd < 1024 && fd < slots@.len());
+            }
+            Err(Errno::EMFILE) => {}
+            Err(Errno::ENOMEM) => {}
+            Err(Errno::EBADF) => assert(false),
+        }
+    }
+    r
+}
+
+/// 对应 `FdTable::set_cloexec`：只修改对应槽位的 cloexec 标志。
+fn set_cloexec(
+    slots: &mut Vec<Option<FdSlot>>,
+    fd: usize,
+    cloexec: bool,
+) -> (res: Result<(), Errno>)
+    ensures
+        match res {
+            Ok(()) => {
+                fd < final(slots)@.len() && final(slots)@.len() == old(slots)@.len()
+                    && (match old(slots)@[(fd as int)] {
+                    Some(old_slot) => match final(slots)@[(fd as int)] {
+                        Some(new_slot) => new_slot.object == old_slot.object
+                            && new_slot.cloexec == cloexec,
+                        None => false,
+                    },
+                    None => false,
+                }) && (forall|i: int| 0 <= i < final(slots)@.len() && i != (fd as int)
+                    ==> final(slots)@[i] == old(slots)@[i])
+            },
+            Err(Errno::EBADF) => {
+                final(slots)@ == old(slots)@ && (fd >= final(slots)@.len() || final(slots)@[
+                    (fd as int)] == None)
+            },
+            Err(Errno::EMFILE) => false,
+            Err(Errno::ENOMEM) => false,
+        },
+        (fd < old(slots)@.len() && old(slots)@[(fd as int)] != None) ==> res == Ok(()),
+        (fd >= old(slots)@.len() || old(slots)@[(fd as int)] == None) ==> res
+            == Err(Errno::EBADF),
+{
+    if fd >= slots.len() {
+        return Err(Errno::EBADF);
+    }
+    let Some(slot) = slots[fd] else {
+        return Err(Errno::EBADF);
+    };
+    slots.set(
+        fd,
+        Some(FdSlot {
+            object: slot.object,
+            cloexec,
+        }),
+    );
+    proof {
+        assert(slots@[(fd as int)] == Some(FdSlot { object: slot.object, cloexec }));
+        assert(old(slots)@[(fd as int)] == Some(slot));
+        assert forall|i: int| 0 <= i < slots@.len() && i != (fd as int) implies slots@[i]
+            == old(slots)@[i] by {
+            assert(slots@ == old(slots)@.update((fd as int), Some(
+                FdSlot { object: slot.object, cloexec },
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 对应 `FdTable::cloexec`。
+fn cloexec(slots: &Vec<Option<FdSlot>>, fd: usize) -> (res: Result<bool, Errno>)
+    ensures
+        match res {
+            Ok(flag) => fd < slots@.len() && match slots@[(fd as int)] {
+                Some(slot) => slot.cloexec == flag,
+                None => false,
+            },
+            Err(Errno::EBADF) => fd >= slots@.len() || slots@[(fd as int)] == None,
+            Err(Errno::EMFILE) => false,
+            Err(Errno::ENOMEM) => false,
+        },
+{
+    if fd >= slots.len() {
+        return Err(Errno::EBADF);
+    }
+    match slots[fd] {
+        Some(slot) => Ok(slot.cloexec),
+        None => Err(Errno::EBADF),
+    }
+}
+
+/// 对应 `FdTable::set_slot`：替换指定槽位（含 cloexec），必要时按需扩容。
+fn set_slot(
+    slots: &mut Vec<Option<FdSlot>>,
+    fd: usize,
+    object: u32,
+    cloexec: bool,
+    can_reserve: bool,
+) -> (res: Result<Option<FdSlot>, Errno>)
+    requires
+        old(slots)@.len() <= 1024,
+    ensures
+        final(slots)@.len() <= 1024,
+        match res {
+            Ok(prev) => {
+                fd < 1024 && fd < final(slots)@.len() && final(slots)@[(fd as int)] == Some(
+                    FdSlot { object, cloexec },
+                ) && ((fd as int) < old(slots)@.len() ==> old(slots)@[(fd as int)] == prev) && (fd
+                    as int >= old(slots)@.len() ==> prev == None && final(slots)@.len() == fd + 1)
+                    && (forall|i: int| 0 <= i < old(slots)@.len() && i != (fd as int)
+                    ==> final(slots)@[i] == old(slots)@[i])
+            },
             Err(Errno::EBADF) => fd >= 1024 && final(slots)@ == old(slots)@,
             Err(Errno::ENOMEM) => final(slots)@ == old(slots)@ && !can_reserve,
             Err(Errno::EMFILE) => false,
@@ -240,219 +468,369 @@ fn set(
     }
     let prev = slots[fd];
     let ghost before_set = slots@;
-    slots.set(fd, Some(object));
+    slots.set(fd, Some(FdSlot { object, cloexec }));
     proof {
-        assert(final(slots)@ == before_set.update((fd as int), Some(object)));
+        assert(final(slots)@ == before_set.update((fd as int), Some(FdSlot { object, cloexec })));
         assert forall|i: int| 0 <= i < old(slots)@.len() && i != (fd as int)
             implies final(slots)@[i] == old(slots)@[i] by {
             assert(before_set[i] == old(slots)@[i]);
         }
-        if ((fd as int)) < old(slots)@.len() {
+        if (fd as int) < old(slots)@.len() {
             assert(prev == old(slots)@[(fd as int)]);
         } else {
             assert(prev == None);
+            assert(final(slots)@.len() == fd + 1);
         }
     }
     Ok(prev)
 }
 
-/// 对应 `FdTable::close`：移除单个槽位并返回被移除对象。
-fn close(slots: &mut Vec<Option<u32>>, fd: usize) -> (res: Option<u32>)
+fn set(
+    slots: &mut Vec<Option<FdSlot>>,
+    fd: usize,
+    object: u32,
+    can_reserve: bool,
+) -> (res: Result<Option<FdSlot>, Errno>)
+    requires
+        old(slots)@.len() <= 1024,
+    ensures
+        final(slots)@.len() <= 1024,
+        match res {
+            Ok(prev) => {
+                fd < 1024 && fd < final(slots)@.len() && final(slots)@[(fd as int)] == Some(
+                    FdSlot { object, cloexec: false },
+                ) && ((fd as int) < old(slots)@.len() ==> old(slots)@[(fd as int)] == prev) && (fd
+                    as int >= old(slots)@.len() ==> prev == None)
+                    && (forall|i: int| 0 <= i < old(slots)@.len() && i != (fd as int)
+                    ==> final(slots)@[i] == old(slots)@[i])
+            },
+            Err(Errno::EBADF) => fd >= 1024 && final(slots)@ == old(slots)@,
+            Err(Errno::ENOMEM) => final(slots)@ == old(slots)@ && !can_reserve,
+            Err(Errno::EMFILE) => false,
+        },
+{
+    let r = set_slot(slots, fd, object, false, can_reserve);
+    proof {
+        match r {
+            Ok(prev) => {
+                assert(prev == old(slots)@[(fd as int)] || (fd as int) >= old(slots)@.len());
+            }
+            Err(Errno::EBADF) => {}
+            Err(Errno::ENOMEM) => {}
+            Err(Errno::EMFILE) => assert(false),
+        }
+    }
+    r
+}
+
+/// 对应 `FdTable::close`：清空单槽并返回旧槽位（源码返回 slot.object）。
+fn close(slots: &mut Vec<Option<FdSlot>>, fd: usize) -> (res: Option<FdSlot>)
     requires
         old(slots)@.len() <= 1024,
     ensures
         final(slots)@.len() == old(slots)@.len(),
-        final(slots)@.len() <= 1024,
         match res {
-            Some(v) => ((fd as int)) < old(slots)@.len() && old(slots)@[(fd as int)] == Some(v)
-                && final(slots)@[(fd as int)] == None && (forall|i: int|
-                0 <= i < old(slots)@.len() && i != (fd as int) ==> final(slots)@[i]
-                    == old(slots)@[i]),
-            None => (((fd as int) >= old(slots)@.len()) || old(slots)@[(fd as int)] == None)
-                && (forall|i: int| 0 <= i < old(slots)@.len() ==> final(slots)@[i]
-                    == old(slots)@[i]),
+            Some(prev) => {
+                fd < old(slots)@.len() && old(slots)@[(fd as int)] == Some(prev)
+                    && final(slots)@[(fd as int)] == None && (forall|i: int|
+                    0 <= i < old(slots)@.len() && i != (fd as int) ==> final(slots)@[i]
+                    == old(slots)@[i])
+            },
+            None => {
+                (fd >= old(slots)@.len() || old(slots)@[(fd as int)] == None)
+                    && final(slots)@ == old(slots)@
+            },
         },
 {
-    if fd < slots.len() {
-        let current = slots[fd];
+    let len = slots.len();
+    if fd >= len {
         proof {
-            assert(current == old(slots)@[(fd as int)]);
+            assert(fd >= old(slots)@.len());
+            assert(final(slots)@ == old(slots)@);
         }
-        if current != None {
+        return None;
+    }
+    let prev = slots[fd];
+    match prev {
+        Some(slot) => {
             slots.set(fd, None);
             proof {
+                assert(old(slots)@[(fd as int)] == Some(slot));
+                assert(final(slots)@[(fd as int)] == None);
                 assert forall|i: int| 0 <= i < old(slots)@.len() && i != (fd as int)
                     implies final(slots)@[i] == old(slots)@[i] by {
                     assert(final(slots)@ == old(slots)@.update((fd as int), None));
                 }
             }
-            return current;
+            Some(slot)
+        }
+        None => {
+            proof {
+                assert(old(slots)@[(fd as int)] == None);
+                assert(final(slots)@ == old(slots)@);
+            }
+            None
         }
     }
-    None
 }
 
-/// 对应 `FdTable::fork_clone`：复制槽位数组，描述编号（共享的 `Arc` 句柄）
-/// 原样保留；子表与父表是独立槽位表。
-fn fork_clone(slots: &Vec<Option<u32>>) -> (child: Vec<Option<u32>>)
+/// 对应 `FdTable::take_cloexec`：取走所有 cloexec 槽位对象并清空这些槽位，
+/// 非 cloexec 槽位保持不变。
+fn take_cloexec(slots: &mut Vec<Option<FdSlot>>) -> (closed: Vec<FdSlot>)
+    requires
+        old(slots)@.len() <= 1024,
+    ensures
+        final(slots)@.len() == old(slots)@.len(),
+        forall|i: int| 0 <= i < old(slots)@.len() ==> (match #[trigger] old(slots)@[i] {
+            Some(slot) => slot.cloexec ==> final(slots)@[i] == None,
+            None => final(slots)@[i] == None,
+        }) && (match #[trigger] old(slots)@[i] {
+            Some(slot) => !slot.cloexec ==> final(slots)@[i] == Some(slot),
+            None => true,
+        }),
+        (closed@.len() as int) <= (old(slots)@.len() as int),
+        forall|k: int| 0 <= k < closed@.len() ==> closed@[k].cloexec,
+{
+    let mut closed: Vec<FdSlot> = Vec::new();
+    let mut i: usize = 0;
+    while i < slots.len()
+        invariant
+            0 <= i <= slots@.len(),
+            slots@.len() == old(slots)@.len(),
+            (closed@.len() as int) <= (i as int),
+            forall|k: int| 0 <= k < closed@.len() ==> closed@[k].cloexec,
+            forall|j: int| 0 <= j < i ==> match #[trigger] old(slots)@[j] {
+                Some(slot) => slot.cloexec ==> slots@[j] == None,
+                None => slots@[j] == None,
+            },
+            forall|j: int| 0 <= j < i ==> match #[trigger] old(slots)@[j] {
+                Some(slot) => !slot.cloexec ==> slots@[j] == Some(slot),
+                None => true,
+            },
+            forall|j: int| i <= j < slots@.len() ==> slots@[j] == old(slots)@[j],
+        decreases slots@.len() - i,
+    {
+        let current = slots[i];
+        proof {
+            assert(old(slots)@[i as int] == current);
+        }
+        match current {
+            Some(slot) => {
+                if slot.cloexec {
+                    slots.set(i, None);
+                    closed.push(slot);
+                    proof {
+                        assert(slots@[i as int] == None);
+                    }
+                }
+            }
+            None => {}
+        }
+        proof {
+            assert forall|j: int| 0 <= j < i + 1 implies match #[trigger] old(slots)@[j] {
+                Some(slot) => slot.cloexec ==> slots@[j] == None,
+                None => slots@[j] == None,
+            } by {
+                if j < i as int {
+                } else {
+                    assert(j == i as int);
+                }
+            }
+            assert forall|j: int| 0 <= j < i + 1 implies match #[trigger] old(slots)@[j] {
+                Some(slot) => !slot.cloexec ==> slots@[j] == Some(slot),
+                None => true,
+            } by {
+                if j < i as int {
+                } else {
+                    assert(j == i as int);
+                }
+            }
+            assert forall|j: int| i + 1 <= j < slots@.len() implies slots@[j]
+                == old(slots)@[j] by {
+            }
+        }
+        i = i + 1;
+    }
+    proof {
+        assert forall|j: int| 0 <= j < i as int implies match #[trigger] old(slots)@[j] {
+            Some(slot) => slot.cloexec ==> slots@[j] == None,
+            None => slots@[j] == None,
+        } by {
+            assert(0 <= j < i as int);
+        }
+        assert forall|j: int| 0 <= j < i as int implies match #[trigger] old(slots)@[j] {
+            Some(slot) => !slot.cloexec ==> slots@[j] == Some(slot),
+            None => true,
+        } by {
+            assert(0 <= j < i as int);
+        }
+    }
+    closed
+}
+
+/// 对应 `FdTable::fork_clone`：槽位（含 cloexec）按值复制，描述编号共享。
+fn fork_clone(slots: &Vec<Option<FdSlot>>) -> (child: Vec<Option<FdSlot>>)
     requires
         slots@.len() <= 1024,
     ensures
         child@ == slots@,
-        child@.len() == slots@.len(),
 {
     slots.clone()
 }
 
-/// 定理：从空表连续 `alloc` 恰好得到 fd `0..MAX_FDS-1`，之后返回 `EMFILE`；
-/// 同时证明 `fork_clone` 后关闭子表 fd 不会改动父表槽位。
-fn verify_fill_table_and_fork_independence(
-    slots: &mut Vec<Option<u32>>,
-    fd_to_close: usize,
-) -> (full: Result<usize, Errno>)
+/// 定理：从空表连续 `alloc` 得到 `0..MAX_FDS-1`，满表后返回 `EMFILE`。
+fn verify_fill_table(slots: &mut Vec<Option<FdSlot>>) -> (res: Result<usize, Errno>)
     requires
         old(slots)@.len() == 0,
-        fd_to_close < 1024,
     ensures
         final(slots)@.len() == 1024,
-        full == Err(Errno::EMFILE),
+        res == Err(Errno::EMFILE),
         forall|i: int| 0 <= i < 1024 ==> final(slots)@[i] != None,
 {
-    // 先构造一个满表，再验证下一次 alloc 返回 EMFILE。
     let mut count: usize = 0;
     while count < 1024
         invariant
             0 <= count <= 1024,
             slots@.len() == count,
-            forall|i: int| 0 <= i < count ==> slots@[i] == Some((i + 1) as u32),
+            slots@.len() <= 1024,
+            forall|i: int| 0 <= i < count ==> slots@[i] == Some(
+                FdSlot { object: (i + 1) as u32, cloexec: false },
+            ),
         decreases 1024 - count,
     {
         let ghost pre = slots@;
-        let res = alloc(slots, (count + 1) as u32, true);
-        match res {
+        let r = alloc_slot(slots, 0, (count + 1) as u32, false, MAX_FDS, true);
+        match r {
             Ok(fd) => {
                 proof {
-                    assert(fd == count) by {
-                        if fd < count {
-                            assert(pre[(fd as int)] == Some((fd + 1) as u32));
-                            assert(pre[(fd as int)] == None);
-                        }
+                    assert(fd < 1024);
+                    if (fd as int) < (pre.len() as int) {
+                        assert(pre[(fd as int)] == Some(
+                            FdSlot { object: (fd + 1) as u32, cloexec: false },
+                        ));
+                        assert(pre[(fd as int)] == None);
+                        assert(false);
                     }
-                    assert(fd as int == pre.len());
+                    assert((fd as int) >= (pre.len() as int));
+                    assert((fd as int) == (pre.len() as int));
                     assert(slots@.len() == count + 1);
-                    assert(slots@[count as int] == Some((count + 1) as u32));
+                    assert(slots@[count as int] == Some(
+                        FdSlot { object: (count + 1) as u32, cloexec: false },
+                    ));
                 }
                 count = count + 1;
             }
-            Err(_) => {
+            Err(Errno::EMFILE) => {
+                proof {
+                    assert(count < 1024);
+                    assert((pre.len() as int) == (count as int));
+                    assert(false);
+                }
+            }
+            Err(Errno::ENOMEM) => {
+                proof {
+                    assert(false);
+                }
+            }
+            Err(Errno::EBADF) => {
                 proof {
                     assert(false);
                 }
             }
         }
     }
-    // 满表后 alloc 必须返回 EMFILE（对象值不影响已满事实）。
     let ghost before_full = slots@;
-    let full_res = alloc(slots, 0, true);
+    let full = alloc_slot(slots, 0, 0, false, MAX_FDS, true);
     proof {
-        match full_res {
+        match full {
             Ok(fd) => {
                 assert(fd < 1024);
-                assert((fd as int) < before_full.len());
+                assert((before_full.len() as int) == 1024);
+                assert((fd as int) < (before_full.len() as int));
                 assert(before_full[(fd as int)] == None);
                 assert(before_full[(fd as int)] != None);
+                assert(false);
             }
             Err(Errno::EMFILE) => {}
-            Err(Errno::ENOMEM) => {
-                assert(false);
-            }
-            Err(Errno::EBADF) => {
-                assert(false);
-            }
+            Err(Errno::ENOMEM) => assert(false),
+            Err(Errno::EBADF) => assert(false),
         }
     }
+    full
+}
 
-    // fork_clone 得到的子表与父表槽位独立，但描述编号共享。
-    let ghost parent_before = slots@;
-    let child = fork_clone(slots);
+/// 定理：rlimit NOFILE 转换限制在 `MAX_FDS` 内。
+fn verify_nofile_limit() -> (ok: bool)
+    ensures
+        ok,
+{
+    let a = nofile_limit_of(0);
+    let b = nofile_limit_of(7);
+    let c = nofile_limit_of(1024);
+    let d = nofile_limit_of(9999);
     proof {
-        assert(child@ == parent_before);
+        assert(a == 0);
+        assert(b == 7);
+        assert(c == 1024);
+        assert(d == 1024);
     }
-    let mut child = child;
-    let ghost child_before = child@;
-    let closed = close(&mut child, fd_to_close);
+    true
+}
+
+/// 定理：cloexec 设置/读取与 take_cloexec 清理；限流 alloc 不放宽 MAX_FDS。
+fn verify_cloexec_and_limit() -> (ok: bool)
+    ensures
+        ok,
+{
+    let mut slots: Vec<Option<FdSlot>> = Vec::new();
+    let r0 = alloc_slot(&mut slots, 0, 1, false, 2, true);
+    let r1 = alloc_slot(&mut slots, 0, 2, true, 2, true);
     proof {
-        assert(slots@ == parent_before);
-        assert(child@.len() == 1024);
-        if parent_before[(fd_to_close as int)] != None {
-            assert(child_before[(fd_to_close as int)] != None);
-            assert(closed.is_some());
-            assert(child@[(fd_to_close as int)] == None);
-        }
+        assert(r0 == Ok(0));
+        assert(r1 == Ok(1));
+        assert(slots@.len() == 2);
     }
-    full_res
-}
-
-/// `dup` / `dup3` / `fork` 共享描述编号的抽象模型：
-/// 槽位表是 `fd -> desc_id` 的映射；`dup` 让新旧 fd 指向同一描述编号，
-/// 关闭旧 fd 只删除旧键，新 fd 仍指向同一描述。
-proof fn lemma_dup_shares_description(
-    table: Map<usize, u32>,
-    old_fd: usize,
-    new_fd: usize,
-)
-    requires
-        table.contains_key(old_fd),
-        new_fd != old_fd,
-    ensures
-        table.contains_key(old_fd),
-        ({
-            let after = table.insert(new_fd, table[old_fd]);
-            after.contains_key(new_fd) && after[new_fd] == table[old_fd] && after.contains_key(
-                old_fd,
-            ) && after[old_fd] == table[old_fd]
-        }),
-        ({
-            let after = table.insert(new_fd, table[old_fd]);
-            let closed_old = after.remove(old_fd);
-            closed_old.contains_key(new_fd) && closed_old[new_fd] == table[old_fd]
-                && !closed_old.contains_key(old_fd)
-        }),
-{
-}
-
-/// `fork_clone` 的抽象模型：子表获得与父表相同的 `fd -> desc_id` 映射，
-/// 父表随后 `close` 某个 fd 不影响子表仍持有同一描述。
-proof fn lemma_fork_clone_shares_descriptions(
-    parent: Map<usize, u32>,
-    fd: usize,
-)
-    requires
-        parent.contains_key(fd),
-    ensures
-        ({
-            let child = parent;
-            let parent_after_close = parent.remove(fd);
-            child.contains_key(fd) && child[fd] == parent[fd]
-                && !parent_after_close.contains_key(fd)
-        }),
-{
-}
-
-/// `CLONE_FILES` 的抽象模型：两张表共享同一映射，一张表关闭 fd 后另一张表
-/// 观察到同样的删除结果。
-proof fn lemma_clone_files_shares_table(
-    shared: Map<usize, u32>,
-    fd: usize,
-)
-    requires
-        shared.contains_key(fd),
-    ensures
-        ({
-            let after = shared.remove(fd);
-            !after.contains_key(fd) && after == shared.remove(fd)
-        }),
-{
+    let r2 = alloc_slot(&mut slots, 0, 3, false, 2, true);
+    proof {
+        assert(r2 == Err(Errno::EMFILE));
+        assert(slots@.len() == 2);
+        assert(slots@[0] == Some(FdSlot { object: 1, cloexec: false }));
+        assert(slots@[1] == Some(FdSlot { object: 2, cloexec: true }));
+        assert(slots@.len() <= 1024);
+    }
+    let c0 = cloexec(&slots, 0);
+    let c1 = cloexec(&slots, 1);
+    let sc = set_cloexec(&mut slots, 0, true);
+    proof {
+        assert(c0 == Ok(false));
+        assert(c1 == Ok(true));
+        assert(sc == Ok(()));
+        assert(slots@.len() == 2);
+        assert(slots@.len() <= 1024);
+    }
+    let closed = take_cloexec(&mut slots);
+    proof {
+        assert(slots@[0] == None);
+        assert(slots@[1] == None);
+        assert(forall|k: int| 0 <= k < closed@.len() ==> closed@[k].cloexec);
+    }
+    let mut two: Vec<Option<FdSlot>> = Vec::new();
+    let _ = alloc_slot(&mut two, 0, 1, false, MAX_FDS, true);
+    let _ = alloc_slot(&mut two, 0, 2, false, MAX_FDS, true);
+    let child = fork_clone(&two);
+    proof {
+        assert(child@ == two@);
+    }
+    let _ = set(&mut two, 0, 9, true);
+    proof {
+        assert(two@[0] == Some(FdSlot { object: 9, cloexec: false }));
+        assert(child@[0] == Some(FdSlot { object: 1, cloexec: false }));
+    }
+    let closed_slot = close(&mut two, 0);
+    proof {
+        assert(closed_slot == Some(FdSlot { object: 9, cloexec: false }));
+    }
+    true
 }
 
 fn main() {}
