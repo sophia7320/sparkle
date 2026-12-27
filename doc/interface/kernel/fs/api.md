@@ -1,6 +1,6 @@
 # `kernel::fs::api`
 
-源文件：`fs/api.rs`。模块通过 `#[syscall_api] mod handlers { ... }` 生成 `pub enum Syscall`（38 个变体）与 `pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>`，并用 `pub use handlers::*;` 导出全部 `pub fn sys_*` 处理函数（签名均为 `pub fn sys_*(args: &SyscallArgs) -> SyscallResult`）。具体实现位于私有模块 `sys_impl`，仅通过 glob 导入在模块内调用；下表中的实现名（`*_impl`）不是公开 API。
+源文件：`fs/api.rs`。通过 `#[syscall_api] mod handlers { ... }` 生成 `pub enum Syscall`（39 个变体）、`pub fn dispatch(num: u16, args: &SyscallArgs) -> Option<SyscallResult>`，并 `pub use handlers::*` 导出全部处理函数，签名为 `pub fn sys_*(args: &SyscallArgs) -> SyscallResult`。实现位于私有 `sys_impl`，经 `use sys_impl::*`（模块内可见）调用，不属于公开 API。fd 槽表、打开文件描述与就绪判定见 [fd.md](fd.md)；VFS trait 见 [vfs.md](vfs.md)。
 
 ## 处理函数清单
 
@@ -32,6 +32,7 @@
 | 66 | `Writev` / `sys_writev` | `handlers::sys_writev`（内联） |
 | 67 | `Pread64` / `sys_pread64` | `pread64_impl` |
 | 68 | `Pwrite64` / `sys_pwrite64` | `pwrite64_impl` |
+| 72 | `Pselect6` / `sys_pselect6` | `pselect6_impl` |
 | 73 | `Ppoll` / `sys_ppoll` | `ppoll_impl` |
 | 78 | `Readlinkat` / `sys_readlinkat` | 恒 `Err(Errno::EINVAL)` |
 | 79 | `NewFstatat` / `sys_newfstatat` | `newfstatat_impl` |
@@ -40,97 +41,80 @@
 | 83 | `Fdatasync` / `sys_fdatasync` | `fsync_impl` |
 | 88 | `UtimensAt` / `sys_utimensat` | `utimensat_impl` |
 | 199 | `SocketPair` / `sys_socketpair` | `socketpair_impl` |
+| 227 | `Msync` / `sys_msync` | 恒 `Ok(0)` |
 | 276 | `RenameAt2` / `sys_renameat2` | `renameat2_impl` |
 | 291 | `Statx` / `sys_statx` | `statx_impl` |
 | 439 | `FaccessAt2` / `sys_faccessat2` | `faccessat_impl` |
-| 227 | `Msync` / `sys_msync` | `handlers::sys_msync`（内联，恒 `Ok(0)`） |
 
-## 内部解析与文件描述符操作
+## 路径解析与打开
 
-- 常量：`AT_FDCWD: isize = -100`；私有 `static TMPFILE_SEQ: AtomicUsize = AtomicUsize::new(1)`。
-- 私有 `OpenFlags: usize` bitflags（`from_bits_retain`）：`WRONLY=0x1`、`ACCMODE=0x3`、`CREATE=0x40`、`TRUNC=0x200`、`DIRECTORY=0x10000`、`TMPFILE=0x400000`，其余位保留但忽略。
-- `resolve_at(dirfd: isize, path: &str) -> Result<String, Errno>`：`dirfd == AT_FDCWD` 或 `path` 以 `/` 开头时，基准为当前进程 `cwd`（无当前进程 `EBADF`）；否则把 `dirfd` 转为 `usize`（负值 `EBADF`），查当前进程 `FdKind::Dir { path, .. }`：无当前进程 `EBADF`，fd 不存在或非目录 `ENOTDIR`；最后 `normalize(&base, path)` 返回规范路径（不解析符号链接）。
-- `get_fd_kind(fd: usize) -> Result<FdKind, Errno>`：克隆当前进程 `fd` 槽的 `FdKind`；无当前进程或槽为空/越界返回 `EBADF`。
-- `set_file_offset(fd, offset)`：仅当当前 fd 为 `FdKind::File` 时更新 `offset`，否则无操作。
+私有常量：`AT_FDCWD: isize = -100`；`static TMPFILE_SEQ: AtomicUsize`（初值 1）。私有 `OpenFlags: usize` bitflags（`from_bits_retain`）：`WRONLY=0x1`、`ACCMODE=0x3`、`CREATE=0x40`、`TRUNC=0x200`、`DIRECTORY=0x10000`、`TMPFILE=0x400000`；其他位保留但不解释。
 
-## 各处理函数行为
+私有 `resolve_at(dirfd: isize, path: &str) -> Result<String, Errno>`：
 
-### 文件打开/关闭/复制/管道
+- `dirfd == AT_FDCWD` 或 `path` 以 `/` 开头时，以当前进程 `cwd` 为基准；无当前进程 `EBADF`。
+- 否则将 `dirfd` 转为 `usize`（负值 `EBADF`），在当前进程 `FdTable::get(fd)` 取对象：无当前进程 `EBADF`，槽为空 `ENOTDIR`；仅 `FileObject::Dir(desc)` 可用 `desc.path().ok_or(ENOTDIR)?`（脱链目录路径为 `None` 得 `ENOTDIR`），其他对象 `ENOTDIR`。
+- 返回 `normalize(&base, path)` 词法规范化路径，不解析符号链接。
 
-- **`openat_impl`**（`args[0]=dirfd`、`args[1]=path`、`args[2]=flags`）：
-  - 读取用户路径字符串（失败 `EFAULT`）；`flags = OpenFlags::from_bits_retain(args[2])`。
-  - `flags & (TMPFILE|DIRECTORY) == TMPFILE|DIRECTORY`：忽略 `dirfd`/路径，取当前 pid（无则 `EBADF`），`seq = TMPFILE_SEQ.fetch_add(1)`，路径 `/tmp/.tmpfile-{pid}-{seq}`，`vfs.create_file` 失败返回 `EEXIST`，然后分配 `FdKind::File{path,offset:0,readable:true,writable:true}` 并返回 fd。
-  - 否则 `canonical = resolve_at(dirfd, path)?`；`readable = (flags & ACCMODE) != WRONLY`；`writable = !(flags & ACCMODE).is_empty()`。
-  - `DIRECTORY`：`is_dir(canonical)` 为真返回 `Dir{path,offset:0}`；否则 `exists` 为真返回 `ENOTDIR`，否则 `ENOENT`。
-  - 非目录专用：`is_dir(canonical)` 为真返回 `Dir{path,offset:0}`；若 `exists`：`TRUNC` 置位则先 `truncate(canonical, 0)`，失败返回 `ENOENT`，成功后返回 `File{path,offset:0,readable,writable}`；若 `!exists && CREATE`：`create_file` 成功返回 `File` 否则 `ENOENT`；其余情况 `ENOENT`。
-  - 最后 `proc.alloc_fd(kind)`（失败 `EBADF`/`EMFILE`/`ENOMEM`），返回 `fd as isize`。
-- **`close_impl`**（`args[0]=fd`）：先 `get_fd_kind`，再 `proc.close_fd(fd)`（不存在 `EBADF`）；清除后按旧 kind 唤醒：`PipeRead(id)` → `wake_pipe_writers(id)`；`PipeWrite(id)` → `wake_pipe_readers(id)`；`Socket{read_id,write_id}` → `wake_pipe_writers(read_id)` 与 `wake_pipe_readers(write_id)`；其他无操作；返回 `Ok(0)`。net socket token fd 由 `net::api::dispatch` 优先处理（见 `net/api.md`）。
-- **`dup_impl`**（`args[0]=old`）：复制 `FdKind` 并 `alloc_fd` 到最小空闲槽，返回新 fd。
-- **`dup3_impl`**（`args[0]=old,args[1]=new`）：复制旧 kind 并 `proc.set_fd(new, kind)`（`new >= MAX_FDS` 时 `EBADF`，扩展表失败 `ENOMEM`）；不校验 `old==new`，不关闭旧目标；返回 `new`。
-- **`pipe2_impl`**（`args[0]=user_int_pair`）：`vfs.create_pipe()`（未安装/失败 `ENOMEM`）；在当前进程分配 `PipeRead(id)`、`PipeWrite(id)`（写入端分配失败会关闭已分配的读端）；向 `user_int_pair` 写 8 字节（两个 `u32` 小端：读 fd、写 fd），拷贝失败 `EFAULT`；返回 `0`；忽略 flags。
-- **`socketpair_impl`**（`args[0]=domain,args[1]=type,args[2]=protocol,args[3]=addr`）：要求 `domain == 1` 否则 `EAFNOSUPPORT`；要求 `type & 0xff == 1` 否则 `EOPNOTSUPP`；要求 `protocol == 0` 否则 `EPROTONOSUPPORT`；创建两条 VFS 管道 `queue_a`、`queue_b`，分配两个 `FdKind::Socket`：`fd_a = {read_id: queue_a, write_id: queue_b}`、`fd_b = {read_id: queue_b, write_id: queue_a}`（第二个失败关闭第一个）；向 `addr` 写两个 `u32` 小端 `fd_a,fd_b`（失败 `EFAULT`）；返回 `0`。管道 id 不在 net token 范围，因此其 `read`/`write`/`close` 由 `fs::api` 处理，`fcntl` 由 `fs` 通用逻辑处理。
+公开处理函数：
 
-### 读写、偏移与截断
+- **`sys_openat`**（`args[0]=dirfd,args[1]=path,args[2]=flags`）：
+  - 读取用户路径（`read_user_cstring`，失败 `EFAULT`）；`flags = OpenFlags::from_bits_retain(args[2])`。
+  - `TMPFILE` 且 `DIRECTORY` 均置位：忽略 `dirfd/path`，取当前 pid（无进程 `EBADF`），`seq = TMPFILE_SEQ.fetch_add(1)`，路径 `format!("/tmp/.tmpfile-{pid}-{seq}")`；`with_vfs(|vfs| vfs.create_file(&path))` 失败返回 `EEXIST`；构造 `FileObject::File(FileDescription::new_file(path, true, true))` 并 `fd::alloc_current`，返回 fd。
+  - 否则 `canonical = resolve_at(dirfd, path)?`；`readable = (flags & ACCMODE) != WRONLY`，`writable = !(flags & ACCMODE).is_empty()`。
+  - 在 `with_vfs` 闭包中（未安装返回 `ENOENT`）：`DIRECTORY` 要求 `is_dir`，否则存在则 `ENOTDIR`、不存在 `ENOENT`；非 `DIRECTORY` 时若 `is_dir` 返回目录，若存在则 `TRUNC` 置位时调用 `truncate(canonical,0)`（失败 `ENOENT`），返回文件；若不存在且 `CREATE` 则 `create_file`（失败 `ENOENT`），否则 `ENOENT`。
+  - 创建 `FileObject::File(FileDescription::new_file(path, readable, writable))` 或 `FileObject::Dir(FileDescription::new_dir(path))`；调用 `fd::alloc_current`（无当前进程 `EBADF`，槽满/内存错误透传），返回 fd。
+- **`sys_close`**（`args[0]=fd`）：调用 `fd::close_current(fd)`；失败 `EBADF`，成功唤醒关闭事件并返回 `0`。
+- **`sys_dup`**：`fd::dup_current(old)` 返回新 fd（新槽共享同一打开文件描述/对象）；`sys_dup3`：`fd::dup3_current(old,new)`（`old==new` 原样返回；覆盖目标时关闭事件在锁外唤醒；目标 `>= MAX_FDS` `EBADF`）。
+- **`sys_fcntl`**（`args[0]=fd,args[1]=cmd,args[2]=arg`）：调用 `fd::fcntl_current(fd,cmd,arg)`；`F_DUPFD/F_DUPFD_CLOEXEC` 分配 fd，`F_GETFL/F_SETFL` 操作 `FileDescription.flags` 或 net socket `opts.flags`，其他命令返回 `0`；具体见 `fd.md`。
+- **`sys_pipe2`**（`args[0]=user_int_pair`）：`with_vfs(|vfs| vfs.create_pipe())` 失败/未安装 `ENOMEM`；在当前进程 `FdTable` 分配 `PipeRead(id)` 与 `PipeWrite(id)`（写端失败关闭读槽并透传错误）；向用户地址写 8 字节两个 `u32` 小端（读 fd、写 fd），复制失败 `EFAULT`；返回 `0`；忽略 flags。
+- **`sys_socketpair`**（`args[0]=domain,args[1]=type,args[2]=protocol,args[3]=addr`）：要求 `domain == 1` 否则 `EAFNOSUPPORT`；`type & 0xff == 1` 否则 `EOPNOTSUPP`；`protocol == 0` 否则 `EPROTONOSUPPORT`；`with_vfs` 创建两条管道 `queue_a/queue_b`（失败 `ENOMEM`）；分配 `SocketPair { read_id: queue_a, write_id: queue_b }` 与 `SocketPair { read_id: queue_b, write_id: queue_a }`（第二个失败关闭第一个）；向 `addr` 写两个 `u32` 小端 fd，失败 `EFAULT`；返回 `0`。socketpair 使用 VFS 管道队列实现，非 net token。
 
-- **`read_impl`**（`args[0]=fd,args[1]=buf,args[2]=len`）：`get_fd_kind` 后：
-  - `Stdin` → `Ok(0)`；`Stdout`/`Stderr`/`Dir`/`PipeWrite` → `EBADF`。
-  - `PipeRead(id) | Socket{read_id:id,..}`：分配 `min(len, 4096)` 零缓冲，`vfs.pipe_read(id, &mut buf)`（`None` → `EBADF`）；`count == 0` 时调用 `process::wait_pipe_read(id, addr, len)`（有写端则置 `WaitingPipe` 并记录 `PipeWait`；无写端不改状态），返回 `Ok(0)`；`count > 0` 时 `copy_to_user(addr, &buf[..count])`（失败 `EFAULT`，此时管道数据已消费），成功则 `wake_pipe_writers(id)`，返回 `Ok(count)`。
-  - `File{path,offset,readable,..}`：`!readable` → `EBADF`；`read_at_user(path, offset, addr, len)`（1024 字节块；VFS `read_at` 返回 `None` → `ENOENT`；读 0 或短读停止；每块 `copy_to_user` 失败 `EFAULT`；溢出 `ERANGE`）；返回总字节数并把 fd 偏移设为 `offset + total`（`checked_add` 失败 `ERANGE`）。
-- **`write_impl`**（`args[0]=fd,args[1]=buf,args[2]=len`）：`get_fd_kind` 后：
-  - `Stdout`/`Stderr`：256 字节块 `copy_from_user` 后调用 `ostd::hal::console_write_bytes`，循环到 `len`，返回总字节数；不区分 stdout/stderr。
-  - `File{path,offset,writable,..}`：`!writable` → `EBADF`；`write_at_user(path, offset, addr, len)`（512 字节块先 `copy_from_user` 再 `with_vfs(write_at)`，`None` → `ENOENT`，溢出 `ERANGE`）；返回总字节数并更新偏移。
-  - `PipeWrite(id) | Socket{write_id:id,..}`：256 字节块循环：`copy_from_user` 后 `vfs.pipe_write(id, chunk)`（`None` → `EBADF`）；返回 `count == 0` 时：若当前总写入为 0，调用 `process::wait_pipe_write(id)`：有读端则置 `WaitingPipe`、记录写等待并把保存的 `ctx` sepc 回退 4 字节后返回 `Ok(0)`（调度器切走、唤醒后重试系统调用）；无读端返回 `Err(EPIPE)`；若已有部分写入则停止；每次 `count>0` 累加；循环结束后若 `total>0` 调用 `wake_pipe_readers(id)`；返回 `total`。
-  - `Stdin`/`Dir`/`PipeRead` → `EBADF`。
-- **`writev_impl`**（`args[0]=fd,args[1]=iov,args[2]=iovcnt`）：`iovcnt > 1024` → `EINVAL`；逐项 16 字节 `(base u64, len u64)` 小端，`iov` 起点偏移 `index*16` 溢出 `EINVAL` / `MemoryAddr::checked_add` 溢出 `EFAULT` / 拷贝失败 `EFAULT`；`len==0` 跳过；对每项构造 `SyscallArgs{args:[fd,base,len,0,0,0]}` 调用 `write_impl` 并累加；任一项错误立即返回；返回总和。不支持分散写失败回滚。
-- **`pread64_impl`**（`args[0]=fd,args[1]=buf,args[2]=len,args[3]=offset`）：仅 `FdKind::File` 且 `readable`；否则 `EBADF`；调用 `read_at_user(path, offset, addr, len)`，不改 fd 偏移。
-- **`pwrite64_impl`**（`args[0]=fd,args[1]=buf,args[2]=len,args[3]=offset`）：仅 `FdKind::File` 且 `writable`；否则 `EBADF`；调用 `write_at_user(path, offset, addr, len)`，不改 fd 偏移。
-- **`fsync_impl`**（`args[0]=fd`）：`get_fd_kind(fd)?` 存在性校验后返回 `Ok(0)`（`fsync` 与 `fdatasync` 共用，不落盘）。
-- **`truncate_impl`**（`args[0]=path,args[1]=len`）：读路径（`EFAULT`），`resolve_at(AT_FDCWD, path)`；`with_vfs(truncate(canonical,len))`：VFS 未安装/路径不存在 `ENOENT`；`true` → `Ok(0)`；`false` → `EINVAL`。
-- **`ftruncate_impl`**（`args[0]=fd,args[1]=len`）：`get_fd_kind`；非 `File` → `EINVAL`；`!writable` → `EBADF`；`with_vfs(truncate(path,len))` 为 `None` → `ENOENT`；`true` → `Ok(0)`；`false` 且路径已不存在（`!with_vfs(|vfs| vfs.exists(&path)).unwrap_or(false)`）→ `Ok(0)`（源码注释：`shortcut: unlinked path-backed fd cannot resize data, accept for compatibility until inode refs`）；否则 `EINVAL`。
-- **`lseek_impl`**（`args[0]=fd,args[1]=offset as isize,args[2]=whence`）：`File{path,offset:current,..}`：`size = metadata(path).size as isize`（元数据缺失按 0）；`whence 0` → `offset`，`1` → `current as isize + offset`，`2` → `size + offset`，其他 `EINVAL`；结果 `<0` → `EINVAL`；写入新偏移并返回 `Ok(next)`。`Dir{offset,..}` 直接返回 `Ok(offset as isize)`（忽略请求）；其他 `EINVAL`。
+## 读写、偏移与截断
 
-### 路径、目录与元数据
+- **`sys_read`**（`fd,addr,len`）：调用 `fd::read_current`。`Stdin → 0`；`Stdout/Stderr/Dir/PipeWrite → EBADF`；`File` 使用共享偏移 `read_at`（路径按 1024 字节块 VFS `read_at`，路径缺失 `ENOENT`，脱链读保留数据）；`PipeRead`/`SocketPair.read_id` 读管道（空读触发 `wait_pipe_read` 返回 `0`，读到数据唤醒写者）；`Socket(token)` 经 `net::api::socket_read` 使用 UDP/TCP 接收路径。
+- **`sys_write`**（`fd,addr,len`）：调用 `fd::write_current`。`Stdout/Stderr` 按 256 字节块写控制台；`File` 使用共享偏移 `write_at`（路径按 512 字节块 VFS `write_at`，脱链写保留数据并更新 `meta.size`）；`PipeWrite`/`SocketPair.write_id` 写管道（无空间且首字节未写时进入 `wait_pipe_write` 并将 `ctx` 回退 4 字节重试，无读端 `EPIPE`；写入后唤醒读者）；`Socket(token)` 经 `net::api::socket_write`。`Stdin/Dir/PipeRead → EBADF`。
+- **`sys_writev`**（`fd,iov,iovcnt`）：`iovcnt > 1024 → EINVAL`；逐项读 16 字节 `(base: u64 LE, len: u64 LE)`（索引偏移溢出 `EINVAL`、地址溢出/拷贝失败 `EFAULT`）；`len==0` 跳过；构造 `SyscallArgs{args:[fd,base,len,0,0,0]}` 调用 `write_impl` 并累加，任一项错误立即返回；无分散写回滚。
+- **`sys_pread64` / `sys_pwrite64`**（`fd,addr,len,offset`）：分别调用 `fd::pread_current` / `fd::pwrite_current`；仅 `FileObject::File(desc)` 可用，否则 `EBADF`；在显式偏移读写且不修改共享偏移；访问模式和范围错误同 `FileDescription`。
+- **`sys_truncate`**（`path,len`）：读路径（`EFAULT`）、`resolve_at(AT_FDCWD,path)`；`with_vfs(|vfs| vfs.truncate(&canonical,len)).ok_or(ENOENT)?`；`true → Ok(0)`，`false → EINVAL`。
+- **`sys_ftruncate`**（`fd,len`）：调用 `fd::ftruncate_current`；非 File `EINVAL`，不可写 `EBADF`，路径缺失 `ENOENT`/VFS 失败 `EINVAL`，脱链描述调整保留数据并返回 `0`。
+- **`sys_lseek`**（`fd,offset as isize,whence`）：调用 `fd::lseek_current`；`File` 按 `whence` 使用共享偏移与当前大小（`0=SET,1=CUR,2=END`），`Dir` 返回当前偏移，其他 `EINVAL`；具体溢出/路径缺失规则见 `fd.md`。
+- **`sys_fsync` / `sys_fdatasync`**：`fd::current_object(fd)?` 校验 fd 存在后返回 `Ok(0)`，不执行落盘。
 
-- **`getcwd_impl`**（`args[0]=buf,args[1]=size`）：取当前进程 `cwd`（无进程 `EINVAL`）；`size <= cwd.len()` → `ERANGE`；拷贝 cwd 字节并在末尾写 NUL（偏移溢出 `EFAULT`、拷贝失败 `EFAULT`）；返回 `cwd.len()+1`。
-- **`chdir_impl`**（`args[0]=path`）：读路径；`resolve_at(AT_FDCWD,path)`；`with_vfs(is_dir)`（未安装 `ENOENT`）；非目录 `ENOENT`；设置当前进程 `cwd = canonical`；`Ok(0)`。
-- **`mkdirat_impl`**（`args[0]=dirfd,args[1]=path`）：读路径；`resolve_at(dirfd,path)`；`with_vfs`（未安装经 `ok_or(EINVAL)`）：`exists` 时 `is_dir` 则 `Ok(0)` 否则 `EEXIST`；不存在则 `mkdir` 成功 `Ok(0)` 否则 `ENOENT`。
-- **`unlinkat_impl`**（`args[0]=dirfd,args[1]=path,args[2]=flags`）：读路径；`resolve_at`；`flags & 0x200`（AT_REMOVEDIR）选择 `remove_dir` 否则 `unlink`；`with_vfs` 未安装/调用失败 `ENOENT`；返回 `true` 为 `Ok(0)` 否则 `ENOENT`。
-- **`renameat_impl`**（`args[0]=olddirfd,args[1]=oldpath,args[2]=newdirfd,args[3]=newpath`）：读两条路径；分别 `resolve_at`；`with_vfs(rename)`（未安装/失败 `ENOENT`）；成功 `Ok(0)` 否则 `ENOENT`。
-- **`renameat2_impl`**（`args[0..3]` 同上，`args[4]=flags`）：`flags != 0` → `EINVAL`；否则转发 `renameat_impl`。
-- **`newfstatat_impl`**（`args[0]=dirfd,args[1]=path,args[2]=statbuf,args[3]=flags`）：读路径；路径为空：要求 `flags & 0x1000 != 0`（AT_EMPTY_PATH）否则 `EINVAL`；以 `dirfd as usize` 调 `get_fd_kind`：`Dir`/`File` 取 VFS `metadata`（缺失 `ENOENT`）并以 `rdev_for_path(&path)` 写 stat；`Stdin`/`Stdout`/`Stderr` 固定 `mode=0o020666,nlink=1,size=0,inode=0,rdev=0`；`PipeRead`/`PipeWrite` 固定 `0o010600`（其余 0）；`Socket` 固定 `0o140777`（其余 0）；写 stat 缓冲。非空路径：`resolve_at(dirfd, path)`、`metadata`（缺失 `ENOENT`）；写 stat 缓冲，`rdev = rdev_for_path(canonical)`。
-- **`fstat_impl`**（`args[0]=fd,args[1]=statbuf`）：先 `get_fd_kind`，按 kind 取得 `(mode,nlink,size,inode,rdev)`：std 三 fd `(0o020666,1,0,0,0)`；管道 `(0o010600,1,0,0,0)`；socket `(0o140777,1,0,0,0)`；`Dir`/`File` 取 VFS `metadata`（缺失 `ENOENT`）与 `rdev_for_path(path)`；写 stat 缓冲。
-- **`statx_impl`**（`args[0]=fd,args[1]=path,args[2]=flags,args[3]=mask(未用),args[4]=buf`）：读路径；`flags & 0x1000 != 0 && path.is_empty()` 时用 `fd_metadata(fd as usize)`（std/pipe/socket 固定模式同上但不含 rdev；Dir/File 取 metadata）；否则 `resolve_at(fd as isize, path)` 取 metadata（缺失 `ENOENT`）；写 256 字节 statx 缓冲（见下）。
-- **`utimensat_impl`**（`args[0]=dirfd,args[1]=path,args[2]=times(未用),args[3]=flags`）：读路径；`path.is_empty() && flags & 0x1000 != 0` 时校验 `get_fd_kind(dirfd as usize)?` 后 `Ok(0)`；否则 `resolve_at(dirfd as isize, path)` 后 `with_vfs(exists)`（未安装/失败 `ENOENT`）存在 `Ok(0)` 否则 `ENOENT`；不修改时间。
-- **`faccessat_impl`**（`args[0]=dirfd,args[1]=path,args[2]=mode(未用),args[3]=flags(未用)`；供 `FaccessAt` 与 `FaccessAt2`）：读路径；`resolve_at(dirfd as isize, path)`；`with_vfs(exists)`（未安装/失败 `ENOENT`）存在 `Ok(0)` 否则 `ENOENT`；无权限检查。
-- **`getdents64_impl`**（`args[0]=fd,args[1]=buf,args[2]=len`）：`get_fd_kind` 要求 `Dir{path,offset}` 否则 `EBADF`；`with_vfs(list_dir(&path))`（未安装/失败 `ENOENT`）；构造 `all = [(".",true),("..",true)] + entries`；从 `offset` 起计算能放入 `len` 的完整记录数 `consumed` 与总字节 `write_len`，记录长度 `(19 + name.len() + 1 + 7) & !7`；`consumed == 0` 返回 `Ok(0)`；在当前进程 `space.with_user_write(buf, write_len, ...)` 中按记录写入：整条记录先清零，偏移 0 写 `u64 ino = all_index + 1`，偏移 8 写 `i64 0`（off），偏移 16 写 `u16 reclen`，偏移 18 写 `u8 d_type`（目录 `4`，其他 `8`），偏移 19 写名称字节（不含 NUL，尾部保留零）；返回写入字节数并把 Dir 的 `offset += consumed`；无地址空间/写失败 `EFAULT`。
-- **`readlinkat`**：处理函数直接返回 `Err(Errno::EINVAL)`，不读取参数。
+## 路径、目录与元数据
 
-### 设备控制、文件系统信息与挂载
+- **`sys_getcwd`**（`buf,size`）：取当前进程 `cwd`（无进程 `EINVAL`）；`size <= cwd.len()` 返回 `ERANGE`；拷贝路径字节并写结尾 NUL（地址溢出/拷贝失败 `EFAULT`），返回 `cwd.len()+1`。
+- **`sys_chdir`**（`path`）：读路径、`resolve_at(AT_FDCWD,path)`；`with_vfs(is_dir)`（未安装 `ENOENT`）为假 `ENOENT`；设置当前进程 `cwd = canonical`，返回 `0`。
+- **`sys_mkdirat`**（`dirfd,path`）：读路径、`resolve_at`；`with_vfs` 中已存在且为目录返回 `0`，存在但非目录 `EEXIST`，不存在则 `mkdir` 成功 `0` 否则 `ENOENT`；VFS 未安装 `EINVAL`。
+- **`sys_unlinkat`**（`dirfd,path,flags`）：读路径、`resolve_at`；`open = fd::has_open_path(&canonical)`；`with_vfs` 中：若 `open` 且 `vfs.metadata(&canonical)` 为 `Some(meta)`，则在删除前读取 `read_file(&canonical)`（`None` 时用空 `Vec`）形成 `(data, meta)` 快照，否则无快照；按 `flags & 0x200`（`AT_REMOVEDIR`）调用 `vfs.remove_dir` 否则 `vfs.unlink`（未安装 `ENOENT`）；`!removed → ENOENT`；成功且存在快照时调用 `fd::detach_path(&canonical, data, meta)` 使该路径所有 live 打开描述切换到共享脱链快照（`meta.nlink.saturating_sub(1)`），返回 `0`。未打开路径或删除前元数据缺失不保留数据。
+- **`sys_renameat`**（`olddirfd,oldpath,newdirfd,newpath`）：读两条路径、分别 `resolve_at`；`with_vfs(|vfs| vfs.rename(&old,&new))`（未安装 `ENOENT`）；失败 `ENOENT`；成功调用 `fd::rename_path(&old,&new)` 更新 live 文件/目录打开描述的路径与登记表（含旧路径子项前缀），返回 `0`。`sys_renameat2` 若 `args[4] != 0` 返回 `EINVAL`，否则转发 `renameat`。
+- **`sys_fstat`**（`fd,buf`）：调用 `fd::stat_current(fd)?`，以 `stat.source_path` 经 `rdev_for_path` 求 `rdev`，按 `write_stat` 写 128 字节；返回值 `0`。
+- **`sys_newfstatat`**（`dirfd,path,buf,flags`）：读路径（`EFAULT`）；路径为空时要求 `flags & 0x1000`（`AT_EMPTY_PATH`）非零否则 `EINVAL`，调用 `fd::stat_current(dirfd as usize)?` 并以返回的 `source_path` 计算 `rdev`；非空路径 `resolve_at(dirfd,path)??` 后 `with_vfs(metadata)`（未安装/缺失 `ENOENT`），以 `canonical` 计算 `rdev`；写 stat 缓冲。
+- **`sys_statx`**（`fd,path,flags,mask,buf`）：读路径（`EFAULT`）；`flags & 0x1000` 且路径为空时用 `fd::stat_current(fd)` 的 `(mode,nlink,size,inode)`；否则 `resolve_at(fd as isize,path)` 并取 VFS `metadata`（缺失 `ENOENT`）；写 256 字节 statx 缓冲。`mask` 未用；不写 rdev。
+- **`sys_utimensat`**（`dirfd,path,times,flags`）：读路径；路径为空且 `flags & 0x1000 != 0` 时仅以 `fd::current_object(dirfd as usize)?` 校验 fd 存在后返回 `0`；否则 `resolve_at` 后 `with_vfs(exists)`（未安装/失败 `ENOENT`），存在返回 `0`，否则 `ENOENT`；不修改时间。
+- **`sys_faccessat` / `sys_faccessat2`**：读路径、`resolve_at`；`with_vfs(exists)`（未安装/失败 `ENOENT`）；存在 `0`，否则 `ENOENT`；`mode`/`flags` 未用，无权限检查。
+- **`sys_getdents64`**（`fd,buf,len`）：`fd::current_object(fd)?` 必须为 `FileObject::Dir(desc)` 否则 `EBADF`；取 `desc.path().ok_or(EBADF)?`（脱链目录无路径）与 `desc.offset()`；`with_vfs(list_dir(path))`（未安装/失败 `ENOENT`）；拼接 `[(".",true),("..",true)] + entries`；按每条记录长度 `record_len = (19 + name.len() + 1 + 7) & !7` 从 `offset` 起计算可放入 `len` 的 `consumed` 条记录与 `write_len`；`consumed==0` 返回 `0`；在当前进程地址空间用 `space.with_user_write(buf, write_len, ...)` 写记录：整条先清零，偏移 0 写 `ino = all_index + 1`（`u64 LE`，`all_index` 为拼接列表下标）、偏移 8 写 `0i64 LE`、偏移 16 写 `reclen u16 LE`、偏移 18 写 `d_type`（目录 `4`，其他 `8`）、偏移 19 写名称字节（不含 NUL，尾部保留零）；写失败 `EFAULT`；成功后 `desc.advance(consumed)`，返回写入字节数。无地址空间/进程 `EFAULT`。
+- **`sys_readlinkat`**：直接返回 `Err(Errno::EINVAL)`，不读取参数。
+- **`sys_msync`**：忽略参数返回 `Ok(0)`（无写回/同步实现）。
 
-- **`ioctl_impl`**（`args[0]=fd,args[1]=request,args[2]=arg`）：`get_fd_kind`；仅 `FdKind::File` 且路径属于 `/dev/rtc`、`/dev/rtc0`、`/dev/misc/rtc` 时继续，否则 `ENOTTY`；`RTC_SET_TIME = 0x4024_700a` → `Ok(0)`；`RTC_RD_TIME = 0x8024_7009` → `arg == 0` 时 `EFAULT`，按 `ostd::hal::current_time_us()/1_000_000` 得秒数并写入 9 个 `i32` 小端字段（0..36 字节：秒 `%60`、分、时、`天+1`、0、70、4、0、0）到 `arg` 共 36 字节后 `Ok(0)`；其他请求对该路径返回 `Ok(0)`。
-- **`statfs_impl`**（`args[0]=path,args[1]=buf`）：读路径；当前进程 `cwd`（无进程 `EBADF`）；`normalize(&cwd, path)`；`with_vfs(exists)`（未安装/失败 `ENOENT`）不存在 `ENOENT`；`write_statfs(buf)`；`Ok(0)`。
-- **`fstatfs_impl`**（`args[0]=fd,args[1]=buf`）：`get_fd_kind(fd)?` 校验 fd 存在后 `write_statfs(buf)`；`Ok(0)`。
-- **`mount_impl`**（`args[0]=source,args[1]=target,args[2]=fstype,args[3]=flags,args[4]=data` 中仅读前三个字符串）：任一路径读取失败 `EFAULT`；`resolve_at(AT_FDCWD, target)`；`with_vfs(is_dir)`（未安装/失败 `ENOENT`）为真 `Ok(0)`，否则 `ENOENT`；不执行实际挂载。
-- **`umount2_impl`**（`args[0]=target,args[1]=flags`）：读目标字符串；`resolve_at(AT_FDCWD,target)`；`with_vfs(is_dir)` 为真 `Ok(0)` 否则 `ENOENT`；不执行实际卸载。
+### stat/statfs 缓冲区
 
-## 缓冲区布局常量
+`write_stat(addr, mode, nlink, size, inode, rdev)` 写 128 字节零缓冲后 `copy_to_user`（失败 `EFAULT`）：
 
-`write_stat(addr, mode, nlink, size, inode, rdev)` 写入 128 字节零缓冲并 `copy_to_user`：
+| 偏移 | 宽度 | 字段 | 值/来源 |
+| --- | --- | --- | --- |
+| 0 | u64 | `st_dev` | `1` |
+| 8 | u64 | `st_ino` | `inode` |
+| 16 | u32 | `st_mode` | `mode` |
+| 20 | u32 | `st_nlink` | `nlink` |
+| 32 | u64 | `st_rdev` | `rdev` |
+| 48 | u64 | `st_size` | `size` |
+| 56 | u32 | `st_blksize` | `4096` |
+| 64 | u64 | `st_blocks` | `size.div_ceil(512)` |
 
-| 偏移 | 宽度 | 字段 |
-| --- | --- | --- |
-| 0 | u64 | `st_dev = 1` |
-| 8 | u64 | `st_ino = inode` |
-| 16 | u32 | `st_mode = mode` |
-| 20 | u32 | `st_nlink = nlink` |
-| 32 | u64 | `st_rdev = rdev` |
-| 48 | u64 | `st_size = size` |
-| 56 | u32 | `st_blksize = 4096` |
-| 64 | u64 | `st_blocks = size.div_ceil(512)` |
+`rdev_for_path` 的 `(major,minor)` 映射（编码 `(major << 8) | minor`）：`/dev/null → (1,3)`、`/dev/zero → (1,5)`、`/dev/random → (1,8)`、`/dev/urandom → (1,9)`、`/dev/tty → (5,0)`、`/dev/console → (5,1)`、`/dev/rtc`/`/dev/rtc0`/`/dev/misc/rtc → (254,0)`、其他 `0`。脱链文件经 `FdStat.source_path` 保留原设备路径，因此仍能计算 rdev。
 
-其余字节为 0。`rdev_for_path` 映射：`/dev/null → (1,3)`、`/dev/zero → (1,5)`、`/dev/random → (1,8)`、`/dev/urandom → (1,9)`、`/dev/tty → (5,0)`、`/dev/console → (5,1)`、RTC 路径（`/dev/rtc`、`/dev/rtc0`、`/dev/misc/rtc`）→ `(254,0)`，其他路径 0；编码为 `(major << 8) | minor`。
-
-`statx_impl` 写入 256 字节零缓冲：
+`statx` 写 256 字节零缓冲（失败 `EFAULT`）：
 
 | 偏移 | 宽度 | 字段 |
 | --- | --- | --- |
@@ -144,26 +128,42 @@
 | 40 | u64 | `size` |
 | 48 | u64 | `size.div_ceil(512)` |
 
-`write_statfs` 写入 120 字节零缓冲（`u64` 字段）：
+`write_statfs` 写 120 字节零缓冲（失败 `EFAULT`，`u64` 字段）：
 
 | 偏移 | 值 | 偏移 | 值 |
 | --- | --- | --- | --- |
-| 0 | `0xef53` | 8 | `PAGE_SIZE` (4096) |
+| 0 | `0xef53` | 8 | `PAGE_SIZE`（4096） |
 | 16 | `8192` | 24 | `4096` |
 | 32 | `4096` | 40 | `1024` |
 | 48 | `1024` | 56 | `0` |
-| 64 | `255` | 72 | `PAGE_SIZE` (4096) |
+| 64 | `255` | 72 | `PAGE_SIZE`（4096） |
 
-`ppoll_impl`（`Ppoll=73`）当前语义：
+## 设备控制、文件系统信息与挂载
 
-- 参数：`args[0]=fds`（每项 8 字节：`fd: i32 LE`、`events: u16 LE`、用户写回 `revents: u16 LE`）、`args[1]=nfds`、`args[2]=timeout`（`timespec` 指针或 0）、`args[3]=sigmask`（未用）。`nfds > 4096` → `EINVAL`。
-- 超时解析：`args[2]==0` 为无限等待；否则读取 16 字节 `timespec`（`sec: i64 LE`、`nsec: i64 LE`，拷贝失败 `EFAULT`），`sec < 0 || nsec < 0 || nsec >= 1_000_000_000` → `EINVAL`；`timeout_ms = sec.saturating_mul(1000).saturating_add(ceil(nsec/1_000_000))`（`None` 表示无限）。
-- 读/写就绪：先读取当前进程的 `poll_active` 与 `poll_deadline_ms`；`active` 时沿用已存 `poll_deadline_ms`（`0` 无限），否则 `deadline_ms = timeout_ms.map(|ms| now_ms.saturating_add(ms)).unwrap_or(0)`。
-- 每个 fd 读取 8 字节（偏移溢出 `EINVAL`、地址溢出/读取失败 `EFAULT`）；`fd < 0` → `revents=0`；`get_fd_kind` 不存在 → `0x20`（POLLNVAL）；否则按 `ppoll_revents(kind, events)` 计算 `revents`（`POLLIN=0x1`, `POLLOUT=0x4`, `POLLERR=0x8`, `POLLHUP=0x10`, `POLLNVAL=0x20`）：
-  - `FdKind::PipeRead(id)`：`pipe_poll(id)` 为 `None` → `POLLNVAL`；请求 `POLLIN` 且 `readable` → 置 `POLLIN`；`!has_pipe_writer(id)` → 另置 `POLLHUP`。
-  - `FdKind::PipeWrite(id)`：`pipe_poll(id)` 为 `None` → `POLLNVAL`；`!has_pipe_reader(id)` → `POLLERR`；否则请求 `POLLOUT` 且 `writable` → `POLLOUT`，否则 `0`。
-  - `FdKind::Socket { read_id, write_id }` 且 `!net::is_token(write_id)`（socketpair）：`pipe_poll(read_id)` 为 `None` → `POLLNVAL`；请求 `POLLIN` 且 `readable` 置 `POLLIN`，`!has_pipe_writer(read_id)` 置 `POLLHUP`，`!has_pipe_reader(write_id)` 置 `POLLERR`，否则请求 `POLLOUT` 且 `pipe_poll(write_id).writable` 置 `POLLOUT`。
-  - 其他 fd（net socket、stdin/stdout/stderr、普通文件、目录）：直接返回 `events & (POLLIN | POLLOUT)`（请求即就绪，无真实文件/socket 状态检查）。
-- 写回与阻塞：计数 `revents != 0` 的项为 `ready`；若 `ready > 0` 或 `deadline_ms != 0 && now_ms >= deadline_ms`，`active` 时调用 `clear_poll_wait()`，将全部 `revents` 写回用户（失败 `EFAULT`）并返回 `Ok(ready)`。否则若 `!active` 调用 `begin_poll_wait(deadline_ms)`；随后调用 `block_waiting_poll()`：成功返回 `Ok(0)`（进程置 `WaitingPoll` 并把保存 `ctx` 的 `sepc` 回退 4 字节，由 `wake_poll_waiters`/timer 唤醒后重跑本 syscall），失败（无任务/进程）返回 `Err(EINVAL)`。
-- `sigmask` 未使用；`ppoll` 不检查 `fd` 的事件位是否合法，仅保留上述位；阻塞等待在 `task/process.md` 的 `WaitingPoll`/`poll_active` 机制中描述；信号打断返回 `EINTR`。
-- `sys_msync`（`Msync=227`）忽略参数直接返回 `Ok(0)`（无回写/同步实现）。
+- **`sys_ioctl`**（`fd,request,arg`）：`fd::current_object(fd)?` 必须为 `FileObject::File(desc)`，否则 `ENOTTY`；用 `desc.source_path()`（脱链后仍保留原路径）判断是否为 `/dev/rtc`、`/dev/rtc0`、`/dev/misc/rtc`，不是则 `ENOTTY`；`RTC_SET_TIME = 0x4024_700a` 返回 `0`；`RTC_RD_TIME = 0x8024_7009`：`arg == 0` 返回 `EFAULT`，取 `current_time_us()/1_000_000` 秒，写 36 字节 9 个 `i32 LE`：`[秒%60, (秒/60)%60, (秒/3600)%24, 秒/86400+1, 0, 70, 4, 0, 0]`；该 RTC 路径的其他请求返回 `0`。
+- **`sys_statfs`**（`path,buf`）：读路径（`EFAULT`）；取当前进程 `cwd`（无进程 `EBADF`）；`normalize(&cwd,path)`；`with_vfs(exists)`（未安装/失败 `ENOENT`）不存在 `ENOENT`；写 statfs 缓冲返回 `0`。
+- **`sys_fstatfs`**（`fd,buf`）：`fd::current_object(fd)?` 校验存在后写 statfs 缓冲返回 `0`。
+- **`sys_mount`**（`source,target,fstype,flags,data`）：读取 `args[0..3]` 三个用户路径串（失败 `EFAULT`，data/flags 未用）；`resolve_at(AT_FDCWD,target)`；`with_vfs(is_dir)`（未安装/失败 `ENOENT`）为真返回 `0` 否则 `ENOENT`；不执行实际挂载。
+- **`sys_umount2`**（`target,flags`）：读目标路径（`EFAULT`），`resolve_at(AT_FDCWD,target)`；`with_vfs(is_dir)`（未安装/失败 `ENOENT`）为真返回 `0` 否则 `ENOENT`；不执行实际卸载。
+
+## `pselect6` 与 `ppoll`
+
+常量/辅助：`timespec_to_ms(addr)`：`addr==0` 返回 `Ok(None)`；读取 16 字节 `(sec: i64 LE, nsec: i64 LE)`（`EFAULT`）；`sec < 0 || nsec < 0 || nsec >= 1_000_000_000 → EINVAL`；返回 `Some(sec*1000 + ceil(nsec/1_000_000))` 毫秒（饱和）。`read_fdset(ptr, words)` 读取 `words*8` 字节用户位图（`ptr==0` 或 `words==0` 返回全 0 向量，读取失败 `EFAULT`）；`write_fdset(ptr, bits, words)` 写回位图（`ptr==0` 或 `words==0` 直接 `Ok`，拷贝失败 `EFAULT`）。
+
+- **`sys_pselect6`**（`args[0]=nfds,args[1]=readfds,args[2]=writefds,args[3]=exceptfds,args[4]=timeout_ptr,args[5]=sigmask` 未用）：
+  - `nfds > 4096 → EINVAL`；`words = nfds.div_ceil(64)`；解析 `timeout = timespec_to_ms(args[4])?`；分别读取读/写用户位图（指针为 0 视为全 0）；`current_pid_value().ok_or(EINVAL)?` 检查当前进程；`now = current_time_ms()`。`active = process::poll_wait_active()`；`deadline = if active { let stored = process::poll_wait_deadline_ms(); (stored != 0).then_some(stored) } else { timeout.map(|ms| now.saturating_add(ms)) }`（`None` 表示无限等）。
+  - 通过 `with_current_process` 收集 `infos: Vec<Option<FileObject>> = fd in 0..nfds` 的 `proc.fds.get(fd)`（无当前进程时全 `None`）。对每个 fd，仅当对应位在读/写位图中且至少请求一位：读出/写就绪调用 `fd::select_ready(object, want_read, want_write)`（缺失 fd 均 false；`PipeRead`/`PipeWrite`/`SocketPair` 使用 `pipe_poll`/`has_pipe_writer`/`has_pipe_reader`；`Socket(token)` 使用 `net::api::socket_select_ready`；其他 `File`/`Dir`/std 返回请求即就绪）；设置 `read_out`/`write_out` 对应位，任一就绪按 fd 计数一次 `ready`。
+  - `expired = deadline.is_some_and(|d| now >= d)`；若 `ready > 0 || expired || timeout == Some(0)`：`active` 时调用 `process::clear_poll_wait()`；分别写回 `readfds`/`writefds`（非 0 指针）；`exceptfds` 非 0 时写回全零位图；`ready > 0` 时调用 `process::yield_current()`；返回 `Ok(ready as isize)`。
+  - 否则若 `!active` 调用 `process::begin_poll_wait(deadline.unwrap_or(0))`，随后调用 `process::block_retry_until(deadline.unwrap_or(0))` 使当前进程进入 `WaitingFutex + net::WAKE_ID` 并回退 `ctx` 4 字节；唤醒后重入本 syscall，`active` 为真并按保存的 poll deadline 判断是否过期，就绪/过期后写回并返回。`sigmask`、`except` 监控、fd 错误码（如 EBADF）均未设置/实现；仅 `exceptfds` 清零写回。
+- **`sys_ppoll`**（`args[0]=fds_ptr,args[1]=nfds,args[2]=timeout_ptr,args[3]=sigmask` 未用）：
+  - `nfds > 4096 → EINVAL`；`timeout_ms = timespec_to_ms(args[2])?`；`active = poll_wait_active()`；`now_ms = current_time_ms()`；`deadline_ms = if active { poll_wait_deadline_ms() } else { timeout_ms.map(|ms| now_ms.saturating_add(ms)).unwrap_or(0) }`（`0` 表示无限等）。
+  - 逐项读取 8 字节用户 pollfd：`fd: i32 LE`（偏移 0..4）、`events: u16 LE`（偏移 4..6）、`revents` 写回偏移 6..8。地址索引乘 8 溢出 `EINVAL`、地址溢出/读取失败 `EFAULT`。`fd < 0` 时 `revents=0`；否则 `fd::current_object(fd as usize)`：失败（含无当前进程/槽空）`POLLNVAL`；成功调用 `fd::poll_revents(&object, events)`（`PipeRead`/`PipeWrite`/`SocketPair`/`Socket`/其他语义见 `fd.md`；net socket 经 `net::api::socket_select_ready` 返回读/写就绪，普通文件/std 为 `events & (POLLIN|POLLOUT)`，管道返回 `POLLIN/POLLOUT/POLLHUP/POLLERR/NVAL`）。`revents != 0` 的项计入 `ready`。
+  - `expired = deadline_ms != 0 && now_ms >= deadline_ms`；若 `ready > 0 || expired`：`active` 时 `process::clear_poll_wait()`；写回所有项的新 `revents`（`EFAULT`），返回 `Ok(ready as isize)`。
+  - 否则若 `!active` 调用 `process::begin_poll_wait(deadline_ms)`，随后 `process::block_waiting_poll()`：成功置当前进程 `WaitingPoll` 并将 `ctx` 回退 4 字节，返回 `Ok(0)`；无任务管理器/当前进程返回 `Err(EINVAL)`。唤醒后重跑本 syscall。
+  - `sigmask` 未使用；不验证 `events` 中未知位；等待被信号打断时由调度/信号路径返回 `EINTR`。
+
+## 锁与零成本说明
+
+- `with_vfs` 闭包持有全局 `VFS` 锁（可经 `ProcFs` 进入 `TASK_MANAGER`）；`fd::*` 操作在释放 `TASK_MANAGER` 后访问 `FileDescription`（锁顺序见 `fd.md`）；`unlinkat`/`renameat` 在 `with_vfs` 释放后调用 `fd::detach_path`/`rename_path`；`getdents64` 持有任务锁期间调用 `SharedSpace::with_user_write`（`TASK_MANAGER -> SharedSpace`），之后在锁外 `desc.advance`。
+- fd 操作、poll/select 就绪均通过 `fs::fd` 转发；槽表、打开文件描述与就绪判定类型见 `fd.md`。
+- 零成本：`dispatch` 为宏生成的编译期 `match`；`fd::current_object`/`FdTable` 只做槽表查询与 `FileObject` 克隆（`Arc` 计数），无动态 trait 分派或额外全局表扫描；stat/statfs/statx/ioctl 使用固定栈缓冲；`pselect6`/`ppoll` 使用 Vec 位图或条目缓冲并有 `4096` fd 上限。
