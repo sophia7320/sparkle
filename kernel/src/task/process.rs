@@ -894,18 +894,16 @@ pub struct TaskManager {
     deferred_space: Option<SharedSpace>,
 }
 
+// Keep the map lookup out of line: inlining this lookup miscompiles Option<&Process>
+// results on the LoongArch target.
+#[inline(never)]
 fn find_proc(state: &TaskManager, pid: usize) -> Option<&Process> {
-    state
-        .procs
-        .iter()
-        .find_map(|(&key, proc)| (key == pid).then_some(proc.as_ref()))
+    state.procs.get(&pid).map(|proc| &**proc)
 }
 
+#[inline(never)]
 fn find_proc_mut(state: &mut TaskManager, pid: usize) -> Option<&mut Process> {
-    state
-        .procs
-        .iter_mut()
-        .find_map(|(&key, proc)| (key == pid).then_some(proc.as_mut()))
+    state.procs.get_mut(&pid).map(|proc| &mut **proc)
 }
 
 static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>> = spin::Lazy::new(|| Mutex::new(None));
