@@ -277,10 +277,20 @@ official-image:
 	for f in $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/100' | cut -d/ -f6); do \
 		debugfs -R "dump /$(OFFICIAL_SUITE)/$$f $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$f" "$(OFFICIAL_RELEASE_IMG)" >/dev/null 2>&1 || true; \
 	done
+	for f in $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/1007' | cut -d/ -f6); do \
+		chmod +x $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$f 2>/dev/null || true; \
+	done
+	for s in run-static.sh run-dynamic.sh; do \
+		[ -f "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$s" ] || continue; \
+		grep -q '^#!' "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$s" || sed -i '1i #!/bin/sh' "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$s"; \
+	done
 	if echo " $(OFFICIAL_BASIC_GROUPS) " | grep -q " basic "; then \
 		debugfs -R "rdump /$(OFFICIAL_SUITE)/basic $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
 	fi
 	debugfs -R "rdump /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
+	if [ -f "$(TESTSUITE_REPO)/scripts/unixbench/sort.src" ]; then \
+		cp "$(TESTSUITE_REPO)/scripts/unixbench/sort.src" "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/sort.src"; \
+	fi
 	if [ "$(OFFICIAL_SUITE)" = "musl" ]; then \
 		mkdir -p $(OFFICIAL_ROOT)/glibc; \
 		debugfs -R "rdump /glibc/lib $(OFFICIAL_ROOT)/glibc" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
@@ -290,6 +300,11 @@ official-image:
 	chmod +x $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/busybox
 	ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/busybox
 	for a in busybox sh sleep ls; do ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/bin/$$a; done
+	mkdir -p $(OFFICIAL_ROOT)/etc; \
+	printf 'ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nicmpv6 58 ICMPv6\n' > $(OFFICIAL_ROOT)/etc/protocols; \
+	if [ -f "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/hello" ]; then \
+		printf '#!/bin/sh\nexec /%s/lmbench_all hello "$$@"\n' "$(OFFICIAL_SUITE)" > $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/hello; \
+	fi
 	for g in $(OFFICIAL_BASIC_GROUPS); do \
 		printf 'cd /%s\n./busybox sh ./%s_testcode.sh\n' "$(OFFICIAL_SUITE)" $$g > $(OFFICIAL_ROOT)/$$g-$(OFFICIAL_SUITE)_testcode.sh; \
 	done
@@ -315,6 +330,11 @@ official-image:
 	if [ -x "$(OFFICIAL_ROOT)/busybox" ]; then \
 		mkdir -p $(OFFICIAL_ROOT)/bin; \
 		for a in busybox sh sleep ls; do cp $(OFFICIAL_ROOT)/busybox $(OFFICIAL_ROOT)/bin/$$a; done; \
+	fi
+	mkdir -p $(OFFICIAL_ROOT)/etc; \
+	printf 'ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nicmpv6 58 ICMPv6\n' > $(OFFICIAL_ROOT)/etc/protocols; \
+	if [ -f "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/hello" ]; then \
+		printf '#!/bin/sh\nexec /%s/lmbench_all hello "$$@"\n' "$(OFFICIAL_SUITE)" > $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/hello; \
 	fi
 	truncate -s $(OFFICIAL_IMG_SIZE) $(OFFICIAL_IMG)
 	mkfs.ext4 -q -F -d $(OFFICIAL_ROOT) $(OFFICIAL_IMG)
@@ -361,7 +381,7 @@ official-test: all official-image
 		python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_LOG) | tee $(OFFICIAL_LOG).json; \
 		python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_LOG).json; \
 	fi
-	@if grep -Eq "testcase .* fail|^FAIL |[[:space:]]FAIL .*\[status|sigtimedwait failed|Invalid argument|end: fail|kernel panic|cannot open shared object file" $(OFFICIAL_LOG); then echo "test failures detected" >&2; exit 1; fi
+	@if grep -Eq "testcase .* fail|^FAIL |[[:space:]]FAIL .*\[status|sigtimedwait failed|Invalid argument|end: fail|kernel panic|cannot open shared object file|Memory allocation failed|can't execute|Exec format error|unable to become a daemon" $(OFFICIAL_LOG); then echo "test failures detected" >&2; exit 1; fi
 
 ifeq ($(OFFICIAL_IMG_SOURCE),release)
 official-full-image:
@@ -372,8 +392,18 @@ official-full-image:
 	for f in $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/100' | cut -d/ -f6); do \
 		debugfs -R "dump /$(OFFICIAL_SUITE)/$$f $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$f" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
 	done
+	for f in $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/1007' | cut -d/ -f6); do \
+		chmod +x $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$f 2>/dev/null || true; \
+	done
+	for s in run-static.sh run-dynamic.sh; do \
+		[ -f "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$s" ] || continue; \
+		grep -q '^#!' "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$s" || sed -i '1i #!/bin/sh' "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$s"; \
+	done
 	debugfs -R "rdump /$(OFFICIAL_SUITE)/basic $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
 	debugfs -R "rdump /$(OFFICIAL_SUITE)/lib $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
+	if [ -f "$(TESTSUITE_REPO)/scripts/unixbench/sort.src" ]; then \
+		cp "$(TESTSUITE_REPO)/scripts/unixbench/sort.src" "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/sort.src"; \
+	fi
 	if [ "$(OFFICIAL_SUITE)" = "musl" ]; then \
 		mkdir -p $(OFFICIAL_FULL_ROOT)/glibc; \
 		debugfs -R "rdump /glibc/lib $(OFFICIAL_FULL_ROOT)/glibc" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
@@ -383,6 +413,11 @@ official-full-image:
 	chmod +x $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/busybox
 	ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_FULL_ROOT)/busybox
 	for a in busybox sh sleep ls; do ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_FULL_ROOT)/bin/$$a; done
+	mkdir -p $(OFFICIAL_FULL_ROOT)/etc; \
+	printf 'ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nicmpv6 58 ICMPv6\n' > $(OFFICIAL_FULL_ROOT)/etc/protocols; \
+	if [ -f "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/hello" ]; then \
+		printf '#!/bin/sh\nexec /%s/lmbench_all hello "$$@"\n' "$(OFFICIAL_SUITE)" > $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/hello; \
+	fi
 	for s in $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/*_testcode.sh; do \
 		g=$$(basename "$$s" _testcode.sh); \
 		if [ -n "$(OFFICIAL_GROUP)" ] && [ "$$g" != "$(OFFICIAL_GROUP)" ]; then continue; fi; \
@@ -400,6 +435,11 @@ official-full-image:
 	if [ -x "$(OFFICIAL_FULL_ROOT)/busybox" ]; then \
 		mkdir -p $(OFFICIAL_FULL_ROOT)/bin; \
 		for a in busybox sh sleep ls; do cp $(OFFICIAL_FULL_ROOT)/busybox $(OFFICIAL_FULL_ROOT)/bin/$$a; done; \
+	fi
+	mkdir -p $(OFFICIAL_FULL_ROOT)/etc; \
+	printf 'ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nicmpv6 58 ICMPv6\n' > $(OFFICIAL_FULL_ROOT)/etc/protocols; \
+	if [ -f "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/hello" ]; then \
+		printf '#!/bin/sh\nexec /%s/lmbench_all hello "$$@"\n' "$(OFFICIAL_SUITE)" > $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/hello; \
 	fi
 	truncate -s $(OFFICIAL_IMG_SIZE) $(OFFICIAL_FULL_IMG)
 	mkfs.ext4 -q -F -d $(OFFICIAL_FULL_ROOT) $(OFFICIAL_FULL_IMG)
@@ -425,7 +465,7 @@ official-full-run:
 		python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_FULL_LOG) | tee $(OFFICIAL_FULL_LOG).json; \
 		python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_FULL_LOG).json; \
 	fi
-	@if grep -Eq "kernel panic|cannot open shared object file|testcase .* fail|^FAIL |[[:space:]]FAIL .*\[status|sigtimedwait failed|Invalid argument|end: fail" $(OFFICIAL_FULL_LOG); then echo "test failures detected" >&2; exit 1; fi
+	@if grep -Eq "kernel panic|cannot open shared object file|testcase .* fail|^FAIL |[[:space:]]FAIL .*\[status|sigtimedwait failed|Invalid argument|end: fail|Memory allocation failed|can't execute|Exec format error|unable to become a daemon" $(OFFICIAL_FULL_LOG); then echo "test failures detected" >&2; exit 1; fi
 
 official-full-parallel:
 	@python3 scripts/run_official_full_parallel.py \

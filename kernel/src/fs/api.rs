@@ -238,8 +238,8 @@ mod handlers {
     }
 
     #[syscall(Readlinkat, 78)]
-    pub fn sys_readlinkat(_args: &SyscallArgs) -> SyscallResult {
-        Err(Errno::EINVAL)
+    pub fn sys_readlinkat(args: &SyscallArgs) -> SyscallResult {
+        super::readlinkat_impl(args)
     }
 
     #[syscall(Pselect6, 72)]
@@ -634,6 +634,16 @@ mod sys_impl {
         fd::lseek_current(args.args[0], args.args[1] as isize, args.args[2])
     }
 
+    pub fn readlinkat_impl(args: &SyscallArgs) -> SyscallResult {
+        let dirfd = args.args[0] as isize;
+        let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
+        let canonical = resolve_at(dirfd, &path)?;
+        with_vfs(|vfs| vfs.metadata(&canonical))
+            .flatten()
+            .ok_or(Errno::ENOENT)?;
+        Err(Errno::EINVAL)
+    }
+
     pub fn newfstatat_impl(args: &SyscallArgs) -> SyscallResult {
         let dirfd = args.args[0] as isize;
         let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
@@ -672,22 +682,30 @@ mod sys_impl {
         let flags = args.args[2];
         let buf_addr = UserAddr::from_usize(args.args[4]);
         let path = read_user_cstring(path_addr).ok_or(Errno::EFAULT)?;
-        let (mode, nlink, size, inode, atime, mtime, ctime) = if flags & AT_EMPTY_PATH != 0
-            && path.is_empty()
-        {
-            let stat = fd::stat_current(fd)?;
-            (
-                stat.mode, stat.nlink, stat.size, stat.inode, stat.atime, stat.mtime, stat.ctime,
-            )
-        } else {
-            let canonical = resolve_at(fd as isize, &path)?;
-            let meta = with_vfs(|vfs| vfs.metadata(&canonical))
-                .flatten()
-                .ok_or(Errno::ENOENT)?;
-            (
-                meta.mode, meta.nlink, meta.size, meta.inode, meta.atime, meta.mtime, meta.ctime,
-            )
-        };
+        let (mode, nlink, size, inode, atime, mtime, ctime, rdev) =
+            if flags & AT_EMPTY_PATH != 0 && path.is_empty() {
+                let stat = fd::stat_current(fd)?;
+                let rdev = stat.source_path.as_deref().map_or(0, rdev_for_path);
+                (
+                    stat.mode, stat.nlink, stat.size, stat.inode, stat.atime, stat.mtime,
+                    stat.ctime, rdev,
+                )
+            } else {
+                let canonical = resolve_at(fd as isize, &path)?;
+                let meta = with_vfs(|vfs| vfs.metadata(&canonical))
+                    .flatten()
+                    .ok_or(Errno::ENOENT)?;
+                (
+                    meta.mode,
+                    meta.nlink,
+                    meta.size,
+                    meta.inode,
+                    meta.atime,
+                    meta.mtime,
+                    meta.ctime,
+                    rdev_for_path(&canonical),
+                )
+            };
         let mut buf = [0u8; 256];
         write_u32(&mut buf, 0, 0x7ff);
         write_u32(&mut buf, 4, 4096);
@@ -704,6 +722,10 @@ mod sys_impl {
         write_u32(&mut buf, 104, ctime.nsec as u32);
         write_u64(&mut buf, 112, mtime.sec as u64);
         write_u32(&mut buf, 120, mtime.nsec as u32);
+        write_u32(&mut buf, 128, (rdev >> 8) as u32);
+        write_u32(&mut buf, 132, (rdev & 0xff) as u32);
+        write_u32(&mut buf, 136, 0);
+        write_u32(&mut buf, 140, 0);
         copy_to_user(buf_addr, &buf)?;
         Ok(0)
     }

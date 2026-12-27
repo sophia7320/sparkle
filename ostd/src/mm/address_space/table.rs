@@ -39,6 +39,7 @@ struct PteMeta {
     frame: Option<Arc<FrameTracker>>,
     writable: bool,
     cow: bool,
+    shared: bool,
     dirty: bool,
 }
 
@@ -295,6 +296,7 @@ impl AddressSpace {
             frame: Some(Arc::new(frame)),
             writable: perm.contains(UserPerm::WRITE),
             cow: false,
+            shared: false,
             dirty: false,
         };
         let pte = ActivePaging::encode_leaf(phys, perm);
@@ -305,12 +307,27 @@ impl AddressSpace {
         true
     }
 
+    /// Maps an already allocated frame as a true shared mapping.
+    ///
+    /// The frame stays writable in every process that maps or forks this address
+    /// space; no copy-on-write break is performed. Returns false on overlap or
+    /// page-table allocation failure.
+    pub fn map_shared_frame(
+        &mut self,
+        va: UserAddr,
+        perm: UserPerm,
+        frame: Arc<FrameTracker>,
+    ) -> bool {
+        self.map_shared_page(va, perm, frame, false, true)
+    }
+
     fn map_shared_page(
         &mut self,
         va: UserAddr,
         perm: UserPerm,
         frame: Arc<FrameTracker>,
         cow: bool,
+        shared: bool,
     ) -> bool {
         let va = va.align_down_4k();
         let raw = va.as_usize();
@@ -325,6 +342,7 @@ impl AddressSpace {
             frame: Some(frame),
             writable: perm.contains(UserPerm::WRITE),
             cow,
+            shared,
             dirty: false,
         };
         let mut pte = ActivePaging::encode_leaf(phys, perm);
@@ -395,6 +413,7 @@ impl AddressSpace {
             frame: Some(Arc::new(new_frame)),
             writable: true,
             cow: false,
+            shared: false,
             dirty: true,
         };
         if !self.write_entry_meta(table, entry, updated, meta) {
@@ -451,7 +470,7 @@ impl AddressSpace {
     ) -> Option<()> {
         for entry in 0..ENTRIES_PER_TABLE {
             if level == 0 {
-                let (pte, frame, writable) = {
+                let (pte, frame, writable, shared) = {
                     let page_table = &self.tables[table];
                     let _guard = page_table.lock.read();
                     let pte = page_table.read_pte(entry);
@@ -465,7 +484,7 @@ impl AddressSpace {
                     let Some(frame) = meta.frame.clone() else {
                         continue;
                     };
-                    (pte, frame, meta.writable)
+                    (pte, frame, meta.writable, meta.shared)
                 };
                 let va = UserAddr::from_usize(base | (entry << 12));
                 let mut perm = ActivePaging::pte_perm(pte);
@@ -474,7 +493,13 @@ impl AddressSpace {
                 } else {
                     perm &= !UserPerm::WRITE;
                 }
-                if !child.map_shared_page(va, perm, frame, true) {
+                if shared {
+                    if !child.map_shared_page(va, perm, frame, false, true) {
+                        return None;
+                    }
+                    continue;
+                }
+                if !child.map_shared_page(va, perm, frame, true, false) {
                     return None;
                 }
                 self.mark_cow(table, entry, ActivePaging::clear_write(pte));

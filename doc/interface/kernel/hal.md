@@ -86,7 +86,7 @@ pub fn decode_rt_sigframe(
 | `SIGRETURN_TRAMPOLINE_BYTES` | `&[0x93,0x08,0xb0,0x08,0x73,0x00,0x00,0x00]` | `&[0x0b,0x2c,0x82,0x03,0x00,0x00,0x2b,0x00]` | 见 `trap_stub` |
 | `virtio_mmio_slots()` | 8 个槽（`0x1000_1000` 起，每槽 `0x1000`） | 空 | 空 |
 | `pci_ecam()` / `pci_mmio_window()` | `None` / `None` | `Some((0x2000_0000, 0x0800_0000))` / `Some((0x4000_0000, 0x4000_0000))` | `None` / `None` |
-| `ram_range()` | `(0x8400_0000, 0x8400_0000 + FRAME_POOL_BYTES)` | `(0x0400_0000, 0x0400_0000 + FRAME_POOL_BYTES)` | `(0, 0)` |
+| `ram_range()` | `(0x8400_0000, 0x8400_0000 + FRAME_POOL_BYTES)` | `(0x0400_0000, min(0x0400_0000 + FRAME_POOL_BYTES, 0x1000_0000))` | `(0, 0)` |
 
 `TrapFrame` 安全方法（内核 trap 策略与信号投递使用）：`is_syscall() -> bool`、`is_write_page_fault() -> bool`、`is_timer_interrupt() -> bool`、`syscall_number() -> usize`、`syscall_args() -> [usize; 6]`、`syscall_arg(usize) -> Option<usize>`、`set_syscall_arg(usize, usize) -> bool`、`set_syscall_return(isize)`、`reg(usize) -> Option<usize>`、`set_reg(usize, usize) -> bool`、`sp() -> UserAddr`、`set_sp(UserAddr)`、`ra() -> UserAddr`、`set_ra(UserAddr)`、`set_sepc(UserAddr)`、`set_user_interrupts_enabled(bool)`、`advance_sepc(usize)`、`rewind_sepc(usize)`、`set_tls(usize)`、`fork_child(Option<UserAddr>) -> TrapFrame`、`reset_user(UserAddr, UserAddr)`、`cause() -> usize`、`sepc() -> UserAddr`、`stval() -> UserAddr`。`enter_user_root`/`switch_root` 只在 `ostd::hal` 内 `pub(crate)`，内核经 `ostd::task::{enter_user, enter_user_root_phys}` 与 `AddressSpace::activate` 调用。
 

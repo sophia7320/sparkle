@@ -46,6 +46,10 @@ pub fn sys_munlock(args: &SyscallArgs) -> SyscallResult;   // Munlock = 229
 pub fn sys_mlockall(args: &SyscallArgs) -> SyscallResult;  // Mlockall = 230
 pub fn sys_munlockall(args: &SyscallArgs) -> SyscallResult; // Munlockall = 231
 pub fn sys_mlock2(args: &SyscallArgs) -> SyscallResult;    // Mlock2 = 284
+pub fn sys_shmget(args: &SyscallArgs) -> SyscallResult;    // Shmget = 194
+pub fn sys_shmctl(args: &SyscallArgs) -> SyscallResult;    // Shmctl = 195
+pub fn sys_shmat(args: &SyscallArgs) -> SyscallResult;     // Shmat = 196
+pub fn sys_shmdt(args: &SyscallArgs) -> SyscallResult;     // Shmdt = 197
 pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>;
 ```
 
@@ -56,4 +60,8 @@ pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::s
 - `sys_mlock` / `sys_munlock` / `sys_munlockall`：忽略参数返回 `Ok(0)`（无页锁定实现）。
 - `sys_mlockall`：`args[0] & !3 != 0` 返回 `EINVAL`，否则 `Ok(0)`（接受 `MCL_CURRENT=1`/`MCL_FUTURE=2` 位，不锁定页面）。
 - `sys_mlock2`：`args[2] & !1 != 0` 返回 `EINVAL`（仅接受 `MLOCK_ONFAULT=1`），否则 `Ok(0)`。
-- 具体地址空间/映射语义见 `task/process.md`（`SharedSpace`/`MmState`）。
+- `sys_shmget`：调用 `task::process::shmget(args[0] as i32, args[1], args[2])`（SysV 共享内存段创建/查找）。
+- `sys_shmctl`：调用 `task::process::shmctl(args[0] as i32, args[1])`（仅实现 `IPC_RMID`）。
+- `sys_shmat`：调用 `task::process::shmat(args[0] as i32, UserAddr::from_usize(args[1]), args[2])`（挂接共享内存段）。
+- `sys_shmdt`：调用 `task::process::shmdt(UserAddr::from_usize(args[0]))`（解除本进程共享内存挂接）。
+- SysV 共享内存的段表、错误码、权限与 fork 语义见 `task/process.md`；具体地址空间/映射语义见 `task/process.md`（`SharedSpace`/`MmState`）。

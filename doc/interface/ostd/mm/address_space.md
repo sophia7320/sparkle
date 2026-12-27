@@ -2,7 +2,7 @@
 
 源码：`ostd/src/mm/address_space/mod.rs`、`ostd/src/mm/address_space/paging.rs`、`ostd/src/mm/address_space/table.rs`。
 
-架构无关的地址空间实现：`AddressSpace` 拥有根页表页与全部后代页表页，并实现通用的页表遍历、用户页映射、COW、`fork`、内容页帧锁与闭包式用户内存访问；架构差异通过 `PagingArch` trait 注入。
+架构无关的地址空间实现：`AddressSpace` 拥有根页表页与全部后代页表页，并实现通用的页表遍历、用户页映射、真共享帧映射（`map_shared_frame`）、COW、`fork`、内容页帧锁与闭包式用户内存访问；架构差异通过 `PagingArch` trait 注入。
 
 ```rust
 mod paging;
@@ -90,6 +90,12 @@ impl AddressSpace {
     pub fn root_phys_addr(&self) -> PhysAddr;
 
     pub fn map_user_page(&mut self, va: UserAddr, perm: UserPerm) -> bool;
+    pub fn map_shared_frame(
+        &mut self,
+        va: UserAddr,
+        perm: UserPerm,
+        frame: Arc<FrameTracker>,
+    ) -> bool;
     pub fn set_user_page_perm(&mut self, va: UserAddr, perm: UserPerm) -> bool;
     pub fn unmap_user_page(&mut self, va: UserAddr) -> bool;
     pub fn resolve_cow(&mut self, va: UserAddr) -> bool;
@@ -129,7 +135,8 @@ impl AddressSpace {
 - `map_user_page(va, perm)`：
   - `va = va.align_down_4k()`；`va >= USER_VA_LIMIT` 返回 `false`。
   - 若该页已有有效叶项：要求 `ActivePaging::is_user(pte)`（非用户页返回 `false`）；以 `ActivePaging::replace_perm(pte, perm)` 更新权限并经 `update_entry_perm` 安装，`flush_tlb()`，返回 `true`。**若该页为 COW 页，`update_entry_perm` 会清除硬件写位**，只更新逻辑 `writable`，写权限在 `resolve_cow` 后才生效。
-  - 否则沿 `LEVELS` 级页表确保叶页表存在（按需分配并链接子页表页），分配零填充用户页（`FrameTracker::alloc_zeroed(1)`），写入 `ActivePaging::encode_leaf(phys, perm)` 与 `PteMeta { frame: Some(Arc::new(frame)), writable: perm.contains(WRITE), cow: false, dirty: false }`，`flush_tlb()`。OOM 或元数据分配失败返回 `false`。
+  - 否则沿 `LEVELS` 级页表确保叶页表存在（按需分配并链接子页表页），分配零填充用户页（`FrameTracker::alloc_zeroed(1)`），写入 `ActivePaging::encode_leaf(phys, perm)` 与 `PteMeta { frame: Some(Arc::new(frame)), writable: perm.contains(WRITE), cow: false, shared: false, dirty: false }`，`flush_tlb()`。OOM 或元数据分配失败返回 `false`。
+- `map_shared_frame(va, perm, frame)`：将调用方提供的已分配 `Arc<FrameTracker>` 以真正共享方式映射到 `va`（向下页对齐）；要求 `va < USER_VA_LIMIT` 且该地址尚无有效叶项，否则返回 `false`。写入按 `perm` 编码的叶 PTE（含 `WRITE` 则硬件写位有效）与 `PteMeta { frame: Some(frame), writable: perm.contains(WRITE), cow: false, shared: true, dirty: false }`，不进行 `clear_write`；页表分配或元数据写入失败返回 `false`。不自行调用 `flush_tlb()`。同一帧可被多个地址空间/页表项通过同一 `Arc<FrameTracker>` 共享；只读映射（无 `WRITE`）在写访问闭包中因 `writable == false` 被拒绝。
 - `set_user_page_perm(va, perm)`：对已存在用户叶项替换权限（`replace_perm` + `update_entry_perm`）并 `flush_tlb()`；页不存在、非用户页或 `va >= USER_VA_LIMIT` 返回 `false`。COW 页同样保留硬件写位清除。
 - `unmap_user_page(va)`：对已存在用户叶项写入 0 并把元数据重置为 `PteMeta::default()`（释放 `Arc<FrameTracker>`，最后一个引用释放时归还帧分配器），`flush_tlb()`；页不存在或非用户页返回 `false`。
 - `resolve_cow(va)`：
@@ -140,8 +147,8 @@ impl AddressSpace {
   - 替换后旧 `Arc<FrameTracker>` 引用释放；若父/子共享中的另一侧仍持有旧页 `Arc`，旧页保留。
 - `fork(&mut self)`：要求 `&mut self`（fork 期间独占父页表以标记父页 COW）。创建新空间（`Self::new()?`，同样建立内核 identity 映射），递归遍历父页表所有层级（`fork_table`，`level` 从 `LEVELS - 1` 到 0）：
   - 仅处理有效用户叶项（`is_valid && is_user` 且元数据含 `frame`）；非表项/非用户项（例如内核 identity 叶项）跳过，子空间由 `map_kernel` 自行建立内核映射。
-  - 对每个用户叶项：`perm = pte_perm(pte)`，按父元数据 `writable` 设置/清除 `UserPerm::WRITE`；子页通过 `map_shared_page(va, perm, frame, true)` 共享同一 `Arc<FrameTracker>` 并清除硬件写位（`clear_write`）；父页通过 `mark_cow(table, entry, clear_write(pte))` 清除硬件写位并置 `meta.cow = true`。
-  - 因此两架构统一：**所有用户页在 fork 后父子双方均标记 COW**（只读页 `meta.writable == false`，保留只读语义）；失败返回 `None`（部分构造的子空间随 `drop` 释放）。
+  - 对每个用户叶项：`perm = pte_perm(pte)`，按父元数据 `writable` 设置/清除 `UserPerm::WRITE`。若 `meta.shared == true`（`map_shared_frame` 建立的共享映射）：子页通过 `map_shared_page(va, perm, frame, false, true)` 以同一 `Arc<FrameTracker>` 建立 `cow=false, shared=true` 映射，不调用 `clear_write`，父页 PTE/元数据保持不变。否则（普通页）：子页通过 `map_shared_page(va, perm, frame, true, false)` 共享同一 `Arc<FrameTracker>` 并清除硬件写位（`clear_write`）；父页通过 `mark_cow(table, entry, clear_write(pte))` 清除硬件写位并置 `meta.cow = true`。
+  - 因此两架构统一：`shared=true` 的页在 fork 后父子双方仍共享同一帧并按权限保持可写/只读，不产生 COW；其余用户页在 fork 后父子双方均标记 COW（只读页 `meta.writable == false`，保留只读语义）。失败返回 `None`（部分构造的子空间随 `drop` 释放）。
   - 成功后 `flush_tlb()`。
 
 #### 闭包式用户内存访问
@@ -172,6 +179,7 @@ struct PteMeta {
     frame: Option<Arc<FrameTracker>>, // 叶项拥有的内容页；共享/COW 时多个叶项持有同一 Arc
     writable: bool,                   // 逻辑写权限（COW 页硬件写位被清除时仍可记录“本应可写”）
     cow: bool,                        // 与其他地址空间共享的 COW 页
+    shared: bool,                     // 真共享帧映射（map_shared_frame）；fork 保持共享、不转 COW
     dirty: bool,                      // COW 解析后标记（诊断用途）
 }
 ```
@@ -183,17 +191,17 @@ struct PteMeta {
   - `pub(crate) fn ensure_child(&mut self, parent: usize, entry: usize) -> Option<usize>`：PTE 为 0 时分配子页表页、写入 `encode_table` 并压入 `tables`；否则要求 `is_table` 并通过 `table_phys` 查找已有表项索引；冲突或 OOM 返回 `None`。
   - `write_entry_meta`：在页表页写锁下同时写 PTE 与 `PteMeta`（先 `ensure_meta`，失败则不安装 PTE）。
   - `update_entry_perm`：写锁下读取 `meta.cow`，若为 COW 页则 `ActivePaging::clear_write(value)`，写 PTE 并更新 `meta.writable`。
-  - `leaf_location`/`find_leaf`/`frame_for_va`/`map_shared_page`/`mark_cow`/`fork_table`：通用遍历与 COW 辅助；`table_index` 按物理地址在 `tables` 中线性查找子页表。
+  - `leaf_location`/`find_leaf`/`frame_for_va`/`map_shared_page(va, perm, frame, cow, shared)`/`mark_cow`/`fork_table`：通用遍历、真共享与 COW 辅助；`table_index` 按物理地址在 `tables` 中线性查找子页表。
 
 ## 不变量
 
 - 每个有效用户叶项的 `PteMeta::frame` 持有 `Arc<FrameTracker>`；`unmap_user_page`/替换后旧引用释放，帧在最后一个引用释放时归还分配器。
 - 所有 PTE 与 `PteMeta` 修改在对应 `TablePage::lock` 写锁下完成；读取在页表页读锁下完成；PTE 页内容经 `read_volatile`/`write_volatile` 访问。
-- 任何映射修改（`map_user_page`、`set_user_page_perm`、`unmap_user_page`、`resolve_cow`、`fork`）完成后调用 `flush_tlb()`。
+- 任何映射修改（`map_user_page`、`set_user_page_perm`、`unmap_user_page`、`resolve_cow`、`fork`）完成后调用 `flush_tlb()`；`map_shared_frame` 只安装 PTE/元数据、不自行刷新 TLB（`fork` 在整体复制完成后统一刷新）。
 - 内核 identity 映射（riscv64 `Arch::map_kernel` 建立）不带用户标志且无 `PteMeta::frame`，不被用户页操作（要求 `is_user`）修改或解除；`fork` 跳过非用户项，子空间由 `new()` 重建内核映射。
-- COW 保护：fork 后父子双方硬件写位均被清除（`clear_write`）；`meta.cow == true` 的页即使经 `map_user_page`/`set_user_page_perm` 扩展权限也保持硬件不可写，直到 `resolve_cow` 安装私有页。
-- 写访问不产生共享物理页的可写别名：`with_user_write` 先逐页 `resolve_cow` 并要求逻辑可写，且拒绝区间内重复 PFN；只读共享页因 `meta.writable == false` 无法解析 COW（写路径失败）。
-- `AddressSpace` 析构时由 `FrameTracker` 释放全部页表页；已映射内容页由 `PteMeta` 的 `Arc` 引用管理，随叶项清除/替换自然释放。
+- COW 保护：fork 后普通用户页父子双方硬件写位均被清除（`clear_write`）；`meta.cow == true` 的页即使经 `map_user_page`/`set_user_page_perm` 扩展权限也保持硬件不可写，直到 `resolve_cow` 安装私有页。`shared=true` 的页不标记 COW，fork 后父子双方保持原来的共享与写权限。
+- 写访问不产生非共享物理页的可写别名：`with_user_write` 先逐页 `resolve_cow` 并要求逻辑可写，且拒绝区间内重复 PFN；只读共享页因 `meta.writable == false` 无法解析 COW（写路径失败）。`shared=true` 映射按设计允许多个地址空间对同一物理帧的可写共享，同一进程单次 `with_user_write` 缓冲区内仍拒绝重复 PFN。
+- `AddressSpace` 析构时由 `FrameTracker` 释放全部页表页；已映射内容页由 `PteMeta` 的 `Arc` 引用管理，随叶项清除/替换自然释放；`shared=true` 的帧可能同时由其他地址空间或共享内存段表持有 `Arc<FrameTracker>`，解除一个页表项只减少引用计数。
 
 ## 锁与内存序
 
@@ -206,7 +214,7 @@ struct PteMeta {
 
 - `unsafe` 用于：通过页表物理地址裸指针读写 PTE（`read_volatile`/`write_volatile`）；`resolve_cow` 中物理帧之间的 `copy_nonoverlapping`；`with_user_*` 中由物理直接映射地址构造 `&[u8]`/`&mut [u8]`。
 - 安全检查（页对齐、`USER_VA_LIMIT`、`is_table`/`is_valid`/`is_user`/权限位、重复 PFN、内容页帧锁存在性、`Arc` 保活）均在 `unsafe` 前完成；切片不逃出闭包。
-- 信任边界：`PagingArch` 实现的 PTE 编码/解码正确性、硬件页表遍历与 TLB 重填、物理直接映射覆盖全部受管 RAM、`FrameTracker` 帧元数据一致性。
+- 信任边界：`PagingArch` 实现的 PTE 编码/解码正确性、硬件页表遍历与 TLB 重填、物理直接映射覆盖全部受管 RAM、`FrameTracker` 帧元数据一致性。`map_shared_frame` 接受调用方持有的已分配 `Arc<FrameTracker>`（共享映射生命周期由 `Arc` 维持），`unsafe` 面未因共享映射扩大。
 
 ## 零成本
 

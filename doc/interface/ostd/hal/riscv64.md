@@ -113,7 +113,7 @@ pub fn pci_mmio_window() -> Option<(PhysAddr, usize)>;
 - `flush_tlb`：`sfence.vma`（刷新本地非全局 TLB）。
 - `virtio_mmio_slots`：8 个槽 `(0x1000_1000 + i * 0x1000, 0x1000)`（`i = 0..8`）。
 - `ram_range`：`(0x8400_0000, 0x8400_0000 + FRAME_POOL_BYTES)`。
-- `kernel_identity_range`：`(0x8000_0000, 0x9000_0000)`，由 `paging.rs` 的 `Arch::map_kernel` 在 `AddressSpace::new` 中以 2 MiB 页 identity map。
+- `kernel_identity_range`：`(0x8000_0000, max(0x9000_0000, 0x8400_0000 + FRAME_POOL_BYTES))` 向上按 2 MiB 对齐，覆盖内核与完整配置的 frame pool；由 `paging.rs` 的 `Arch::map_kernel` 在 `AddressSpace::new` 中以 2 MiB 页 identity map。
 - `mmio_identity_range`：`(0x1000_0000, 0x1001_0000)`，由 `Arch::map_kernel` 以 4 KiB 页 identity map。
 - `pci_ecam`、`pci_mmio_window`：均返回 `None`。
 

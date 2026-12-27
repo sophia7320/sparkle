@@ -1,6 +1,6 @@
 # `kernel::task::api`
 
-源文件：`task/api.rs`。通过 `#[syscall_api] mod handlers` 生成 `pub enum Syscall`（51 个变体）与 `pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>`，并 `pub use handlers::*;` 导出全部处理函数（签名均为 `pub fn sys_*(args: &SyscallArgs) -> SyscallResult`）。当前源码共注册 51 个处理函数（含 `Getitimer`/`Setitimer`、`RtSigsuspend` 133、`RtSigtimedwait` 137、`Prlimit64` 261、`GetRandom` 278、`Setsid`、`Getrusage`；`RtSigaction`/`RtSigprocmask`/`RtSigsuspend`/`RtSigreturn`/`RtSigtimedwait`、`SetRobustList` 与 `Prlimit64` 为真实实现）。
+源文件：`task/api.rs`。通过 `#[syscall_api] mod handlers` 生成 `pub enum Syscall`（52 个变体）与 `pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>`，并 `pub use handlers::*;` 导出全部处理函数（签名均为 `pub fn sys_*(args: &SyscallArgs) -> SyscallResult`）。当前源码共注册 52 个处理函数（含 `Getitimer`/`Setitimer`、`RtSigsuspend` 133、`RtSigtimedwait` 137、`Prlimit64` 261、`GetRandom` 278、`Setsid`、`Getrusage`；`RtSigaction`/`RtSigprocmask`/`RtSigsuspend`/`RtSigreturn`/`RtSigtimedwait`、`SetRobustList`/`GetRobustList` 与 `Prlimit64` 为真实实现）。
 
 ## 处理函数清单
 
@@ -8,6 +8,7 @@
 | --- | --- | --- | --- |
 | 93 | `Exit` / `sys_exit` | 94 | `ExitGroup` / `sys_exit_group` |
 | 96 | `SetTidAddress` / `sys_set_tid_address` | 99 | `SetRobustList` / `sys_set_robust_list` |
+| 100 | `GetRobustList` / `sys_get_robust_list` | — | — |
 | 101 | `Nanosleep` / `sys_nanosleep` | 102 | `Getitimer` / `sys_getitimer` |
 | 103 | `Setitimer` / `sys_setitimer` | 113 | `ClockGettime` / `sys_clock_gettime` |
 | 114 | `ClockGetres` / `sys_clock_getres` | 115 | `ClockNanosleep` / `sys_clock_nanosleep` |
@@ -49,6 +50,7 @@
 - **`sys_wait4`**（`args[0]=pid as i32,args[1]=status_addr,args[2]=options as i32,args[3]=rusage 忽略`）：调用 `process::wait4_current(pid, UserAddr(args[1]), options as i32)`；阻塞等待时信号可打断为 `EINTR`。
 - **`sys_set_tid_address`**（`args[0]=addr`）：调用 `process::set_tid_address(UserAddr(args[0]))`：保存当前进程 `clear_child_tid` 并返回当前 `pid`；无当前进程 `EINVAL`。
 - **`sys_set_robust_list`**（`args[0]=head,args[1]=len`）：调用 `process::set_robust_list(UserAddr(head), len)`；`len != 24`（`robust_list_head` 大小）返回 `EINVAL`；记录当前进程 `robust_list = head`，返回 `0`（无当前进程 `EINVAL`）。
+- **`sys_get_robust_list`**（`args[0]=pid as i32,args[1]=head_ptr,args[2]=len_ptr`）：调用 `process::get_robust_list(pid, UserAddr(head_ptr), UserAddr(len_ptr))`；仅 `pid==0` 或当前 pid 合法（否则 `ESRCH`）；向用户写当前 `robust_list` 地址与 `len=24`，空指针或写失败 `EFAULT`。
 - **`sys_kill`**（`args[0]=pid as i32,args[1]=sig as i32`）：`process::kill_pid(pid, sig, SI_USER=0)`（信号范围 0..=64；`sig==0` 仅做目标存在性探测；非零信号按信号处置/屏蔽投递，默认或 `SIGKILL` 强制终止目标所在线程组，并向 pending 信号记录 `si_code = 0` 与发送方 `tgid` 作为 `si_pid`）。
 - **`sys_tkill`**（`args[0]=pid,args[1]=sig`）：`process::kill_pid(args[0] as i32, args[1] as i32, SI_TKILL=-6)`。
 - **`sys_tgkill`**（`args[0]=tgid 忽略,args[1]=pid,args[2]=sig`）：`process::kill_pid(args[1] as i32, args[2] as i32, SI_TKILL=-6)`。

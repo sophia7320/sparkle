@@ -224,6 +224,15 @@ mod handlers {
         )
     }
 
+    #[syscall(GetRobustList, 100)]
+    pub fn sys_get_robust_list(args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::get_robust_list(
+            args.args[0] as i32,
+            ostd::mm::UserAddr::from_usize(args.args[1]),
+            ostd::mm::UserAddr::from_usize(args.args[2]),
+        )
+    }
+
     #[syscall(RtSigaction, 134)]
     pub fn sys_rt_sigaction(args: &SyscallArgs) -> SyscallResult {
         let signo = args.args[0] as i32;
