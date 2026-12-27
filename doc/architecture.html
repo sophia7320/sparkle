@@ -1,0 +1,3025 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sparkle 架构可视化 — 框内核组织与关键流程</title>
+<style>
+:root {
+  --bg: #f4f7fb;
+  --bg-2: #eef2f9;
+  --panel: #ffffff;
+  --card: #ffffff;
+  --card-2: #f7f9fc;
+  --text: #0f172a;
+  --muted: #5b677a;
+  --faint: #8491a5;
+  --border: #e1e8f1;
+  --border-strong: #c6d2e1;
+  --accent: #2563eb;
+  --accent-2: #0891b2;
+  --accent-soft: rgba(37, 99, 235, .10);
+  --good: #15803d;
+  --good-bg: rgba(21, 128, 61, .10);
+  --warn: #b45309;
+  --warn-bg: rgba(180, 83, 9, .11);
+  --bad: #b91c1c;
+  --bad-bg: rgba(185, 28, 28, .10);
+  --purple: #6d28d9;
+  --purple-bg: rgba(109, 40, 217, .10);
+  --code-bg: #eef2f8;
+  --code-text: #1e293b;
+  --shadow: 0 10px 28px rgba(15, 23, 42, .08);
+  --shadow-soft: 0 2px 8px rgba(15, 23, 42, .05);
+  --layer-user: #f0f7ff;
+  --layer-kernel: #f4f3ff;
+  --layer-crates: #f2fbf7;
+  --layer-ostd: #fff8ed;
+  --layer-hal: #fdf0f1;
+  --layer-hw: #f2f4f7;
+  --node-bg: #ffffff;
+  --node-stroke: #b9c6d8;
+  --focus-ring: 0 0 0 3px rgba(37, 99, 235, .28);
+  --radius: 16px;
+}
+html[data-theme="dark"] {
+  --bg: #0a1020;
+  --bg-2: #0d1528;
+  --panel: #0f1a2e;
+  --card: #111d34;
+  --card-2: #0d1729;
+  --text: #e7eef9;
+  --muted: #9caac0;
+  --faint: #73829a;
+  --border: #21304a;
+  --border-strong: #344763;
+  --accent: #67a3ff;
+  --accent-2: #3cc4e0;
+  --accent-soft: rgba(103, 163, 255, .14);
+  --good: #5ee08c;
+  --good-bg: rgba(94, 224, 140, .12);
+  --warn: #fbbf4b;
+  --warn-bg: rgba(251, 191, 75, .13);
+  --bad: #fb8585;
+  --bad-bg: rgba(251, 133, 133, .13);
+  --purple: #c4a3ff;
+  --purple-bg: rgba(196, 163, 255, .13);
+  --code-bg: #0a1426;
+  --code-text: #d6e2f5;
+  --shadow: 0 12px 32px rgba(0, 0, 0, .35);
+  --shadow-soft: 0 2px 8px rgba(0, 0, 0, .25);
+  --layer-user: #0e1c32;
+  --layer-kernel: #141a35;
+  --layer-crates: #0d2220;
+  --layer-ostd: #241b10;
+  --layer-hal: #2a151b;
+  --layer-hw: #121a29;
+  --node-bg: #15233c;
+  --node-stroke: #3a4d6b;
+  --focus-ring: 0 0 0 3px rgba(103, 163, 255, .35);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: "Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--text);
+  background:
+    radial-gradient(1100px 520px at 86% -10%, rgba(37, 99, 235, .10), transparent 62%),
+    radial-gradient(900px 420px at -10% 8%, rgba(8, 145, 178, .09), transparent 60%),
+    var(--bg);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+html[data-theme="dark"] body {
+  background:
+    radial-gradient(1100px 520px at 86% -10%, rgba(60, 196, 224, .10), transparent 62%),
+    radial-gradient(900px 420px at -10% 8%, rgba(103, 163, 255, .10), transparent 60%),
+    var(--bg);
+}
+code, .mono { font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1, h2, h3, h4 { line-height: 1.3; margin: 0; letter-spacing: -0.01em; }
+p { margin: 0; }
+ul { margin: 0; padding-left: 1.2em; }
+li + li { margin-top: 4px; }
+.wrap { max-width: 1280px; margin: 0 auto; padding: 0 24px; }
+.skip-link {
+  position: fixed; top: -60px; left: 16px; z-index: 300;
+  background: var(--accent); color: #fff; padding: 8px 14px; border-radius: 8px; text-decoration: none;
+}
+.skip-link:focus { top: 12px; }
+
+/* Header */
+.site-header {
+  position: sticky; top: 0; z-index: 40;
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--border);
+}
+.header-inner {
+  max-width: 1280px; margin: 0 auto; padding: 14px 24px 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 20px;
+}
+.brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.logo { width: 40px; height: 40px; flex: none; border-radius: 11px; box-shadow: var(--shadow-soft); }
+.brand h1 { font-size: 19px; font-weight: 700; white-space: nowrap; }
+.brand .subtitle { font-size: 12.5px; color: var(--muted); margin-top: 1px; }
+.header-actions { display: flex; align-items: center; gap: 10px; }
+.search-wrap { position: relative; width: min(340px, 38vw); }
+.search-input {
+  width: 100%; padding: 9px 14px 9px 36px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--panel); color: var(--text); font-size: 13.5px;
+  box-shadow: var(--shadow-soft);
+}
+.search-input::placeholder { color: var(--faint); }
+.search-icon {
+  position: absolute; left: 11px; top: 50%; transform: translateY(-50%);
+  width: 16px; height: 16px; color: var(--faint); pointer-events: none;
+}
+.search-results {
+  position: absolute; top: calc(100% + 8px); left: 0; right: 0;
+  max-height: 420px; overflow: auto; z-index: 80;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: var(--shadow); padding: 6px;
+}
+.search-results[hidden] { display: none; }
+.search-result {
+  width: 100%; display: flex; align-items: center; gap: 10px; text-align: left;
+  border: 0; background: transparent; padding: 9px 10px; border-radius: 8px; cursor: pointer;
+}
+.search-result:hover, .search-result.active { background: var(--accent-soft); }
+.search-result .sr-title { font-size: 13.5px; font-weight: 600; }
+.search-result .sr-sub { font-size: 11.5px; color: var(--muted); }
+.search-result .sr-type { margin-left: auto; font-size: 10.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+.search-empty { padding: 12px; color: var(--muted); font-size: 13px; }
+.theme-btn {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  border: 1px solid var(--border); background: var(--panel); border-radius: 10px;
+  padding: 8px 11px; font-size: 12.5px; cursor: pointer; box-shadow: var(--shadow-soft);
+  color: var(--text);
+}
+.theme-btn:hover { border-color: var(--border-strong); }
+.theme-btn svg { width: 15px; height: 15px; }
+.tabs {
+  max-width: 1280px; margin: 0 auto; padding: 0 24px;
+  display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tab {
+  appearance: none; border: 0; background: transparent; cursor: pointer;
+  padding: 9px 13px 11px; font-size: 13.5px; font-weight: 600; color: var(--muted);
+  border-bottom: 2px solid transparent; white-space: nowrap;
+}
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+/* Main & sections */
+main { padding: 28px 0 64px; }
+.tab-panel[hidden] { display: none; }
+.section-head { margin: 6px 0 20px; max-width: 900px; }
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 11.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase;
+  color: var(--accent); margin-bottom: 8px;
+}
+.eyebrow::before { content: ""; width: 18px; height: 2px; background: var(--accent); border-radius: 2px; }
+.section-head h2 { font-size: clamp(24px, 3vw, 32px); font-weight: 750; }
+.section-head .lead { margin-top: 10px; color: var(--muted); font-size: 15px; max-width: 880px; }
+.sub-head { margin: 28px 0 12px; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.sub-head h3 { font-size: 17px; font-weight: 700; }
+.sub-head .hint { color: var(--muted); font-size: 12.5px; }
+
+/* Overview hero */
+.hero {
+  display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, .85fr); gap: 28px;
+  align-items: center; margin-bottom: 26px;
+}
+.hero-copy h2 { font-size: clamp(28px, 4vw, 44px); font-weight: 780; letter-spacing: -0.02em; }
+.hero-copy h2 .grad { background: linear-gradient(95deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.hero-copy p { color: var(--muted); font-size: 15.5px; margin-top: 14px; max-width: 680px; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  padding: 10px 16px; border-radius: 10px; font-size: 13.5px; font-weight: 650;
+  border: 1px solid var(--border); background: var(--panel); color: var(--text);
+  cursor: pointer; text-decoration: none; box-shadow: var(--shadow-soft);
+}
+.btn:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+.btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border-color: transparent; }
+.btn svg { width: 15px; height: 15px; }
+.hero-diagram {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 20px;
+  padding: 18px; box-shadow: var(--shadow);
+}
+.hero-diagram .hd-title { font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; margin-bottom: 12px; display: flex; justify-content: space-between; }
+.mini-stack { display: flex; flex-direction: column; gap: 7px; }
+.mini-layer {
+  width: 100%; text-align: left; cursor: pointer; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--card-2);
+  padding: 10px 12px; display: flex; align-items: center; gap: 10px;
+  transition: transform .15s, border-color .15s, background .15s;
+}
+.mini-layer:hover { transform: translateX(3px); border-color: var(--accent); background: var(--accent-soft); }
+.mini-layer .ml-tag { font-size: 10.5px; font-weight: 700; color: var(--muted); width: 50px; flex: none; }
+.mini-layer .ml-name { font-weight: 650; font-size: 13px; }
+.mini-layer .ml-sub { margin-left: auto; color: var(--muted); font-size: 11.5px; text-align: right; }
+.mini-layer.l-user { background: var(--layer-user); }
+.mini-layer.l-kernel { background: var(--layer-kernel); }
+.mini-layer.l-crates { background: var(--layer-crates); }
+.mini-layer.l-ostd { background: var(--layer-ostd); }
+.mini-layer.l-hal { background: var(--layer-hal); }
+.mini-layer.l-hw { background: var(--layer-hw); }
+
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 22px 0 4px; }
+.stat {
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 16px 18px; box-shadow: var(--shadow-soft);
+}
+.stat .num { font-size: 27px; font-weight: 780; letter-spacing: -0.02em; line-height: 1.1; }
+.stat .num small { font-size: 13px; font-weight: 600; color: var(--muted); margin-left: 3px; }
+.stat .label { font-size: 12.5px; color: var(--muted); margin-top: 5px; }
+
+.cards { display: grid; gap: 14px; }
+.cards-5 { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.cards-3 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.cards-2 { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+.info-card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+  padding: 16px 18px; box-shadow: var(--shadow-soft);
+}
+.info-card h4 { font-size: 14px; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+.info-card p { font-size: 13px; color: var(--muted); }
+.info-card .num-tag { font-size: 11px; font-weight: 700; color: var(--accent); }
+
+/* Node cards */
+.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); }
+.node-card {
+  appearance: none; text-align: left; width: 100%; cursor: pointer;
+  display: flex; flex-direction: column; gap: 7px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+  padding: 15px 16px; box-shadow: var(--shadow-soft); color: var(--text);
+  transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease;
+}
+.node-card:hover { transform: translateY(-2px); border-color: var(--accent); box-shadow: var(--shadow); }
+.node-card:active { transform: translateY(0); }
+.node-card-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.node-kind { font-size: 10.5px; font-weight: 700; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+.node-card .node-title { display: block; font-size: 14.5px; font-weight: 680; letter-spacing: -0.005em; }
+.node-card .node-desc { display: block; font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+.node-card .node-meta { margin-top: auto; padding-top: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--faint); }
+.node-card .node-meta code { background: var(--code-bg); color: var(--code-text); padding: 2px 6px; border-radius: 5px; font-size: 10.5px; word-break: break-all; }
+.badge {
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  font-size: 10.5px; font-weight: 650; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid transparent; line-height: 1.5;
+}
+.badge.ok { color: var(--good); background: var(--good-bg); border-color: color-mix(in srgb, var(--good) 26%, transparent); }
+.badge.partial { color: var(--warn); background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 28%, transparent); }
+.badge.limit { color: var(--bad); background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 26%, transparent); }
+.badge.unsafe { color: var(--purple); background: var(--purple-bg); border-color: color-mix(in srgb, var(--purple) 26%, transparent); }
+.badge.neutral { color: var(--muted); background: var(--card-2); border-color: var(--border); }
+.group-block { margin-top: 24px; }
+.group-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.group-title h3 { font-size: 16px; font-weight: 700; }
+.group-title p { font-size: 12.5px; color: var(--muted); }
+
+/* Callouts and lists */
+.callout {
+  background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--accent);
+  border-radius: 12px; padding: 14px 16px; margin-top: 14px;
+}
+.callout.warn { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn-bg) 45%, var(--panel)); }
+.callout h4 { font-size: 13.5px; margin-bottom: 4px; }
+.callout p, .callout li { font-size: 12.8px; color: var(--muted); }
+.callout ul { margin-top: 6px; }
+.limit-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.limit-item {
+  display: flex; gap: 10px; align-items: flex-start;
+  background: var(--card-2); border: 1px solid var(--border); border-radius: 11px; padding: 11px 13px;
+}
+.limit-item .li-marker { width: 7px; height: 7px; border-radius: 50%; margin-top: 7px; flex: none; background: var(--warn); }
+.limit-item.pending .li-marker { background: var(--bad); }
+.limit-item h4 { font-size: 12.8px; margin-bottom: 2px; }
+.limit-item p { font-size: 12px; color: var(--muted); line-height: 1.55; }
+.check-list { list-style: none; padding: 0; display: grid; gap: 7px; }
+.check-list li { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; color: var(--muted); margin: 0; }
+.check-list li::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--good); margin-top: 7px; flex: none; }
+.split-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.panel-card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow-soft); }
+.panel-card h3 { font-size: 15.5px; margin-bottom: 10px; }
+
+/* Layer diagram */
+.diagram-card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 18px;
+  box-shadow: var(--shadow-soft); overflow: hidden;
+}
+.diagram-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  padding: 14px 18px; border-bottom: 1px solid var(--border);
+}
+.diagram-head h3 { font-size: 15px; }
+.diagram-head p { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+.diagram-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.zoom-controls { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 9px; padding: 3px; background: var(--card-2); }
+.zoom-btn {
+  width: 28px; height: 26px; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 6px; background: transparent; cursor: pointer; font-size: 15px; color: var(--text);
+}
+.zoom-btn:hover { background: var(--accent-soft); color: var(--accent); }
+.zoom-readout { min-width: 44px; text-align: center; font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; }
+.zoom-reset { width: auto; padding: 0 8px; font-size: 11.5px; }
+.zoom-viewport {
+  position: relative; overflow: hidden; touch-action: pan-y;
+  background:
+    linear-gradient(var(--border) 1px, transparent 1px) 0 0 / 100% 100%,
+    var(--card-2);
+  cursor: grab;
+}
+.zoom-viewport.dragging { cursor: grabbing; }
+.zoom-viewport.pannable { touch-action: none; }
+.zoom-content { transform-origin: 0 0; width: 100%; will-change: transform; }
+.layer-viewport { padding: 10px; }
+.layer-svg { display: block; width: 100%; height: auto; border-radius: 12px; user-select: none; }
+.layer-svg .layer-bg { stroke: var(--border); stroke-width: 1.2; }
+.layer-svg .layer-group[data-layer="user"] .layer-bg { fill: var(--layer-user); }
+.layer-svg .layer-group[data-layer="kernel"] .layer-bg { fill: var(--layer-kernel); }
+.layer-svg .layer-group[data-layer="crates"] .layer-bg { fill: var(--layer-crates); }
+.layer-svg .layer-group[data-layer="ostd"] .layer-bg { fill: var(--layer-ostd); }
+.layer-svg .layer-group[data-layer="hal"] .layer-bg { fill: var(--layer-hal); }
+.layer-svg .layer-group[data-layer="hw"] .layer-bg { fill: var(--layer-hw); }
+.layer-svg .layer-bg-hal { stroke: color-mix(in srgb, var(--bad) 40%, var(--border)); stroke-dasharray: 6 5; }
+.layer-svg .layer-title { font-size: 12px; font-weight: 700; fill: var(--text); letter-spacing: .01em; }
+.layer-svg .layer-title .muted-title { fill: var(--muted); font-weight: 500; }
+.layer-svg .layer-footer { font-size: 12px; fill: var(--muted); }
+.layer-svg .gap-label { font-size: 12px; fill: var(--faint); text-anchor: middle; letter-spacing: .02em; }
+.layer-svg .dia-node { cursor: pointer; }
+.layer-svg .dia-node rect { fill: var(--node-bg); stroke: var(--node-stroke); stroke-width: 1.2; transition: stroke .15s, filter .15s; }
+.layer-svg .dia-node:hover rect, .layer-svg .dia-node:focus-visible rect { stroke: var(--accent); stroke-width: 2.2; filter: drop-shadow(0 2px 5px rgba(37, 99, 235, .2)); }
+.layer-svg .dia-node:focus { outline: none; }
+.layer-svg .dia-node .nt { font-size: 13px; font-weight: 680; fill: var(--text); }
+.layer-svg .dia-node .ns { font-size: 10.4px; fill: var(--muted); }
+.layer-svg .dia-node.accent-unsafe rect { stroke: color-mix(in srgb, var(--bad) 42%, var(--node-stroke)); }
+.layer-svg .dia-node.accent-good rect { stroke: color-mix(in srgb, var(--good) 34%, var(--node-stroke)); }
+.layer-svg.focus-mode .layer-group:not(.focused) { opacity: .16; filter: saturate(.5); }
+.layer-svg.hide-others .layer-group:not(.focused) { display: none; }
+.layer-svg .layer-group, .layer-svg .dia-node { transition: opacity .2s ease; }
+.layer-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 14px 0 12px; }
+.chip {
+  appearance: none; border: 1px solid var(--border); background: var(--panel); color: var(--muted);
+  border-radius: 999px; padding: 6px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; box-shadow: var(--shadow-soft);
+}
+.chip:hover { color: var(--text); border-color: var(--border-strong); }
+.chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip .chip-count { font-size: 10.5px; opacity: .78; font-weight: 600; }
+.toggle-label { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); cursor: pointer; padding: 4px 2px; }
+.toggle-label input { accent-color: var(--accent); width: 15px; height: 15px; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px 18px; margin: 12px 0 0; color: var(--muted); font-size: 12px; }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { width: 10px; height: 10px; border-radius: 3px; border: 1px solid var(--border-strong); display: inline-block; }
+.swatch-user { background: var(--layer-user); }
+.swatch-kernel { background: var(--layer-kernel); }
+.swatch-crates { background: var(--layer-crates); }
+.swatch-ostd { background: var(--layer-ostd); }
+.swatch-hal { background: var(--layer-hal); }
+.swatch-hw { background: var(--layer-hw); }
+.diagram-note { font-size: 12.5px; color: var(--muted); margin-top: 12px; }
+
+/* Flows */
+.flow-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.flow-panel[hidden] { display: none; }
+.flow-canvas {
+  display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px;
+  padding: 18px; background: var(--card-2); border-radius: 12px;
+  min-height: 150px;
+}
+.flow-step-wrap { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; }
+.flow-step {
+  appearance: none; width: 190px; min-height: 100px; text-align: left; cursor: pointer;
+  display: flex; flex-direction: column; gap: 4px;
+  background: var(--node-bg); border: 1px solid var(--node-stroke); border-radius: 12px;
+  padding: 11px 12px; color: var(--text); transition: border-color .15s, box-shadow .15s, transform .15s;
+  position: relative;
+}
+.flow-step:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: var(--shadow-soft); }
+.flow-step.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-soft); }
+.flow-step .step-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.flow-step .step-index { font-family: ui-monospace, monospace; font-size: 10.5px; font-weight: 700; color: var(--accent); background: var(--accent-soft); padding: 1px 6px; border-radius: 5px; }
+.flow-step .step-title { font-size: 13px; font-weight: 680; line-height: 1.35; }
+.flow-step .step-sub { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+.flow-step .step-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); flex: none; }
+.flow-step.active .step-dot { background: var(--accent); }
+.flow-arrow { color: var(--faint); font-size: 16px; line-height: 1; user-select: none; }
+.flow-detail {
+  border-top: 1px solid var(--border); padding: 16px 18px 18px;
+  background: var(--panel);
+}
+.flow-detail .fd-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.flow-detail h4 { font-size: 15px; }
+.flow-detail .fd-text { font-size: 13px; color: var(--muted); max-width: 900px; }
+.flow-detail .fd-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.flow-detail .fd-files code, .file-list code {
+  background: var(--code-bg); color: var(--code-text); padding: 2px 7px; border-radius: 5px;
+  font-size: 11.5px; overflow-wrap: anywhere;
+}
+.flow-detail .fd-note { margin-top: 10px; font-size: 12.5px; color: var(--warn); background: var(--warn-bg); border-radius: 8px; padding: 8px 11px; }
+.flow-detail .fd-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.mini-btn {
+  appearance: none; border: 1px solid var(--border); background: var(--card-2); color: var(--text);
+  border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.mini-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.mini-btn:disabled { opacity: .45; cursor: not-allowed; }
+.mini-btn.accent { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* Syscalls */
+.sys-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 16px; }
+.sys-chain .chain-label { font-size: 12px; color: var(--muted); margin-right: 4px; }
+.sys-chain button {
+  appearance: none; border: 1px solid var(--border); background: var(--panel); border-radius: 9px;
+  padding: 5px 10px; font-size: 12.5px; font-weight: 650; cursor: pointer; color: var(--text);
+  box-shadow: var(--shadow-soft);
+}
+.sys-chain button:hover { border-color: var(--accent); color: var(--accent); }
+.sys-chain button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.sys-chain button.active:hover { color: #fff; }
+.sys-chain button.zero { color: var(--faint); }
+.sys-chain .chain-arrow { color: var(--faint); font-size: 13px; }
+.sys-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
+.filter-input {
+  flex: 1 1 220px; max-width: 360px; padding: 8px 12px; border-radius: 9px;
+  border: 1px solid var(--border); background: var(--panel); color: var(--text); font-size: 13px;
+}
+.sys-count { font-size: 12.5px; color: var(--muted); margin-left: auto; }
+.sys-group {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+  margin-bottom: 12px; overflow: hidden; box-shadow: var(--shadow-soft);
+}
+.sys-group[hidden] { display: none; }
+.sys-group summary {
+  list-style: none; cursor: pointer; padding: 13px 16px;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  background: var(--card-2); border-bottom: 1px solid transparent;
+}
+.sys-group[open] summary { border-bottom-color: var(--border); }
+.sys-group summary::-webkit-details-marker { display: none; }
+.sys-group summary .caret { color: var(--muted); transition: transform .15s; width: 12px; display: inline-block; }
+.sys-group[open] summary .caret { transform: rotate(90deg); }
+.sys-group summary .sg-title { font-size: 14px; font-weight: 700; }
+.sys-group summary .sg-desc { font-size: 12px; color: var(--muted); flex: 1 1 260px; }
+.sys-group summary .sg-count { font-size: 11px; color: var(--muted); border: 1px solid var(--border); padding: 1px 8px; border-radius: 999px; }
+.sys-group summary .sg-node {
+  appearance: none; border: 1px solid var(--border); background: var(--panel); color: var(--accent);
+  border-radius: 7px; padding: 3px 8px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.sys-group summary .sg-node:hover { border-color: var(--accent); }
+.sys-chips { display: flex; flex-wrap: wrap; gap: 7px; padding: 14px 16px 16px; }
+.sys-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px;
+  background: var(--card-2); border: 1px solid var(--border); border-radius: 8px;
+  font-size: 12px; color: var(--text);
+}
+.sys-chip[hidden] { display: none; }
+.sys-chip .sc-name { font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace; font-weight: 600; }
+.sys-chip .sc-num { font-family: ui-monospace, monospace; font-size: 10.5px; color: var(--muted); }
+.sys-chip .sc-flag { font-size: 10px; color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); border-radius: 5px; padding: 0 4px; }
+.empty-state { padding: 22px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--border-strong); border-radius: 12px; }
+
+/* Build / tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 13px; background: var(--panel); box-shadow: var(--shadow-soft); }
+table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
+th, td { text-align: left; padding: 10px 13px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-size: 11.5px; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); background: var(--card-2); font-weight: 700; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; white-space: nowrap; }
+.crate-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); }
+.crate-card {
+  text-align: left; background: var(--panel); border: 1px solid var(--border); border-radius: 13px;
+  padding: 14px 16px; cursor: pointer; box-shadow: var(--shadow-soft); color: var(--text);
+  transition: border-color .15s, transform .15s, box-shadow .15s;
+}
+.crate-card:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: var(--shadow); }
+.crate-card .crate-title { display: block; font-size: 14px; font-weight: 700; margin-bottom: 4px; }
+.crate-card .crate-desc { display: block; font-size: 12.3px; color: var(--muted); }
+.dep-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.dep { font-size: 10.8px; padding: 2px 7px; border-radius: 6px; background: var(--card-2); border: 1px solid var(--border); color: var(--muted); font-family: ui-monospace, monospace; }
+.artifact-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.artifact {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 14px 16px; box-shadow: var(--shadow-soft);
+}
+.artifact .art-path { font-family: ui-monospace, monospace; font-size: 12.5px; font-weight: 700; color: var(--accent); }
+.artifact p { font-size: 12.3px; color: var(--muted); margin-top: 5px; }
+
+/* Drawer */
+.drawer-backdrop {
+  position: fixed; inset: 0; background: rgba(7, 13, 25, .48); z-index: 90;
+  opacity: 0; visibility: hidden; transition: opacity .2s ease, visibility .2s ease;
+  backdrop-filter: blur(2px);
+}
+.drawer-backdrop.open { opacity: 1; visibility: visible; }
+.drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; width: min(520px, 94vw); z-index: 100;
+  background: var(--panel); border-left: 1px solid var(--border);
+  box-shadow: -18px 0 44px rgba(0, 0, 0, .22);
+  transform: translateX(102%); transition: transform .24s cubic-bezier(.2, .75, .25, 1);
+  display: flex; flex-direction: column;
+}
+.drawer.open { transform: translateX(0); }
+.drawer-header {
+  padding: 18px 20px 14px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+}
+.drawer-header h2 { font-size: 18px; font-weight: 750; }
+.drawer-header .drawer-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.drawer-close {
+  width: 32px; height: 32px; flex: none; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--card-2); cursor: pointer; font-size: 18px; line-height: 1; color: var(--muted);
+}
+.drawer-close:hover { color: var(--text); border-color: var(--border-strong); }
+.drawer-body { padding: 18px 20px 30px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+.drawer-body h3 { font-size: 12px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+.drawer-summary { font-size: 13.5px; color: var(--text); line-height: 1.65; }
+.drawer-body ul { font-size: 13px; color: var(--muted); }
+.drawer-body li { margin-top: 5px; }
+.file-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.drawer-note {
+  background: var(--card-2); border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px;
+  font-size: 12.5px; color: var(--muted);
+}
+.drawer-note.limit { background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 28%, var(--border)); }
+.drawer-note.limit h3 { color: var(--warn); }
+
+/* Footer */
+.site-footer { border-top: 1px solid var(--border); padding: 22px 0 30px; color: var(--muted); font-size: 12.5px; }
+.footer-inner { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: center; }
+.footer-links { display: flex; gap: 14px; flex-wrap: wrap; }
+
+/* Responsive */
+@media (max-width: 980px) {
+  .hero { grid-template-columns: 1fr; }
+  .split-2 { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .brand .subtitle { display: none; }
+}
+@media (max-width: 760px) {
+  .wrap, .header-inner, .tabs { padding-left: 16px; padding-right: 16px; }
+  .header-inner { flex-wrap: wrap; padding-top: 10px; gap: 10px; }
+  .header-actions { display: contents; }
+  .search-wrap { width: 100%; flex: 1 1 100%; order: 3; }
+  .flow-step { width: 170px; }
+  .layer-viewport { padding: 4px; }
+  .diagram-head { padding: 12px 14px; }
+  main { padding-top: 20px; }
+  .hero-copy h2 { font-size: 28px; }
+  .mini-layer .ml-sub { display: none; }
+}
+@media (max-width: 520px) {
+  .stats { grid-template-columns: 1fr 1fr; }
+  .grid { grid-template-columns: 1fr; }
+  .cards-2 { grid-template-columns: 1fr; }
+  .tabs { padding-left: 10px; padding-right: 10px; }
+  .tab { padding: 8px 10px 10px; font-size: 12.5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">跳到主要内容</a>
+
+<header class="site-header">
+  <div class="header-inner">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+        <defs>
+          <linearGradient id="logoGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#2563eb"/>
+            <stop offset="1" stop-color="#0891b2"/>
+          </linearGradient>
+        </defs>
+        <rect width="48" height="48" rx="12" fill="url(#logoGrad)"/>
+        <path d="M24 8 39 17 24 26 9 17Z" fill="#fff" opacity=".95"/>
+        <path d="M9 24 24 33 39 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" opacity=".82"/>
+        <path d="M9 31 24 40 39 31" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>
+      </svg>
+      <div>
+        <h1>sparkle 架构可视化</h1>
+        <div class="subtitle">框内核（framekernel）模块组织、内存协议与关键流程</div>
+      </div>
+    </div>
+    <div class="header-actions">
+      <div class="search-wrap" id="searchWrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"/><path d="m20 20-3.4-3.4"/>
+        </svg>
+        <input id="globalSearch" class="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索模块、文件、系统调用…" aria-label="搜索模块、文件与系统调用" aria-controls="searchResults" aria-expanded="false">
+        <div id="searchResults" class="search-results" hidden role="listbox" aria-label="搜索结果"></div>
+      </div>
+      <button id="themeToggle" class="theme-btn" type="button" aria-label="切换深浅主题">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <span id="themeLabel">深色</span>
+      </button>
+    </div>
+  </div>
+  <nav class="tabs" aria-label="架构视图导航">
+    <button class="tab active" type="button" data-tab="overview">总览</button>
+    <button class="tab" type="button" data-tab="layers">分层架构</button>
+    <button class="tab" type="button" data-tab="ostd">ostd 模块</button>
+    <button class="tab" type="button" data-tab="kernel">kernel 模块</button>
+    <button class="tab" type="button" data-tab="flows">关键流程</button>
+    <button class="tab" type="button" data-tab="syscalls">系统调用</button>
+    <button class="tab" type="button" data-tab="build">构建与测试</button>
+  </nav>
+</header>
+
+<main id="main">
+  <div class="wrap">
+    <!-- ===================== Overview ===================== -->
+    <section class="tab-panel active" id="panel-overview" aria-labelledby="overview-title">
+      <div class="hero">
+        <div class="hero-copy">
+          <div class="eyebrow">sparkle · framekernel architecture</div>
+          <h2 id="overview-title">一个用<span class="grad">安全 Rust</span>组织起来的<br>类 Linux 框内核</h2>
+          <p>sparkle 面向 QEMU <code>virt</code> 上的 riscv64 与 loongarch64：硬件与内存相关的 <code>unsafe</code> 集中在 <code>ostd</code>，内核主体 <code>kernel/</code> 只通过安全接口访问底层资源。内核挂载只读 EXT4、在内存 overlay 上提供可写 VFS，由内嵌用户态 <code>/init</code> 发现并串行执行官方测试组，完成后主动关机。</p>
+          <div class="hero-actions">
+            <button class="btn primary" type="button" data-goto="layers">浏览分层架构
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </button>
+            <button class="btn" type="button" data-goto="flows">查看关键流程</button>
+            <button class="btn" type="button" data-goto="syscalls">系统调用分派</button>
+          </div>
+        </div>
+        <div class="hero-diagram" aria-label="分层速览">
+          <div class="hd-title"><span>分层速览</span><span>点击跳转并聚焦</span></div>
+          <div class="mini-stack">
+            <button class="mini-layer l-user" type="button" data-goto="layers" data-goto-focus="user"><span class="ml-tag">用户态</span><span class="ml-name">/init 测试驱动 · busybox / 测例</span><span class="ml-sub">U-mode / PLV3</span></button>
+            <button class="mini-layer l-kernel" type="button" data-goto="layers" data-goto-focus="kernel"><span class="ml-tag">kernel</span><span class="ml-name">安全 Rust 内核子系统</span><span class="ml-sub">driver · fs · task · net · mm</span></button>
+            <button class="mini-layer l-crates" type="button" data-goto="layers" data-goto-focus="crates"><span class="ml-tag">crates</span><span class="ml-name">virtio · console · syscall-macros · tests</span><span class="ml-sub">独立依赖方向</span></button>
+            <button class="mini-layer l-ostd" type="button" data-goto="layers" data-goto-focus="ostd"><span class="ml-tag">ostd</span><span class="ml-name">安全接口：mm · hal · sync · alloc · dma</span><span class="ml-sub">全部 unsafe 所在层</span></button>
+            <button class="mini-layer l-hal" type="button" data-goto="layers" data-goto-focus="hal"><span class="ml-tag">HAL</span><span class="ml-name">riscv64 / loongarch64 特权核心</span><span class="ml-sub">TrapFrame · paging · signal · timer</span></button>
+            <button class="mini-layer l-hw" type="button" data-goto="layers" data-goto-focus="hw"><span class="ml-tag">硬件</span><span class="ml-name">QEMU virt · virtio-blk / net · UART</span><span class="ml-sub">SBI / ACPI 关机</span></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><div class="num">2</div><div class="label">目标架构：riscv64 · loongarch64</div></div>
+        <div class="stat"><div class="num">6</div><div class="label">workspace crate：ostd / kernel / virtio / console / syscall-macros / tests</div></div>
+        <div class="stat"><div class="num">106</div><div class="label">已注册独立编号系统调用（7 个子系统 API 模块）</div></div>
+        <div class="stat"><div class="num">128<small>MiB</small></div><div class="label">默认物理页池；内容页帧锁表容量与之匹配</div></div>
+      </div>
+
+      <div class="sub-head"><h3>设计原则</h3><span class="hint">与 doc/architecture.md 一致</span></div>
+      <div class="cards cards-5">
+        <div class="info-card"><h4>框内核边界</h4><p><code>ostd/</code> 封装启动、架构相关代码、硬件访问与全部 <code>unsafe</code>；<code>kernel/</code> 及后续组件只使用安全 Rust。</p></div>
+        <div class="info-card"><h4>no_std · no_main</h4><p>内核与库均为 <code>no_std</code>；入口符号 <code>_start</code> 位于 <code>ostd</code> 的 <code>global_asm!</code>，初始化栈后调用 <code>kernel_main</code>。</p></div>
+        <div class="info-card"><h4>双架构 · 单入口</h4><p>riscv64（OpenSBI S-mode / Sv39）与 loongarch64（直接加载 ELF / 四级页表）共用 <code>kernel_main</code> 与同一套内核策略。</p></div>
+        <div class="info-card"><h4>离线 · vendored</h4><p>第三方依赖以源码形式位于 <code>vendor/</code>；评测 clone 过滤隐藏文件后由 <code>vendor-hidden.tar</code> 恢复。<code>virtio</code> 不依赖 <code>ostd</code>。</p></div>
+        <div class="info-card"><h4>单 hart 协作调度</h4><p>用户进程在系统调用边界切换，不依赖时钟中断抢占；空闲等待通过忙等实现。官方 QEMU 默认 <code>-smp 1</code>。</p></div>
+      </div>
+
+      <div class="sub-head"><h3>组件地图</h3><span class="hint">点击查看职责、文件与边界</span></div>
+      <div class="grid" id="componentGrid"></div>
+
+      <div class="sub-head"><h3>当前实现与已知限制</h3><span class="hint">声明式状态摘要</span></div>
+      <div class="split-2">
+        <div class="panel-card">
+          <h3>已实现能力</h3>
+          <ul class="check-list">
+            <li>双架构启动、串口输出、主动关机（riscv64 SBI SRST / loongarch64 ACPI GED S5）、时间计数与用户态进入；</li>
+            <li>内核堆、物理页池、单页帧缓存与静态 DMA 池可构建期配置；页表页锁、内容页帧锁表与 <code>FrameTracker</code> RAII 所有权；</li>
+            <li>需求分页匿名 <code>mmap</code>、<code>brk</code> / <code>munmap</code> / <code>mprotect</code> / <code>MAP_FIXED</code>、TLB 刷新、COW 只读保护与 <code>fork</code>；</li>
+            <li><code>TaskManager</code> 协作调度、<code>clone</code> 线程共享地址空间与生命周期、<code>execve</code>（shebang 与单个 ELF 解释器）、<code>wait4</code>、定时阻塞、<code>futex</code>、有界管道与 <code>socketpair</code>；</li>
+            <li>进程内 loopback IPv4/IPv6 TCP/UDP socket 栈，官方 <code>iperf</code> 测例 6/6 通过；</li>
+            <li>EXT4 只读挂载 + 内存 <code>Ext4Overlay</code>、<code>RootFs</code> / <code>ProcFs</code> / <code>DevFs</code>、<code>/tmp</code>、<code>O_TRUNC</code>、<code>O_TMPFILE</code> 与内嵌 <code>/init</code> 测试驱动；</li>
+            <li>virtio-blk 的 MMIO（riscv64）与 PCI（loongarch64）驱动；virtio-net 设备探测、特性协商、收发队列配置与 MAC 读取基础；</li>
+            <li>自测与官方流程：页分配器自测、frame-lock/COW 回归、块设备正确性与 EXT4 smoke；<code>basic</code>、<code>busybox</code>、<code>lua</code> 测试组由 <code>official-test</code> 覆盖，<code>libcbench</code> 通过。</li>
+          </ul>
+        </div>
+        <div>
+          <div class="limit-grid">
+            <div class="limit-item pending"><span class="li-marker"></span><div><h4>信号与定时器内核投递待接入</h4><p>HAL 已提供 <code>rt_sigframe</code> 编解码（riscv64 1088 B / loongarch64 576 B）、sigreturn trampoline 与定时器中断原语；内核仍无真实信号投递与时钟抢占调度，<code>RtSig*</code> 为兼容占位，依赖 <code>SIGALRM</code> 的 <code>netperf</code> 测例受阻。</p></div></div>
+            <div class="limit-item"><span class="li-marker"></span><div><h4>单 hart 协作调度</h4><p>无 SMP 与时钟中断抢占；空闲等待通过 <code>busy_wait_ms</code>，调度参数/优先级/亲和性设置不改变运行队列行为。</p></div></div>
+            <div class="limit-item"><span class="li-marker"></span><div><h4>进程与凭证兼容占位</h4><p>所有进程视为 uid/gid 0；<code>setsid</code> 返回当前 pid；<code>exit_group</code> 与单任务 <code>exit</code> 共用路径；线程退出不参与 <code>wait4</code>。</p></div></div>
+            <div class="limit-item"><span class="li-marker"></span><div><h4>未链接文件兼容捷径</h4><p>文件描述符按路径而非 inode 引用建模：对已解除链接文件执行 <code>ftruncate</code> 返回成功但不改内容；<code>mmap</code> 该 fd 且路径不存在时回退匿名零页映射。</p></div></div>
+            <div class="limit-item"><span class="li-marker"></span><div><h4>存储写入仅留在内存 overlay</h4><p>不回写块设备，重启丢失；<code>fsync</code>/<code>fdatasync</code> 不落盘；<code>mount</code>/<code>umount2</code> 只校验目录；<code>statfs</code> 返回固定值；<code>/dev/urandom</code> 为 xorshift 伪随机源。</p></div></div>
+            <div class="limit-item"><span class="li-marker"></span><div><h4>虚存边界</h4><p>文件映射急切复制全部内容；不支持 <code>MAP_SHARED</code> 写回、swap、文件按需缺页或 <code>mremap</code>；<code>brk</code> 缩小不解除已映射页。</p></div></div>
+            <div class="limit-item"><span class="li-marker"></span><div><h4>loopback 网络边界</h4><p>仅进程内 IPv4/IPv6 TCP/UDP，无 ICMP、raw socket、路由或网卡收发；<code>pselect6</code> 对非 socket fd 直接视为就绪；socket 选项为常见子集。</p></div></div>
+            <div class="limit-item pending"><span class="li-marker"></span><div><h4>virtio-net 未接入网络栈</h4><p><code>probe_net()</code> 完成设备探测、特性协商（MAC/STATUS/VERSION_1）、收发队列配置与 MAC 读取；不执行包收发，也未接入 <code>kernel/src/net</code>。</p></div></div>
+            <div class="limit-item"><span class="li-marker"></span><div><h4>ELF 与平台边界</h4><p>ELF 使用固定装载基址与单个 <code>PT_INTERP</code> 解释器；路径上限 256 字节、argv 上限 32 项；无形式化验证；host 目标仅为桩实现。</p></div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== Layers ===================== -->
+    <section class="tab-panel" id="panel-layers" aria-labelledby="layers-title" hidden>
+      <div class="section-head">
+        <div class="eyebrow">Layering</div>
+        <h2 id="layers-title">框内核分层与组件依赖</h2>
+        <p class="lead">从上到下：用户态经系统调用 ABI 进入安全 Rust 内核；内核只通过 <code>ostd</code> 的安全接口访问硬件；全部 <code>unsafe</code> 与架构差异集中在 HAL 特权核心。点击任意节点查看职责、文件与边界；使用聚焦按钮或“仅显示聚焦层”隔离查看单层。</p>
+      </div>
+
+      <div class="layer-toolbar" aria-label="层聚焦">
+        <span class="hint" style="font-size:12.5px;color:var(--muted)">聚焦层：</span>
+        <button class="chip active" type="button" data-focus-layer="all">全部</button>
+        <button class="chip" type="button" data-focus-layer="user">用户态</button>
+        <button class="chip" type="button" data-focus-layer="kernel">kernel 安全 Rust</button>
+        <button class="chip" type="button" data-focus-layer="crates">周边 crate</button>
+        <button class="chip" type="button" data-focus-layer="ostd">ostd 安全接口</button>
+        <button class="chip" type="button" data-focus-layer="hal">HAL 特权核心</button>
+        <button class="chip" type="button" data-focus-layer="hw">QEMU 硬件</button>
+        <label class="toggle-label"><input type="checkbox" id="hideOtherLayers">仅显示聚焦层</label>
+      </div>
+
+      <article class="diagram-card" data-zoomable>
+        <div class="diagram-head">
+          <div>
+            <h3>sparkle 分层组织图</h3>
+            <p>拖拽平移、使用控件缩放；点击节点打开详情抽屉。</p>
+          </div>
+          <div class="diagram-tools">
+            <div class="zoom-controls" role="group" aria-label="缩放图表">
+              <button class="zoom-btn" type="button" data-zoom="out" aria-label="缩小">−</button>
+              <span class="zoom-readout" data-zoom-readout>100%</span>
+              <button class="zoom-btn" type="button" data-zoom="in" aria-label="放大">+</button>
+              <button class="zoom-btn zoom-reset" type="button" data-zoom="reset">重置</button>
+            </div>
+          </div>
+        </div>
+        <div class="zoom-viewport layer-viewport">
+          <div class="zoom-content">
+            <svg id="layerSvg" class="layer-svg" viewBox="0 0 1200 964" role="group" aria-label="sparkle 框内核分层组织图">
+              <!-- User layer -->
+              <g class="layer-group" data-layer="user">
+                <rect class="layer-bg" x="20" y="14" width="1160" height="96" rx="16"/>
+                <text class="layer-title" x="38" y="33">用户态 <tspan class="muted-title">· U-mode / PLV3</tspan></text>
+                <g class="dia-node" data-node="user-init" tabindex="0" role="button" aria-label="用户态 /init 测试驱动">
+                  <rect x="45" y="42" width="250" height="54" rx="10"/>
+                  <text class="nt" x="170" y="64" text-anchor="middle">/init 测试驱动</text>
+                  <text class="ns" x="170" y="82" text-anchor="middle">发现测试组 · clone/execve · 输出标记</text>
+                </g>
+                <g class="dia-node" data-node="user-prog" tabindex="0" role="button" aria-label="用户程序与测例">
+                  <rect x="310" y="42" width="250" height="54" rx="10"/>
+                  <text class="nt" x="435" y="64" text-anchor="middle">用户程序与测例</text>
+                  <text class="ns" x="435" y="82" text-anchor="middle">busybox · 官方测例 · hello.S</text>
+                </g>
+                <g class="dia-node" data-node="syscall-abi" tabindex="0" role="button" aria-label="系统调用 ABI 与 TrapFrame">
+                  <rect x="575" y="42" width="260" height="54" rx="10"/>
+                  <text class="nt" x="705" y="64" text-anchor="middle">系统调用 ABI · TrapFrame</text>
+                  <text class="ns" x="705" y="82" text-anchor="middle">ecall / syscall 0 · 共享寄存器布局</text>
+                </g>
+                <g class="dia-node" data-node="tests-crate" tabindex="0" role="button" aria-label="构建期嵌入的 /init">
+                  <rect x="850" y="42" width="305" height="54" rx="10"/>
+                  <text class="nt" x="1002" y="64" text-anchor="middle">构建期嵌入的 /init</text>
+                  <text class="ns" x="1002" y="82" text-anchor="middle">tests/user/init.c + init_start.S → sparkle-init</text>
+                </g>
+              </g>
+              <text class="gap-label" x="600" y="124">↓ 系统调用 ABI / trap 与返回（用户态 ↔ 内核边界） ↑</text>
+
+              <!-- Kernel layer -->
+              <g class="layer-group" data-layer="kernel">
+                <rect class="layer-bg" x="20" y="134" width="1160" height="198" rx="16"/>
+                <text class="layer-title" x="38" y="154">kernel/ <tspan class="muted-title">· no_std 安全 Rust（禁止 unsafe）</tspan></text>
+                <g class="dia-node" data-node="kernel-trap" tabindex="0" role="button" aria-label="trap 系统调用入口">
+                  <rect x="45" y="166" width="180" height="64" rx="10"/>
+                  <text class="nt" x="135" y="188" text-anchor="middle">trap · 系统调用入口</text>
+                  <text class="ns" x="135" y="205" text-anchor="middle">__sparkle_trap_rust</text>
+                  <text class="ns" x="135" y="220" text-anchor="middle">页故障 · 分派 · 调度</text>
+                </g>
+                <g class="dia-node" data-node="kernel-driver" tabindex="0" role="button" aria-label="driver virtio">
+                  <rect x="245" y="166" width="190" height="64" rx="10"/>
+                  <text class="nt" x="340" y="188" text-anchor="middle">driver / virtio</text>
+                  <text class="ns" x="340" y="205" text-anchor="middle">MMIO / PCI · DMA 适配</text>
+                  <text class="ns" x="340" y="220" text-anchor="middle">probe_block · probe_net</text>
+                </g>
+                <g class="dia-node" data-node="kernel-fs" tabindex="0" role="button" aria-label="fs VFS 与文件系统">
+                  <rect x="455" y="166" width="210" height="64" rx="10"/>
+                  <text class="nt" x="560" y="188" text-anchor="middle">fs · VFS 与文件系统</text>
+                  <text class="ns" x="560" y="205" text-anchor="middle">Ext4Overlay · MemVfs · RootFs</text>
+                  <text class="ns" x="560" y="220" text-anchor="middle">ProcFs · DevFs · ext4-view</text>
+                </g>
+                <g class="dia-node" data-node="kernel-task" tabindex="0" role="button" aria-label="task 进程与调度">
+                  <rect x="685" y="166" width="210" height="64" rx="10"/>
+                  <text class="nt" x="790" y="188" text-anchor="middle">task · 进程与调度</text>
+                  <text class="ns" x="790" y="205" text-anchor="middle">TaskManager · Process · SharedSpace</text>
+                  <text class="ns" x="790" y="220" text-anchor="middle">ELF64 · clone/exec/mmap/wait</text>
+                </g>
+                <g class="dia-node" data-node="kernel-net" tabindex="0" role="button" aria-label="net loopback 网络栈">
+                  <rect x="915" y="166" width="200" height="64" rx="10"/>
+                  <text class="nt" x="1015" y="188" text-anchor="middle">net · loopback 网络栈</text>
+                  <text class="ns" x="1015" y="205" text-anchor="middle">IPv4/IPv6 TCP/UDP sockets</text>
+                  <text class="ns" x="1015" y="220" text-anchor="middle">pselect6 · 进程内队列</text>
+                </g>
+                <g class="dia-node" data-node="kernel-mm" tabindex="0" role="button" aria-label="mm 用户内存拷贝">
+                  <rect x="45" y="240" width="180" height="62" rx="10"/>
+                  <text class="nt" x="135" y="262" text-anchor="middle">mm · 用户内存拷贝</text>
+                  <text class="ns" x="135" y="279" text-anchor="middle">copy_from_user / to_user</text>
+                  <text class="ns" x="135" y="294" text-anchor="middle">经 SharedSpace 闭包访问</text>
+                </g>
+                <g class="dia-node" data-node="kernel-hal" tabindex="0" role="button" aria-label="hal 内核 facade">
+                  <rect x="245" y="240" width="190" height="62" rx="10"/>
+                  <text class="nt" x="340" y="262" text-anchor="middle">hal · 内核 facade</text>
+                  <text class="ns" x="340" y="279" text-anchor="middle">转发 ostd::hal</text>
+                  <text class="ns" x="340" y="294" text-anchor="middle">api.rs 无处理器</text>
+                </g>
+                <g class="dia-node" data-node="kernel-syscall" tabindex="0" role="button" aria-label="syscall 分派与 ABI">
+                  <rect x="455" y="240" width="210" height="62" rx="10"/>
+                  <text class="nt" x="560" y="262" text-anchor="middle">syscall · 分派与 ABI</text>
+                  <text class="ns" x="560" y="279" text-anchor="middle">SyscallArgs · Errno · dispatch</text>
+                  <text class="ns" x="560" y="294" text-anchor="middle">net→fs→mm→task→hal→sync→syscall</text>
+                </g>
+                <g class="dia-node" data-node="kernel-apis" tabindex="0" role="button" aria-label="子系统 api 模块">
+                  <rect x="685" y="240" width="210" height="62" rx="10"/>
+                  <text class="nt" x="790" y="262" text-anchor="middle">子系统 api.rs 模块</text>
+                  <text class="ns" x="790" y="279" text-anchor="middle">fs 37 · mm 4 · task 45</text>
+                  <text class="ns" x="790" y="294" text-anchor="middle">net 18 · sync 1 · syscall 1</text>
+                </g>
+                <g class="dia-node" data-node="kernel-logging-panic" tabindex="0" role="button" aria-label="logging 与 panic">
+                  <rect x="915" y="240" width="200" height="62" rx="10"/>
+                  <text class="nt" x="1015" y="262" text-anchor="middle">logging / panic</text>
+                  <text class="ns" x="1015" y="279" text-anchor="middle">log → console 输出</text>
+                  <text class="ns" x="1015" y="294" text-anchor="middle">panic 打印后 exit(1)</text>
+                </g>
+                <text class="layer-footer" x="45" y="321">kernel/ 为 no_std 安全 Rust；所有 unsafe 仅通过 ostd 安全接口间接使用；内核不依赖 tests 库。</text>
+              </g>
+              <text class="gap-label" x="600" y="348">kernel 与周边 crate 的依赖方向：virtio / syscall-macros 独立，console → ostd，tests → kernel</text>
+
+              <!-- Crates layer -->
+              <g class="layer-group" data-layer="crates">
+                <rect class="layer-bg" x="20" y="356" width="1160" height="102" rx="16"/>
+                <text class="layer-title" x="38" y="375">周边 crate <tspan class="muted-title">· 独立依赖方向</tspan></text>
+                <g class="dia-node" data-node="virtio-crate" tabindex="0" role="button" aria-label="virtio 独立 crate">
+                  <rect x="45" y="383" width="270" height="52" rx="10"/>
+                  <text class="nt" x="180" y="404" text-anchor="middle">virtio/ · 独立 no_std</text>
+                  <text class="ns" x="180" y="421" text-anchor="middle">Transport · DmaBuffer · VirtioBlk/Net</text>
+                </g>
+                <g class="dia-node" data-node="console-crate" tabindex="0" role="button" aria-label="console crate">
+                  <rect x="330" y="383" width="250" height="52" rx="10"/>
+                  <text class="nt" x="455" y="404" text-anchor="middle">console/ · sparkle-console</text>
+                  <text class="ns" x="455" y="421" text-anchor="middle">print!/println! → ostd::hal::console_write</text>
+                </g>
+                <g class="dia-node" data-node="syscall-macros" tabindex="0" role="button" aria-label="syscall-macros 过程宏">
+                  <rect x="595" y="383" width="260" height="52" rx="10"/>
+                  <text class="nt" x="725" y="404" text-anchor="middle">syscall-macros/ · 过程宏</text>
+                  <text class="ns" x="725" y="421" text-anchor="middle">#[syscall_api] / #[syscall(Name, Num)]</text>
+                </g>
+                <g class="dia-node" data-node="tests-crate" tabindex="0" role="button" aria-label="tests crate">
+                  <rect x="870" y="383" width="250" height="52" rx="10"/>
+                  <text class="nt" x="995" y="404" text-anchor="middle">tests/ · sparkle-tests</text>
+                  <text class="ns" x="995" y="421" text-anchor="middle">测试内核 + 用户态 /init 源码</text>
+                </g>
+                <text class="layer-footer" x="45" y="450">virtio 不依赖 ostd，由 kernel/driver 实现其 Transport；console 只依赖 ostd::hal；tests 链接 kernel 与 ostd 并构造独立测试内核。</text>
+              </g>
+              <text class="gap-label" x="600" y="474">安全接口层：kernel / console 调用 ostd 暴露的安全 API，不直接接触硬件或 unsafe</text>
+
+              <!-- ostd layer -->
+              <g class="layer-group" data-layer="ostd">
+                <rect class="layer-bg" x="20" y="482" width="1160" height="184" rx="16"/>
+                <text class="layer-title" x="38" y="501">ostd/ <tspan class="muted-title">· 安全接口（全部 unsafe 封装集中于此）</tspan></text>
+                <g class="dia-node" data-node="ostd-mm" tabindex="0" role="button" aria-label="ostd mm">
+                  <rect x="45" y="512" width="270" height="56" rx="10"/>
+                  <text class="nt" x="180" y="535" text-anchor="middle">mm · 物理页与地址空间</text>
+                  <text class="ns" x="180" y="552" text-anchor="middle">FrameTracker · frame_lock · AddressSpace</text>
+                </g>
+                <g class="dia-node" data-node="ostd-hal" tabindex="0" role="button" aria-label="ostd hal">
+                  <rect x="330" y="512" width="270" height="56" rx="10"/>
+                  <text class="nt" x="465" y="535" text-anchor="middle">hal · 硬件抽象接口</text>
+                  <text class="ns" x="465" y="552" text-anchor="middle">TrapFrame · paging · 平台、时间与信号</text>
+                </g>
+                <g class="dia-node" data-node="ostd-task" tabindex="0" role="button" aria-label="ostd task">
+                  <rect x="615" y="512" width="140" height="56" rx="10"/>
+                  <text class="nt" x="685" y="535" text-anchor="middle">task</text>
+                  <text class="ns" x="685" y="552" text-anchor="middle">enter_user 封装</text>
+                </g>
+                <g class="dia-node" data-node="ostd-sync" tabindex="0" role="button" aria-label="ostd sync">
+                  <rect x="770" y="512" width="150" height="56" rx="10"/>
+                  <text class="nt" x="845" y="535" text-anchor="middle">sync</text>
+                  <text class="ns" x="845" y="552" text-anchor="middle">RwLock · Mutex · SingleHart</text>
+                </g>
+                <g class="dia-node" data-node="ostd-alloc" tabindex="0" role="button" aria-label="ostd alloc">
+                  <rect x="935" y="512" width="120" height="56" rx="10"/>
+                  <text class="nt" x="995" y="535" text-anchor="middle">alloc</text>
+                  <text class="ns" x="995" y="552" text-anchor="middle">内核堆 facade</text>
+                </g>
+                <g class="dia-node" data-node="ostd-dma" tabindex="0" role="button" aria-label="ostd dma">
+                  <rect x="1070" y="512" width="85" height="56" rx="10"/>
+                  <text class="nt" x="1112" y="535" text-anchor="middle">dma</text>
+                  <text class="ns" x="1112" y="552" text-anchor="middle">静态 DMA 池</text>
+                </g>
+                <g class="dia-node" data-node="ostd-frame" tabindex="0" role="button" aria-label="FrameTracker 与单页缓存">
+                  <rect x="45" y="578" width="205" height="56" rx="10"/>
+                  <text class="nt" x="147" y="601" text-anchor="middle">FrameTracker + 缓存</text>
+                  <text class="ns" x="147" y="618" text-anchor="middle">RAII 物理页 · 单页缓存</text>
+                </g>
+                <g class="dia-node" data-node="ostd-frame-lock" tabindex="0" role="button" aria-label="frame_lock 内容页帧锁">
+                  <rect x="265" y="578" width="225" height="56" rx="10"/>
+                  <text class="nt" x="377" y="601" text-anchor="middle">frame_lock 内容页帧锁</text>
+                  <text class="ns" x="377" y="618" text-anchor="middle">按 PFN 直接索引的全局 RwLock 表</text>
+                </g>
+                <g class="dia-node" data-node="ostd-addrspace" tabindex="0" role="button" aria-label="address_space 与 PageTable">
+                  <rect x="505" y="578" width="230" height="56" rx="10"/>
+                  <text class="nt" x="620" y="601" text-anchor="middle">address_space 与 PageTable</text>
+                  <text class="ns" x="620" y="618" text-anchor="middle">闭包访问 · COW · 页表页锁</text>
+                </g>
+                <g class="dia-node" data-node="ostd-mmio" tabindex="0" role="button" aria-label="mmio">
+                  <rect x="750" y="578" width="150" height="56" rx="10"/>
+                  <text class="nt" x="825" y="601" text-anchor="middle">mmio</text>
+                  <text class="ns" x="825" y="618" text-anchor="middle">volatile MMIO 访问</text>
+                </g>
+                <g class="dia-node" data-node="ostd-config" tabindex="0" role="button" aria-label="config 构建期配置">
+                  <rect x="915" y="578" width="240" height="56" rx="10"/>
+                  <text class="nt" x="1035" y="601" text-anchor="middle">config.rs · 构建期配置</text>
+                  <text class="ns" x="1035" y="618" text-anchor="middle">SPARKLE_* 变量解析与默认值</text>
+                </g>
+                <text class="layer-footer" x="45" y="650">唯一允许 unsafe 的层；对外仅暴露安全接口。页表页锁保护页表页内容，内容页帧锁表保护用户内容页。</text>
+              </g>
+              <text class="gap-label" x="600" y="680">ostd::hal 将平台能力封装为安全接口；内核侧 trap 策略与硬件细节隔离</text>
+
+              <!-- HAL layer -->
+              <g class="layer-group" data-layer="hal">
+                <rect class="layer-bg layer-bg-hal" x="20" y="690" width="1160" height="184" rx="16"/>
+                <text class="layer-title" x="38" y="709">HAL 特权核心 <tspan class="muted-title">· unsafe 集中处 · 架构差异只在 ostd::hal 内部</tspan></text>
+                <g class="dia-node accent-unsafe" data-node="ostd-hal-riscv64" tabindex="0" role="button" aria-label="riscv64 HAL">
+                  <rect x="45" y="720" width="360" height="100" rx="12"/>
+                  <text class="nt" x="225" y="743" text-anchor="middle">riscv64 HAL</text>
+                  <text class="ns" x="225" y="762" text-anchor="middle">启动 _start · OpenSBI S-mode · Sv39 三级页表</text>
+                  <text class="ns" x="225" y="780" text-anchor="middle">TrapFrame + 32 KiB trap 栈 · rt_sigframe 1088 B</text>
+                  <text class="ns" x="225" y="798" text-anchor="middle">SBI SRST 关机 · 8 个 virtio-mmio 槽位 · SBI 定时器</text>
+                </g>
+                <g class="dia-node accent-unsafe" data-node="ostd-hal-loongarch64" tabindex="0" role="button" aria-label="loongarch64 HAL">
+                  <rect x="425" y="720" width="390" height="100" rx="12"/>
+                  <text class="nt" x="620" y="743" text-anchor="middle">loongarch64 HAL</text>
+                  <text class="ns" x="620" y="762" text-anchor="middle">启动 _start · 直接加载 ELF · 四级页表 + DMW0</text>
+                  <text class="ns" x="620" y="780" text-anchor="middle">TrapFrame + 32 KiB trap 栈 · rt_sigframe 576 B</text>
+                  <text class="ns" x="620" y="798" text-anchor="middle">ACPI GED S5 关机 · PCI ECAM/MMIO · TCFG 定时器</text>
+                </g>
+                <g class="dia-node accent-unsafe" data-node="ostd-hal-host" tabindex="0" role="button" aria-label="host 桩">
+                  <rect x="835" y="720" width="130" height="100" rx="12"/>
+                  <text class="nt" x="900" y="750" text-anchor="middle">host 桩</text>
+                  <text class="ns" x="900" y="770" text-anchor="middle">非裸机目标</text>
+                  <text class="ns" x="900" y="788" text-anchor="middle">USER_MODE</text>
+                  <text class="ns" x="900" y="804" text-anchor="middle">paging/trap stub</text>
+                </g>
+                <g class="dia-node accent-unsafe" data-node="ostd-linker" tabindex="0" role="button" aria-label="链接脚本">
+                  <rect x="980" y="720" width="175" height="100" rx="12"/>
+                  <text class="nt" x="1067" y="750" text-anchor="middle">linker/*.ld</text>
+                  <text class="ns" x="1067" y="770" text-anchor="middle">.text.entry 入口段</text>
+                  <text class="ns" x="1067" y="788" text-anchor="middle">64 KiB .stack</text>
+                  <text class="ns" x="1067" y="804" text-anchor="middle">__stack_top / .bss</text>
+                </g>
+                <text class="layer-footer" x="45" y="841">TrapFrame 布局与字段偏移是 ostd 与 kernel 的共享 ABI；trap 处理策略位于 kernel/src/trap.rs，架构入口汇编位于 HAL。</text>
+                <text class="layer-footer" x="45" y="859">rt_sigframe 编解码、sigreturn trampoline 与定时器中断使能/应答/编程原语已在 HAL 就绪；内核信号投递与定时调度尚未接入。</text>
+              </g>
+              <text class="gap-label" x="600" y="888">CSR / 页表 / MMIO / SBI / ACPI · QEMU virt 硬件与固件</text>
+
+              <!-- Hardware layer -->
+              <g class="layer-group" data-layer="hw">
+                <rect class="layer-bg" x="20" y="896" width="1160" height="58" rx="14"/>
+                <g class="dia-node" data-node="hw-rv64" tabindex="0" role="button" aria-label="riscv64 平台">
+                  <rect x="45" y="908" width="290" height="36" rx="9"/>
+                  <text class="nt" x="190" y="931" text-anchor="middle">riscv64 · QEMU virt / OpenSBI</text>
+                </g>
+                <g class="dia-node" data-node="hw-la64" tabindex="0" role="button" aria-label="loongarch64 平台">
+                  <rect x="350" y="908" width="300" height="36" rx="9"/>
+                  <text class="nt" x="500" y="931" text-anchor="middle">loongarch64 · QEMU virt 直接 ELF</text>
+                </g>
+                <g class="dia-node" data-node="hw-devices" tabindex="0" role="button" aria-label="virtio 设备">
+                  <rect x="665" y="908" width="235" height="36" rx="9"/>
+                  <text class="nt" x="782" y="931" text-anchor="middle">virtio-blk / virtio-net</text>
+                </g>
+                <g class="dia-node" data-node="hw-platform" tabindex="0" role="button" aria-label="平台外设与关机">
+                  <rect x="915" y="908" width="240" height="36" rx="9"/>
+                  <text class="nt" x="1035" y="931" text-anchor="middle">UART · 时钟 · SBI / ACPI 关机</text>
+                </g>
+              </g>
+            </svg>
+          </div>
+        </div>
+        <div class="diagram-note" style="padding: 0 18px 16px;">图例：点击节点查看详情；聚焦层高亮对应区域；拖拽画布平移、点击 + / − 缩放、重置恢复。所有图文均内联于本页，无外部资源。</div>
+      </article>
+
+      <div class="legend">
+        <span><i class="swatch-user"></i>用户态与 ABI</span>
+        <span><i class="swatch-kernel"></i>kernel 安全 Rust</span>
+        <span><i class="swatch-crates"></i>周边 crate</span>
+        <span><i class="swatch-ostd"></i>ostd 安全接口</span>
+        <span><i class="swatch-hal"></i>HAL 特权核心（unsafe）</span>
+        <span><i class="swatch-hw"></i>QEMU 硬件</span>
+      </div>
+
+      <div class="sub-head"><h3>分层约束要点</h3><span class="hint">声明式边界</span></div>
+      <div class="cards cards-3">
+        <div class="info-card"><h4>unsafe 隔离</h4><p>只有 <code>ostd</code> 允许 <code>unsafe</code>；<code>kernel</code>、<code>virtio</code>、<code>console</code>、<code>syscall-macros</code> 与 <code>tests</code> 均为安全 Rust（测试内核仅定义入口与测试逻辑）。</p></div>
+        <div class="info-card"><h4>架构差异只在 HAL</h4><p>riscv64 / loongarch64 / host 的选择位于 <code>ostd/src/hal/mod.rs</code>；<code>ostd::mm</code>、<code>ostd::task</code> 与 <code>kernel</code> 各子系统保持架构无关。</p></div>
+        <div class="info-card"><h4>共享 ABI</h4><p><code>TrapFrame</code> 布局与字段偏移定义在 <code>ostd::hal</code>；trap 入口汇编位于 HAL，处理策略位于 <code>kernel/src/trap.rs</code>。</p></div>
+        <div class="info-card"><h4>依赖倒置</h4><p><code>virtio</code> 定义 <code>Transport</code> 与 <code>DmaBuffer</code> trait，<code>kernel/src/driver/virtio</code> 基于 <code>ostd</code> 的 DMA / MMIO 实现它们；<code>virtio</code> 不依赖 <code>ostd</code>。</p></div>
+        <div class="info-card"><h4>用户指针与闭包访问</h4><p>用户指针为携带地址空间语义的类型 <code>UserAddr</code>；访问经 <code>AddressSpace</code> / <code>SharedSpace</code> 的闭包接口，不向调用者暴露裸物理地址或可越界页切片。</p></div>
+        <div class="info-card"><h4>关机与失败</h4><p>测试完成或无剩余任务时调用 <code>hal::exit(0)</code>；panic、关键加载失败或无法处理的用户 trap 调用 <code>hal::exit(1)</code>，避免评测等待超时。</p></div>
+      </div>
+    </section>
+
+    <!-- ===================== ostd ===================== -->
+    <section class="tab-panel" id="panel-ostd" aria-labelledby="ostd-title" hidden>
+      <div class="section-head">
+        <div class="eyebrow">ostd</div>
+        <h2 id="ostd-title">ostd 模块：安全接口与特权核心</h2>
+        <p class="lead"><code>ostd/</code> 是 <code>no_std</code> 操作系统标准库：提供内核堆、静态 DMA 池、volatile MMIO、同步原语、物理页分配与帧缓存、页表与地址空间策略、HAL 平台封装、信号帧与定时器原语，以及用户态进入封装。所有 <code>unsafe</code> 都收敛在本层，向 <code>kernel</code>、<code>console</code> 与 <code>tests</code> 暴露安全接口。</p>
+      </div>
+
+      <div class="group-block">
+        <div class="group-title"><h3>基础模块</h3><p>堆、DMA、MMIO、同步、用户态进入与构建期配置</p></div>
+        <div class="grid" data-grid="ostd-core"></div>
+      </div>
+      <div class="group-block">
+        <div class="group-title"><h3>内存与地址空间</h3><p>物理页 RAII、单页帧缓存、内容页帧锁表、地址空间与页表后端</p></div>
+        <div class="grid" data-grid="ostd-mem"></div>
+      </div>
+      <div class="group-block">
+        <div class="group-title"><h3>硬件抽象层 hal</h3><p>平台接口、双架构实现、host 桩、信号帧、定时器原语与链接脚本</p></div>
+        <div class="grid" data-grid="ostd-hal-grid"></div>
+      </div>
+
+      <div class="sub-head"><h3>锁协议与用户内存访问</h3><span class="hint">闭包式访问 · 锁粒度</span></div>
+      <div class="cards cards-2">
+        <div class="info-card"><h4>页表页锁</h4><p>每个 <code>TablePage</code> 持有独立 <code>RwLock&lt;()&gt;</code>。读取 PTE 与解析页表路径在页表页读锁下完成；修改 PTE、读写 <code>PteMeta</code> 在页表页写锁下完成。叶页表解析在克隆 <code>Arc&lt;FrameTracker&gt;</code> 后释放页表页锁，不将锁跨入用户闭包。</p></div>
+        <div class="info-card"><h4>内容页帧锁表</h4><p><code>FRAME_LOCKS</code> 为长度 <code>FRAME_POOL_BYTES / PAGE_SIZE</code> 的全局静态 <code>RwLock&lt;()&gt;</code> 数组，<code>lock_for(phys)</code> 以 <code>(phys - pool_base) / PAGE_SIZE</code> 直接索引，无运行时分配；池外返回 <code>None</code>。它只保护页框内容，页表页内容由页表页锁保护。</p></div>
+        <div class="info-card"><h4>闭包式用户访问</h4><p><code>SharedSpace</code> / <code>AddressSpace</code> 先解析范围与权限，校验 <code>USER_VA_LIMIT</code>、处理延迟映射与 COW，收集并按升序锁定 PFN（写访问要求 PFN 互不重复），再把按页的 <code>&amp;[u8]</code> / <code>&amp;mut [u8]</code> 切片交给闭包；<code>FrameTracker</code> 的 <code>Arc</code> 在闭包期间保持页框存活。</p></div>
+        <div class="info-card"><h4>闭包约束</h4><p>闭包在自旋锁持有时执行，内部禁止阻塞 I/O、重 CPU 计算或再次进入用户态拷贝。跨页切片不保证物理连续，类型转换在 <code>ostd</code> 之外按切片处理；接口返回 <code>Option&lt;R&gt;</code>，越界、未映射或权限不足返回 <code>None</code>。</p></div>
+      </div>
+    </section>
+
+    <!-- ===================== Kernel ===================== -->
+    <section class="tab-panel" id="panel-kernel" aria-labelledby="kernel-title" hidden>
+      <div class="section-head">
+        <div class="eyebrow">kernel</div>
+        <h2 id="kernel-title">kernel 模块：安全 Rust 内核主体</h2>
+        <p class="lead"><code>kernel/</code> 提供二进制 <code>sparkle-kernel</code> 与库 <code>sparkle_kernel</code>：入口 <code>kernel_main</code> 依次完成日志、内存、文件系统初始化并进入用户态 <code>/init</code>。内核按子系统组织 <code>api.rs</code>，通过 <code>#[syscall_api]</code> 与 <code>#[syscall(Name, Num)]</code> 过程宏生成 syscall 枚举与按模块分派。</p>
+      </div>
+
+      <div class="group-block">
+        <div class="group-title"><h3>入口、日志与分派核心</h3><p>启动顺序、trap 策略、syscall ABI 与子系统 API 注册</p></div>
+        <div class="grid" data-grid="kernel-core"></div>
+      </div>
+      <div class="group-block">
+        <div class="group-title"><h3>驱动与共享库</h3><p>virtio 传输、独立 virtio 协议栈、控制台与系统调用过程宏</p></div>
+        <div class="grid" data-grid="kernel-driver-grid"></div>
+      </div>
+      <div class="group-block">
+        <div class="group-title"><h3>文件系统 fs</h3><p>VFS trait、只读 EXT4 适配、内存 overlay、RootFs / ProcFs / DevFs 与 37 个文件系统 syscall</p></div>
+        <div class="grid" data-grid="kernel-fs-grid"></div>
+      </div>
+      <div class="group-block">
+        <div class="group-title"><h3>任务、内存与同步</h3><p>任务管理器、进程/线程、ELF 加载、用户内存拷贝、HAL facade 与 futex</p></div>
+        <div class="grid" data-grid="kernel-task-grid"></div>
+      </div>
+      <div class="group-block">
+        <div class="group-title"><h3>环回网络 net</h3><p>进程内 IPv4/IPv6 TCP/UDP socket 栈与 18 个网络相关 syscall</p></div>
+        <div class="grid" data-grid="kernel-net-grid"></div>
+      </div>
+
+      <div class="callout">
+        <h4>系统调用分派顺序</h4>
+        <p><code>net::api</code> → <code>fs::api</code> → <code>mm::api</code> → <code>task::api</code> → <code>hal::api</code> → <code>sync::api</code> → <code>syscall::api</code>；全部返回 <code>None</code>、未知编号或超出 <code>u16</code> 的编号统一映射为 <code>ENOSYS</code>。<code>net::api</code> 对 socket 类型 fd 上的 <code>fcntl</code>(25)、<code>close</code>(57)、<code>read</code>(63)、<code>write</code>(64) 先行拦截，其余 fd 返回 <code>None</code> 交回 <code>fs</code>。</p>
+        <p style="margin-top:6px;"><button class="mini-btn accent" type="button" data-goto="syscalls">打开系统调用总览</button></p>
+      </div>
+    </section>
+
+    <!-- ===================== Flows ===================== -->
+    <section class="tab-panel" id="panel-flows" aria-labelledby="flows-title" hidden>
+      <div class="section-head">
+        <div class="eyebrow">Flows</div>
+        <h2 id="flows-title">关键流程</h2>
+        <p class="lead">按步骤查看启动、系统调用分派、用户内存访问与 COW、VFS 路径映射、进程与虚存、loopback 网络以及构建测试流程。点击步骤卡片查看展开说明与关联文件，使用缩放控件或拖拽查看完整步骤。</p>
+      </div>
+      <div class="flow-chips" id="flowChips" role="tablist" aria-label="流程选择"></div>
+      <div id="flowPanels"></div>
+    </section>
+
+    <!-- ===================== Syscalls ===================== -->
+    <section class="tab-panel" id="panel-syscalls" aria-labelledby="syscalls-title" hidden>
+      <div class="section-head">
+        <div class="eyebrow">Syscalls</div>
+        <h2 id="syscalls-title">系统调用覆盖与分派</h2>
+        <p class="lead">共 106 个独立编号的系统调用，分布在 7 个子系统 API 模块；每个模块由 <code>#[syscall_api]</code> 生成枚举与 <code>match</code> 分派函数，<code>dispatch(num, args)</code> 按固定顺序查询直到命中。编号与名称在同一模块内由宏校验唯一性。</p>
+      </div>
+      <div class="sys-chain" aria-label="系统调用分派顺序">
+        <span class="chain-label">dispatch 顺序：</span>
+        <button type="button" data-sys-group="net">net <span style="color:var(--muted)">18</span></button><span class="chain-arrow">→</span>
+        <button type="button" data-sys-group="fs">fs <span style="color:var(--muted)">37</span></button><span class="chain-arrow">→</span>
+        <button type="button" data-sys-group="mm">mm <span style="color:var(--muted)">4</span></button><span class="chain-arrow">→</span>
+        <button type="button" data-sys-group="task">task <span style="color:var(--muted)">45</span></button><span class="chain-arrow">→</span>
+        <button type="button" data-sys-group="hal">hal <span style="color:var(--muted)">0</span></button><span class="chain-arrow">→</span>
+        <button type="button" data-sys-group="sync">sync <span style="color:var(--muted)">1</span></button><span class="chain-arrow">→</span>
+        <button type="button" data-sys-group="syscall">syscall <span style="color:var(--muted)">1</span></button>
+        <span class="chain-arrow">→</span><button type="button" class="zero" data-sys-group="all">未命中 → ENOSYS</button>
+      </div>
+      <div class="sys-controls">
+        <input id="syscallFilter" class="filter-input" type="search" placeholder="筛选系统调用名称或编号…" aria-label="筛选系统调用名称或编号" autocomplete="off" spellcheck="false">
+        <span class="sys-count" id="syscallCount">显示 106 / 106</span>
+      </div>
+      <div id="syscallGroups"></div>
+      <div class="callout warn" style="margin-top: 18px;">
+        <h4>兼容性最小实现与占位说明</h4>
+        <ul>
+          <li>凭证类（<code>GetUid</code>/<code>GetEuid</code>/<code>GetGid</code>/<code>GetEgid</code> 与 <code>Set*</code>）返回成功且所有进程视为 uid/gid 0；信号类（<code>RtSigaction</code> 134、<code>RtSigprocmask</code> 135、<code>RtSigreturn</code> 139）无真实信号投递，<code>kill</code> 系列仅按信号号结束进程。</li>
+          <li>调度策略/优先级/亲和性设置多为无操作或固定值（如 <code>SchedGetAffinity</code> 返回 CPU0 掩码、<code>SchedGetPriorityMax/Min</code> 返回 99/1）；<code>RtSig*</code> 与定时器内核投递尚未接入 HAL 能力。</li>
+          <li><code>Fsync</code> 82 / <code>Fdatasync</code> 83 直接成功不落盘；<code>Mount</code> 40 / <code>Umount2</code> 39 只校验目录存在；<code>Statfs</code> 43 / <code>Fstatfs</code> 44 返回固定参数；<code>Readlinkat</code> 78 返回 <code>EINVAL</code>；<code>Ioctl</code> 29 除 RTC 读取外返回 <code>ENOTTY</code>；<code>Setsid</code> 157 返回当前 pid；<code>Getrusage</code> 165 清零 <code>rusage</code>。</li>
+          <li><code>Pselect6</code> 72 只计算 socket 就绪状态，非 socket fd 直接视为就绪；socket 选项仅实现常见子集。文件描述符按路径建模：未链接文件的 <code>Ftruncate</code> 46 返回成功但不改内容、<code>Mmap</code> 222 回退匿名零页映射。</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ===================== Build & Tests ===================== -->
+    <section class="tab-panel" id="panel-build" aria-labelledby="build-title" hidden>
+      <div class="section-head">
+        <div class="eyebrow">Build &amp; Tests</div>
+        <h2 id="build-title">构建产物、依赖与测试流程</h2>
+        <p class="lead">评测在仓库根目录执行 <code>make all</code>，生成根目录下的 <code>kernel-rv</code> 与 <code>kernel-la</code>；构建离线进行，隐藏元数据由 <code>vendor-hidden.tar</code> 恢复。测试内核 <code>sparkle-test-kernel</code> 与正常内核使用同一 <code>_start</code> 路径，但运行独立的 <code>kernel_main</code>，不启动用户态 init。</p>
+      </div>
+
+      <div class="sub-head"><h3>构建产物</h3><span class="hint">单文件内联视图，不执行构建</span></div>
+      <div class="artifact-grid">
+        <div class="artifact"><div class="art-path">kernel-rv</div><p>riscv64 正常内核 ELF，由 <code>make all</code> 生成；加载地址 <code>0x80200000</code>，OpenSBI S-mode 启动，virtio-blk 经 virtio-mmio 探测。</p></div>
+        <div class="artifact"><div class="art-path">kernel-la</div><p>loongarch64 正常内核 ELF；加载地址 <code>0x200000</code>，QEMU 直接加载，virtio-blk 经 PCI ECAM / MMIO 探测。</p></div>
+        <div class="artifact"><div class="art-path">sparkle-test-kernel</div><p><code>sparkle-tests</code> 的测试内核二进制，链接 <code>sparkle_kernel</code> 与 <code>sparkle_tests</code>；运行页分配器自测、frame-lock/COW 回归与磁盘测试。</p></div>
+        <div class="artifact"><div class="art-path">target/official-&lt;arch&gt;.img</div><p><code>official-test</code> / <code>official-full</code> 使用的 EXT4 测试镜像，由 release 镜像或 rootfs 源生成；默认套件 <code>glibc</code>（可选 <code>musl</code>）。</p></div>
+      </div>
+
+      <div class="sub-head"><h3>crate 依赖图</h3><span class="hint">点击 crate 查看职责</span></div>
+      <div class="crate-grid" id="crateGrid"></div>
+
+      <div class="sub-head"><h3>构建期内存配置</h3><span class="hint">由 Makefile 导出为 SPARKLE_* 环境变量</span></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Makefile 变量</th><th>环境变量</th><th>默认值</th><th>作用</th></tr></thead>
+          <tbody>
+            <tr><td><code>FRAME_POOL_MB</code></td><td><code>SPARKLE_FRAME_POOL_MB</code></td><td><code>128</code></td><td>物理页池大小（MiB），决定 <code>ram_range()</code> 与内容页帧锁表 <code>FRAME_LOCKS</code> 容量</td></tr>
+            <tr><td><code>HEAP_MB</code></td><td><code>SPARKLE_HEAP_MB</code></td><td><code>32</code></td><td>静态内核堆大小（MiB）</td></tr>
+            <tr><td><code>FRAME_CACHE_PAGES</code></td><td><code>SPARKLE_FRAME_CACHE_PAGES</code></td><td><code>256</code></td><td>单页 <code>FrameTracker</code> 回收缓存容量（页）</td></tr>
+            <tr><td><code>DMA_POOL_KB</code></td><td><code>SPARKLE_DMA_POOL_KB</code></td><td><code>64</code></td><td>静态 DMA 池大小（KiB）</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="diagram-note">物理页池基址：riscv64 <code>0x84000000</code>（默认覆盖 <code>0x84000000..0x8c000000</code>），loongarch64 <code>0x04000000</code>（<code>0x04000000..0x0c000000</code>）。<code>ostd/build.rs</code> 声明 <code>rerun-if-env-changed</code> 并注入默认值；源码未设置时使用相同默认值。</p>
+
+      <div class="sub-head"><h3>Make 目标与测试层次</h3><span class="hint">详细参数见 doc/build.md</span></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>目标</th><th>产物 / 行为</th><th>验证点</th></tr></thead>
+          <tbody>
+            <tr><td><code>make all</code> / <code>build</code></td><td>构建并复制 <code>kernel-rv</code>、<code>kernel-la</code>；依赖 <code>vendor-restore</code></td><td>评测入口，两架构 ELF 位于仓库根目录</td></tr>
+            <tr><td><code>make check-block</code></td><td>构建 <code>sparkle-test-kernel</code>，以空白磁盘运行；页分配器自测 + frame-lock/COW 回归 + 块设备正确性测试</td><td><code>page allocator: OK</code>、<code>block correctness: OK</code>；回归失败则 <code>exit(1)</code></td></tr>
+            <tr><td><code>make smoke-block</code></td><td>测试内核 + 16 MiB EXT4 镜像，自动选择 EXT4 smoke 测试</td><td><code>ext4 mount: OK</code>、<code>ext4 read: OK</code></td></tr>
+            <tr><td><code>make user-smoke</code> / <code>user-smoke-la</code></td><td>正常内核 + 仅含 <code>basic/hello</code> 的 EXT4 镜像，运行用户态 <code>hello.S</code></td><td><code>user start</code>、<code>user write: OK</code></td></tr>
+            <tr><td><code>make basic-smoke</code></td><td>依赖 <code>basic-rv-build</code>，用 riscv64 正常内核运行 32 个 basic 测例</td><td>组起止标记、<code>getpid success.</code> 与 32 行 <code>Testing </code></td></tr>
+            <tr><td><code>make official-test</code></td><td>依赖 <code>all</code> 与 <code>official-image</code>；默认运行 <code>basic busybox lua</code> 组（或 <code>OFFICIAL_GROUP</code>），使用官方 QEMU 参数</td><td>组标记、<code>Testing &lt;name&gt; :</code>、basic 结果脚本；失败模式扫描（panic、fail、Invalid argument、加载器错误）</td></tr>
+            <tr><td><code>make official-full</code></td><td>依赖 <code>all</code> 与 <code>official-full-image</code>；release 镜像默认排除 <code>ltp</code></td><td>运行镜像中全部组并校验组标记与失败模式</td></tr>
+            <tr><td><code>make debug-riscv64</code> / <code>debug-loongarch64</code></td><td>依赖对应内核产物；QEMU 附加 <code>-S -gdb tcp::$(GDB_PORT)</code></td><td>配合 <code>gdb-riscv64</code> / <code>gdb-loongarch64</code> 连接调试</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="sub-head"><h3>测试内容与内嵌 /init 驱动</h3></div>
+      <div class="cards cards-3">
+        <div class="info-card"><h4>自测与回归</h4><p><code>tests/src/page.rs</code> 页分配器自测；<code>frame_lock.rs</code> 校验锁表范围、直接索引、读写互斥、多页访问锁、只读页拒写、COW 解析/权限扩展/跨页回归；<code>block.rs</code> 与 <code>ext4.rs</code> 覆盖磁盘路径。</p></div>
+        <div class="info-card"><h4>磁盘测试选择</h4><p><code>run_disk_tests</code> 读取扇区 0 偏移 <code>0x438</code> 处的 16 位值，若等于 EXT4 魔数 <code>0xEF53</code> 则运行 EXT4 smoke，否则运行块设备正确性测试。</p></div>
+        <div class="info-card"><h4>/init 测试组发现</h4><p>用户态 <code>init.c</code> 扫描根目录及子目录中的 <code>*_testcode.sh</code>；存在 busybox 时执行 <code>/bin/busybox sh &lt;script&gt;</code>，否则读取 <code>run-all.sh</code> 的 <code>tests="..."</code> 或扫描组目录 ELF；每个测例打印 <code>Testing &lt;name&gt; :</code> 后 <code>clone</code> + <code>execve</code> 并 <code>wait4</code>。</p></div>
+        <div class="info-card"><h4>官方 QEMU 参数（默认）</h4><p><code>-m 1G -smp 1 -nographic -no-reboot -icount shift=1,align=off,sleep=off -rtc base=utc,clock=vm</code>；riscv64 使用 <code>-machine virt -bios default</code> 与 virtio-mmio 块设备、virtio-net；loongarch64 使用 virtio-blk-pci 与 virtio-net-pci。</p></div>
+        <div class="info-card"><h4>官方流程覆盖</h4><p>当前 <code>official-test</code> 覆盖 <code>basic</code>、<code>busybox</code>、<code>lua</code> 测试组；<code>libcbench</code> 测例通过，<code>iperf</code> 6/6 通过；依赖 <code>SIGALRM</code> 的 <code>netperf</code> 测例受信号投递待接入限制阻塞。</p></div>
+        <div class="info-card"><h4>用户态源码嵌入</h4><p><code>kernel/build.rs</code> 将 <code>tests/user/init.c</code> 与 <code>init_start.S</code> 编译为 freestanding <code>/init</code> 并嵌入内核；交叉编译器默认 <code>riscv64-linux-gnu-gcc</code> / <code>loongarch64-linux-gnu-gcc</code>（可用 <code>SPARKLE_INIT_CC</code> 覆盖）。</p></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <div>sparkle 架构可视化 · 单文件离线页面，无外部脚本、字体或网络资源。内容以当前源码与声明式文档为准。</div>
+    <div class="footer-links">
+      <a href="architecture.md">architecture.md</a>
+      <a href="build.md">build.md</a>
+      <a href="../README.md">README.md</a>
+      <a href="../ROADMAP.md">ROADMAP.md</a>
+    </div>
+  </div>
+</footer>
+
+<div class="drawer-backdrop" id="drawerBackdrop"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="drawerTitle" role="dialog" aria-modal="true">
+  <div class="drawer-header">
+    <div>
+      <h2 id="drawerTitle">节点详情</h2>
+      <div class="drawer-meta" id="drawerMeta"></div>
+    </div>
+    <button class="drawer-close" id="drawerClose" type="button" aria-label="关闭详情">×</button>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+
+<script>
+'use strict';
+
+const NODES = {
+  'user-init': {
+    title: '用户态 /init 测试驱动', kind: '用户态', layerLabel: '用户态', tab: 'layers',
+    status: '已实现', statusKind: 'ok',
+    short: '内嵌 freestanding /init：发现测试组、串行运行测例并输出官方格式标记。',
+    summary: '由 kernel/build.rs 编译并嵌入内核的用户态 PID 1。它扫描根目录及子目录中的 *_testcode.sh 测试组，按组输出官方起止标记，串行执行测例，并在任务结束后由调度器关机。',
+    files: ['tests/user/init.c', 'tests/user/init_start.S', 'kernel/build.rs'],
+    duties: [
+      '扫描根目录与子目录，发现 *_testcode.sh 测试组并枚举组内测例。',
+      '组内存在 busybox 时通过 /bin/busybox sh <script> 运行脚本；否则读取 run-all.sh 的 tests 列表或扫描组目录中的 ELF。',
+      '为每个测例打印 Testing <name> :，以 clone + execve 启动并通过 wait4 回收。',
+      '输出 #### OS COMP TEST GROUP START <label> #### 与 END 标记。',
+      '全部任务结束且无可运行任务后由调度器调用 hal::exit(0)。'
+    ],
+    interfaces: ['使用 read、write、openat、close、chdir、getdents64、clone、execve、wait4、exit 等系统调用。'],
+    notes: ['kernel/build.rs 在构建期编译 tests/user 下的 freestanding 源码并嵌入内核；根文件系统已存在 /init 时不覆盖。']
+  },
+  'user-prog': {
+    title: '用户程序与测例', kind: '用户态', layerLabel: '用户态', tab: 'layers',
+    status: '已实现', statusKind: 'ok',
+    short: 'busybox、官方测例与 hello.S 在 U-mode / PLV3 运行，经 ELF64 加载器进入。',
+    summary: '用户态程序包括官方测试镜像中的 busybox 与各套件测例、basic 测例、以及 freestanding hello.S 冒烟程序。它们由 ELF64 加载器映射地址空间并按 ABI 发起系统调用。',
+    files: ['tests/user/hello.S', 'kernel/src/task/elf.rs', 'kernel/src/task/process.rs'],
+    duties: [
+      '在 U-mode（riscv64）或 PLV3（loongarch64）执行，使用用户栈与用户地址空间。',
+      '通过 ecall（riscv64）或 syscall 0（loongarch64）进入内核 trap，参数位于 a0..a5 / a7 等约定寄存器。',
+      '由 ELF64 加载器按 ET_EXEC / ET_DYN 与 PT_INTERP 加载静态或动态链接程序。',
+      '为用户栈分配 256 页（1 MiB，USER_STACK_PAGES），栈顶 USER_STACK_TOP = 0x7fff_f000，初始帧包含 argc/argv/envp/auxv。'
+    ],
+    interfaces: ['系统调用 ABI 与 Linux 兼容；路径字符串上限 256 字节，argv 上限 32 项。'],
+    limits: ['ELF 使用固定装载基址（主程序 0x100000、解释器 0x20000000）且仅支持单个 PT_INTERP 解释器。']
+  },
+  'syscall-abi': {
+    title: '系统调用 ABI 与 TrapFrame', kind: 'ABI 边界', layerLabel: '用户态与内核边界', tab: 'layers',
+    status: '已实现', statusKind: 'ok',
+    short: '用户态 ecall / syscall 0 进入 HAL trap 入口，TrapFrame 保存用户寄存器现场。',
+    summary: 'TrapFrame 的寄存器布局与字段偏移定义在 ostd::hal，是 HAL 汇编 trap 入口与内核 Rust trap 策略之间的共享 ABI。riscv64 保存 32 个通用寄存器与 sepc/sstatus/scause/stval；loongarch64 保存 32 个寄存器与 era/prmd/estat/badv。',
+    files: ['ostd/src/hal/riscv64/trap.rs', 'ostd/src/hal/loongarch64/trap.rs', 'kernel/src/trap.rs'],
+    duties: [
+      '架构 trap 入口在 32 KiB trap 栈上保存现场并调用内核 __sparkle_trap_rust。',
+      '内核读取 syscall 编号与 6 个参数，advance_sepc(4) 后进入分派。',
+      'TrapFrame 还用于保存用户任务上下文，供协作调度切换与 exec/exit 使用。'
+    ],
+    interfaces: ['Rust trap 策略：kernel/src/trap.rs::__sparkle_trap_rust(&mut TrapFrame)。'],
+    notes: ['TrapFrame 属于共享 ABI，仅布局定义在 ostd；trap 处理/中止策略在 kernel。']
+  },
+
+  'ostd': {
+    title: 'ostd · 操作系统标准库', kind: 'ostd 总览', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: 'no_std 库：集中封装全部 unsafe、HAL、内存、同步与用户态进入接口。',
+    summary: 'ostd 是框内核的特权核心与安全接口层。硬件与内存相关的 unsafe 操作集中在 ostd 内并封装为安全接口；kernel 及后续组件只依赖这些安全接口。',
+    files: ['ostd/src/lib.rs', 'ostd/build.rs', 'ostd/src/config.rs', 'ostd/Cargo.toml'],
+    duties: [
+      '导出公开模块 alloc、dma、hal、mm、mmio、sync、task；config 模块私有。',
+      '提供启动入口 _start（各架构 HAL 的 global_asm!）、硬件平台抽象、串口输出、关机、时间计数。',
+      '提供内核堆、静态 DMA 池、volatile MMIO、自旋同步原语。',
+      '提供物理页分配、FrameTracker / 单页缓存、内容页帧锁表、AddressSpace / PageTable 与闭包式用户内存访问。',
+      '提供用户态进入封装 enter_user / enter_user_root_phys 与 HAL 平台能力。'
+    ],
+    interfaces: [
+      '模块导出：ostd::alloc、dma、hal、mm、mmio、sync、task。',
+      '依赖（vendored）：ax-memory-addr、bitflags、buddy_system_allocator、spin。',
+      'ostd/build.rs 读取 SPARKLE_* 环境变量并声明 rerun-if-env-changed。'
+    ],
+    notes: ['架构差异只出现在 ostd::hal 内部；ostd::mm、ostd::task 等模块保持架构无关。']
+  },
+  'ostd-alloc': {
+    title: 'alloc · 内核堆', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: '在 .bss 中定义静态堆，封装 buddy LockedHeap<32> 并实现 GlobalAlloc。',
+    summary: 'ostd::alloc 在 .bss 中定义 4096 对齐的静态堆 HeapStorage，封装 buddy_system_allocator::LockedHeap<32>，并以 KernelAllocator 实现 GlobalAlloc；默认堆大小 32 MiB（SPARKLE_HEAP_MB），init() 幂等。',
+    files: ['ostd/src/alloc.rs', 'ostd/build.rs', 'kernel/src/mm/mod.rs'],
+    duties: [
+      '提供静态内核堆存储与 LockedHeap<32> 封装。',
+      'KernelAllocator 实现 GlobalAlloc，由 kernel/src/mm/mod.rs 注册为 #[global_allocator]。',
+      'init() 幂等初始化堆；kernel::mm::init() 在物理页分配器前调用它。'
+    ],
+    interfaces: ['ostd::alloc::{KernelAllocator, init}；全局分配器 facade。'],
+    limits: ['堆大小在编译期由 SPARKLE_HEAP_MB 决定，修改后需重新编译。']
+  },
+  'ostd-dma': {
+    title: 'dma · 静态 DMA 池', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: '.bss 静态池按对齐 bump 分配且不回收；带边界/对齐断言的 volatile 访问。',
+    summary: 'ostd::dma 使用 .bss 中的静态 DMA 池（默认 64 KiB，SPARKLE_DMA_POOL_KB），按对齐 bump 分配、不回收；DmaBuffer 提供带边界与对齐断言的 volatile 读写及切片拷贝，供 virtio 传输层使用。',
+    files: ['ostd/src/dma.rs', 'kernel/src/driver/virtio/mod.rs'],
+    duties: [
+      '维护静态 DMA 池与对齐全 bump 分配。',
+      '提供 volatile u8/u16/u32/u64 读写与切片拷贝方法，并断言边界与对齐。',
+      '为 kernel/src/driver/virtio 的 DmaBuffer 适配器提供底层物理地址与访问原语。'
+    ],
+    interfaces: ['ostd::dma::DmaBuffer；kernel/driver 将其适配为 virtio::DmaBuffer。'],
+    notes: ['静态池不回收；DMA 物理地址供设备 virtqueue 描述符直接引用。']
+  },
+  'ostd-mmio': {
+    title: 'mmio · volatile MMIO 访问', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: '封装 MMIO 寄存器的 volatile 读写，供 virtio 传输层访问设备寄存器。',
+    summary: 'ostd::mmio 封装内存映射 I/O 的 volatile 访问，将裸地址访问限制在 ostd 内；kernel 的 virtio-mmio 与 PCI 传输实现通过安全接口访问设备寄存器。',
+    files: ['ostd/src/mmio.rs', 'kernel/src/driver/virtio/mmio.rs', 'kernel/src/driver/virtio/pci.rs'],
+    duties: [
+      '提供 MMIO 寄存器的 volatile 读写封装。',
+      '配合 HAL 提供的 mmio_identity_range、virtio_mmio_slots、pci_ecam 与 pci_mmio_window 定位设备。'
+    ],
+    interfaces: ['ostd::mmio；由 kernel/src/driver/virtio 使用。']
+  },
+  'ostd-sync': {
+    title: 'sync · 自旋同步原语', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: '自旋 RwLock、Mutex 与 SingleHart<T> 标记单 hart 外部串行化的值。',
+    summary: 'ostd::sync 提供自旋 RwLock<T>、Mutex<T> 与 SingleHart<T>。SingleHart 用于标记只在单 hart 执行流中持有、并通过外部锁串行化的非 Send 值，例如 ext4_view::Ext4。',
+    files: ['ostd/src/sync.rs'],
+    duties: [
+      '提供自旋 RwLock 与 Mutex，用于帧缓存、页表页、内容页帧锁表、全局 VFS 与网络状态等。',
+      '提供 SingleHart<T>，承载非 Send 的只读 EXT4 句柄，并在 Ext4Overlay 中配合互斥锁串行化访问。'
+    ],
+    interfaces: ['ostd::sync::{RwLock, Mutex, SingleHart}。'],
+    notes: ['锁在临界区内不可阻塞；闭包式用户访问持有内容页帧锁到闭包结束。']
+  },
+  'ostd-task': {
+    title: 'task · 用户态进入封装', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: 'enter_user / enter_user_root_phys 转发 HAL 的 enter_user_root。',
+    summary: 'ostd::task 是架构无关的用户态进入封装：enter_user 从 AddressSpace 取根页物理地址，enter_user_root_phys 直接使用已准备的根页物理地址，二者都转发到 HAL 的 enter_user_root。',
+    files: ['ostd/src/task/mod.rs', 'ostd/src/hal/riscv64/trap.rs', 'ostd/src/hal/loongarch64/trap.rs'],
+    duties: [
+      'enter_user(space, entry, stack_top) 从地址空间读取根页物理地址后进入用户态。',
+      'enter_user_root_phys(root_phys, entry, stack_top) 用于已激活地址空间的进入路径。',
+      '底层安装 trap 向量与根页表并刷新 TLB 的细节保留在 HAL。'
+    ],
+    interfaces: ['ostd::task::{enter_user, enter_user_root_phys}。'],
+    notes: ['返回类型为 !；架构相关 CSR/页表寄存器操作位于 HAL。']
+  },
+  'ostd-config': {
+    title: 'config.rs · 构建期配置解析', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: '解析 SPARKLE_* 环境变量字符串为 usize，提供默认值与边界配置。',
+    summary: 'ostd::config（私有模块）提供 parse_usize 等编译期环境变量解析辅助；ostd/build.rs 将 Makefile 导出的 SPARKLE_* 变量注入编译环境并声明 rerun-if-env-changed，源码在 option_env! 缺失时使用默认值。',
+    files: ['ostd/src/config.rs', 'ostd/build.rs'],
+    duties: [
+      '解析 FRAME_POOL_MB=128、HEAP_MB=32、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 对应的 SPARKLE_* 环境变量。',
+      '与 Makefile 变量同名映射，构建前修改会改变编译期常量。',
+      '为内容页帧锁表容量与静态池大小提供统一的编译期数值。'
+    ],
+    interfaces: ['内部辅助；公开常量见 ostd::hal 与 ostd::alloc / ostd::dma。']
+  },
+
+  'ostd-mm': {
+    title: 'mm · 物理页与地址空间', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: 'buddy 帧分配器、UserAddr/UserPerm、FrameTracker 缓存、内容页帧锁与 AddressSpace。',
+    summary: 'ostd::mm 封装 buddy_system_allocator::LockedFrameAllocator（FRAME_ORDER=33，启用 alloc），定义 UserAddr 与 UserPerm 位标志，管理物理页分配与初始化，并导出 FrameTracker、FrameCache、内容页帧锁表、AddressSpace、PageTable 与 RootPageNumber（由 hal::paging 提供）。',
+    files: ['ostd/src/mm/mod.rs', 'ostd/src/mm/frame.rs', 'ostd/src/mm/frame_lock.rs', 'ostd/src/mm/address_space/mod.rs', 'ostd/src/mm/address_space/table.rs'],
+    duties: [
+      'init(start, end) 校验页对齐、忽略空区间或重复初始化，并按区间初始化内容页帧锁表。',
+      'alloc_pages(count) 分配连续物理页（buddy 向上取整到 2 的幂），free_pages(addr, count) 归还。',
+      '定义 UserAddr（经 ax_memory_addr）与 UserPerm（READ=1、WRITE=2、EXEC=4）。',
+      '导出 FrameTracker、AddressSpace、PageTable、RootPageNumber 与 frame_lock_self_check。',
+      'PAGE_SIZE = 4096（来自 ax_memory_addr::PAGE_SIZE_4K）。'
+    ],
+    interfaces: ['ostd::mm::{init, alloc_pages, free_pages, FrameTracker, AddressSpace, PageTable, RootPageNumber, UserAddr, UserPerm, frame_lock_self_check}。'],
+    notes: ['硬件页表后端由 ostd::hal::paging 按架构实现；mm 地址空间策略保持架构无关。']
+  },
+  'ostd-frame': {
+    title: 'FrameTracker 与单页帧缓存', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: '物理页 RAII 所有权句柄；单页分配/释放优先经过 256 页 FrameCache。',
+    summary: 'FrameTracker 是物理页的 RAII 所有权句柄，非 Copy/Clone；分配时页数向上取整到 2 的幂，alloc_zeroed 清零页面，Drop 精确归还；leak/into_raw 可转移所有权。单页分配优先从 FRAME_CACHE（Mutex<FrameCache>，默认 256 页）取得，单页释放优先放回缓存，满则归还 buddy；多页直走 buddy。',
+    files: ['ostd/src/mm/frame.rs', 'ostd/src/mm/mod.rs'],
+    duties: [
+      '以 RAII 表达物理页生命周期，Drop 时按记录的页数精确归还。',
+      '单页分配/释放经过 FRAME_CACHE（容量 SPARKLE_FRAME_CACHE_PAGES，默认 256）。',
+      '提供 alloc_zeroed 清零分配与 leak/into_raw 所有权转移。',
+      '被 PteMeta 以 Option<Arc<FrameTracker>> 持有以支持 COW 共享页与用户访问期存活保证。'
+    ],
+    interfaces: ['ostd::mm::FrameTracker。'],
+    notes: ['单页缓存降低小对象页分配抖动；多页与 buddy 直接交互。']
+  },
+  'ostd-frame-lock': {
+    title: 'frame_lock · 内容页帧锁表', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: '全局静态 RwLock 数组，按物理页框号直接索引，保护用户内容页。',
+    summary: 'FRAME_LOCKS 是长度 FRAME_POOL_BYTES / PAGE_SIZE 的全局静态 RwLock<()> 数组。init(start, end) 记录池基址与页数并断言不超过锁表容量；lock_for(phys) 以 (phys - pool_base) / PAGE_SIZE 直接索引，无运行时分配、无查表，池外返回 None。self_check 校验范围、相邻页索引不混叠、读写互斥与池外无锁。',
+    files: ['ostd/src/mm/frame_lock.rs', 'ostd/src/mm/mod.rs'],
+    duties: [
+      '编译期确定锁表容量，与默认 128 MiB 物理页池匹配（32768 项）。',
+      'lock_for 直接按物理页框号索引，O(1) 获取且不分配内存。',
+      'frame_lock_self_check 提供范围、索引、读写互斥与池外边界的自检。',
+      '只保护用户内容页内容；页表页内容与 PteMeta 由页表页锁保护。'
+    ],
+    interfaces: ['ostd::mm::frame_lock_self_check；内部 lock_for 供 AddressSpace/PageTable 闭包访问路径使用。'],
+    limits: ['锁表容量在编译期由 FRAME_POOL_MB 决定，池页数超过容量时初始化断言失败。']
+  },
+  'ostd-addrspace': {
+    title: 'address_space 与 PageTable', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: 'AddressSpace 策略、页表页锁与闭包式用户内存访问/COW/fork。',
+    summary: 'AddressSpace 是架构无关的地址空间策略层，持有 PageTable，提供 new、map_user_page、set_user_page_perm、unmap_user_page、resolve_cow、fork、activate、root_phys_addr、with_user_read、with_user_write、read_user、write_user。用户内存访问通过闭包交付按页的 &[u8] / &mut [u8] 切片，不返回裸物理地址。',
+    files: ['ostd/src/mm/address_space/mod.rs', 'ostd/src/mm/address_space/table.rs'],
+    duties: [
+      '校验访问范围不越过 USER_VA_LIMIT 与 checked_add 溢出，按页拆分。',
+      '在叶页表读锁下解析并克隆 Arc<FrameTracker> 后释放页表页锁；写访问逐页解析 COW，只读页拒绝写入。',
+      '写访问要求缓冲区各页 PFN 互不重复（避免多个 &mut 切片指向同一物理页）；读访问排序去重。',
+      '按 PFN 升序获取内容页帧锁读/写 guard，构造按页切片交给闭包；返回 Option<R>。',
+      'fork 共享 FrameTracker，可写/COW 页在父子页表均清除硬件写位并标记 cow；只读页保持只读；结束刷新 TLB。'
+    ],
+    interfaces: [
+      'AddressSpace::{new, map_user_page, set_user_page_perm, unmap_user_page, resolve_cow, fork, activate, root_phys_addr}。',
+      'AddressSpace::{with_user_read, with_user_write, read_user, write_user}。'
+    ],
+    limits: [
+      '跨页切片不保证物理连续，类型转换需在 ostd 之外按切片处理。',
+      '闭包持有自旋帧锁，不能阻塞、重计算或再次进入用户态拷贝。'
+    ],
+    notes: ['无独立页表 VMA 树；匿名范围与驻留页由进程共享层的 MmState 维护，硬件权限/COW/dirty 存在叶页表元数据中。']
+  },
+  'ostd-paging': {
+    title: 'hal::paging 页表后端', kind: 'ostd HAL 后端', layerLabel: 'ostd / HAL', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: 'RootPageNumber 与 PageTable 的按架构实现：Sv39 / 四级页表 / stub。',
+    summary: 'PageTable 与 RootPageNumber 由 ostd::hal::paging 提供；riscv64、loongarch64 各自实现，主机目标使用 paging_stub。RootPageNumber 单独保存根页表页号，PageTable 持有根页号与页表页集合 tables: Vec<TablePage>，不把根页帧嵌入页表存储。',
+    files: ['ostd/src/hal/riscv64/paging.rs', 'ostd/src/hal/loongarch64/paging.rs', 'ostd/src/hal/paging_stub.rs'],
+    duties: [
+      '每个 TablePage 持有自身 FrameTracker、可选 meta: Option<Vec<PteMeta>> 与独立 RwLock<()>。',
+      'PteMeta 保存 frame: Option<Arc<FrameTracker>>、writable、cow、dirty；非叶页表页不分配元数据，叶页表页首次写入时 ensure_meta 预留 512 项。',
+      '逻辑写权限与硬件写位分离：COW 页与逻辑只读 COW 页的硬件写位保持清除（riscv64 PTE_W、loongarch64 PTE_D）。',
+      '页表更新后刷新 TLB：riscv64 sfence.vma；loongarch64 invtlb 0x0 配 dbar 0。'
+    ],
+    interfaces: ['PageTable 操作边界：read_entry / write_entry / write_entry_meta / update_entry_perm / mark_cow；具体以 HAL 后端实现为准。'],
+    notes: ['riscv64 每份用户根页表复制内核与 MMIO identity 映射；loongarch64 通过启动期 DMW0 直接映射低 PLV0 物理区域。']
+  },
+
+  'ostd-hal': {
+    title: 'hal · 硬件抽象层接口', kind: 'ostd 模块', layerLabel: 'ostd', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: '平台常量与函数、TrapFrame/页表/信号/定时器 re-export，按架构选择实现。',
+    summary: 'ostd::hal 集中管理平台差异并按目标架构导出统一接口：常量、串口、关机、时间、内存图、设备探测、TrapFrame、paging 后端、用户态进入与信号帧/定时器原语。非裸机目标选择 host 回退。',
+    files: ['ostd/src/hal/mod.rs', 'ostd/src/hal/signal.rs'],
+    duties: [
+      '常量：PAGE_SIZE=4096、FRAME_POOL_MB（默认 128）、FRAME_POOL_BYTES、ARCH_NAME、ELF_MACHINE、USER_MODE_SUPPORTED、CLONE_TLS_ARG、CLONE_CHILD_TID_ARG、USER_VA_LIMIT、USER_STACK_TOP、USER_STACK_PAGES=256（1 MiB）、USER_STACK_INITIAL_OFFSET=16。',
+      '函数：console_write/console_write_bytes、exit、halt、fence、flush_tlb、busy_wait_ms、current_time_us/ms、ram_range、kernel_identity_range、mmio_identity_range、virtio_mmio_slots、pci_ecam、pci_mmio_window。',
+      '导出 TrapFrame、RT_SIGFRAME_SIZE / UC_OFFSET、SIGRETURN_TRAMPOLINE_VA/BYTES、encode/decode_rt_sigframe 与 enable/acknowledge/set_next_timer_after_us。',
+      '在 ostd 内部导出 paging 后端、enter_user_root 与 switch_root。'
+    ],
+    interfaces: ['平台选择：riscv64、loongarch64，其余目标使用 host 回退（paging_stub、trap_stub）。'],
+    notes: ['USER_MODE_SUPPORTED 在 riscv64 与 loongarch64 为 true；host 为 false。']
+  },
+  'ostd-hal-riscv64': {
+    title: 'riscv64 HAL', kind: 'HAL 架构实现', layerLabel: 'ostd / HAL', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: 'OpenSBI S-mode 启动、Sv39 三级页表、TrapFrame、信号帧与 SBI 定时器/关机。',
+    summary: 'riscv64 HAL 实现 _start 启动汇编、QEMU virt 平台参数、Sv39 三级页表与 32 KiB trap 栈、rt_sigframe 编解码与 sigreturn trampoline、SBI 定时器中断原语，以及 SBI SRST 关机。',
+    files: ['ostd/src/hal/riscv64/mod.rs', 'ostd/src/hal/riscv64/paging.rs', 'ostd/src/hal/riscv64/trap.rs', 'ostd/src/hal/riscv64/signal.rs'],
+    duties: [
+      '启动 _start（global_asm!）：设置栈为 __stack_top、清零 .bss 后调用 kernel_main；返回时进入 wfi 循环。',
+      '平台：QEMU virt，加载地址 0x80200000，OpenSBI S-mode；串口 16550 位于 0x10000000；关机经 SBI SRST（ecall，EID 0x53525354，a6=0）。',
+      '内存：ram_range() = 0x84000000 .. +FRAME_POOL_BYTES；kernel_identity_range() = 0x80000000..0x90000000（2 MiB 大页）；mmio_identity_range() = 0x10000000..0x10010000（4 KiB）；每份用户根页表建立这些 identity 映射。',
+      '地址空间：Sv39 三级页表，USER_VA_LIMIT = 1 << 39；TrapFrame 保存 32 个通用寄存器与 sepc/sstatus/scause/stval；trap 入口在 32 KiB trap 栈保存现场；switch_root 写 satp 并 sfence.vma，enter_user_root 安装 stvec/sscratch/satp 后 sret。',
+      '设备：virtio_mmio_slots() 暴露 8 个槽位（0x10001000 起，每槽 0x1000）；pci_ecam() 与 pci_mmio_window() 为 None；ELF_MACHINE=243；CLONE_TLS_ARG=3，CLONE_CHILD_TID_ARG=4。',
+      '时间与信号：rdtime 10 MHz timebase 加 1 s 偏移；rt_sigframe 1088 字节（128 字节 siginfo + 960 字节 ucontext），trampoline VA 0x3f_ffff_f000 为 li a7,139; ecall；定时器经 sie.STIE 与 SBI set_timer 使能/应答/编程。'
+    ],
+    interfaces: ['实现 ostd::hal 公共接口与 riscv64 paging 后端。'],
+    notes: ['信号帧与定时器 HAL 原语已实现；内核信号投递、sigreturn 处理与定时器抢占调度尚未接入。']
+  },
+  'ostd-hal-loongarch64': {
+    title: 'loongarch64 HAL', kind: 'HAL 架构实现', layerLabel: 'ostd / HAL', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: '直接 ELF 启动、四级页表 + DMW0、TrapFrame、信号帧与 TCFG 定时器/ACPI 关机。',
+    summary: 'loongarch64 HAL 实现 _start 启动汇编、QEMU virt 平台参数、四级 9-bit 页表与 DMW0 直接映射、32 KiB trap 栈、rt_sigframe 编解码与 trampoline、定时器 CSR 原语与 ACPI GED S5 关机。',
+    files: ['ostd/src/hal/loongarch64/mod.rs', 'ostd/src/hal/loongarch64/paging.rs', 'ostd/src/hal/loongarch64/trap.rs', 'ostd/src/hal/loongarch64/signal.rs'],
+    duties: [
+      '启动 _start（global_asm!）：设置栈为 __stack_top、清零 .bss，配置 DMW0 直接映射低 PLV0 物理 identity 区域、STLBPS.PS=12、四级 9-bit 页表 PWCL/PWCH、TLB refill 入口 CSR 0x88、trap 入口 CSR 0xc、trap 栈 CSR 0x30、ECFG/PRMD/EUEN/CRMD 后调用 kernel_main；返回进入 idle 0。',
+      '平台：QEMU virt，加载地址 0x200000，直接加载 ELF；串口 16550 位于 0x1fe001e0；关机通过 ACPI GED sleep-control 0x100e001c 写入 (5 << 2) | 0x20（S5）。',
+      '内存：ram_range() = 0x04000000 .. +FRAME_POOL_BYTES；kernel_identity_range() = 0x00200000..max(0x06000000, 池末尾)；mmio_identity_range() = 0x10000000..0x80000000；用户页表不复制内核 identity 映射。',
+      '地址空间：四级页表，USER_VA_LIMIT = 1 << 47；TrapFrame 保存 32 个寄存器与 era/prmd/estat/badv；trap 入口在 32 KiB trap 栈；页错误检测 PIS 与 PME；flush_tlb 使用 dbar 0、invtlb 0x0、dbar 0。',
+      '设备：virtio_mmio_slots() 为空；pci_ecam() = 0x20000000（长 0x08000000），pci_mmio_window() = 0x40000000（长 0x40000000）；ELF_MACHINE=258；CLONE_TLS_ARG=4，CLONE_CHILD_TID_ARG=3。',
+      '时间与信号：rdtime.d 与 cpucfg 报告的频率；rt_sigframe 576 字节（128 字节 siginfo + 448 字节 ucontext），trampoline VA 0x3f_ffff_f000 为 ori a7,zero,139; syscall 0；定时器通过 ECFG.TIMER、TCFG 与 TICLR 使能/应答/编程。'
+    ],
+    interfaces: ['实现 ostd::hal 公共接口与 loongarch64 paging 后端。'],
+    notes: ['信号帧与定时器 HAL 原语已实现；内核信号投递、sigreturn 处理与定时器抢占调度尚未接入。']
+  },
+  'ostd-hal-host': {
+    title: 'host 回退与桩', kind: 'HAL 非裸机目标', layerLabel: 'ostd / HAL', tab: 'ostd',
+    status: '仅用于检查', statusKind: 'neutral',
+    short: '非裸机目标（如主机 cargo check）回退：USER_MODE_SUPPORTED=false，页表/信号操作返回失败或空。',
+    summary: 'ostd/src/hal/host/mod.rs、paging_stub.rs 与 trap_stub.rs 为不在 riscv64/loongarch64 上的构建提供回退：USER_MODE_SUPPORTED=false，ram_range() 返回 (0, 0)，页表操作返回失败或 None，信号帧/trap 函数为桩；不用于实际运行。',
+    files: ['ostd/src/hal/host/mod.rs', 'ostd/src/hal/paging_stub.rs', 'ostd/src/hal/trap_stub.rs'],
+    duties: [
+      '提供与 HAL 公共接口同形的编译期占位实现，支持主机侧类型检查。',
+      '禁用用户态路径（USER_MODE_SUPPORTED = false）。'
+    ],
+    interfaces: ['与 riscv64 / loongarch64 HAL 导出相同接口集合。'],
+    limits: ['不执行真实启动、分页、trap 或用户态进入；仅用于非裸机开发检查。']
+  },
+  'ostd-hal-signal': {
+    title: '信号帧与 rt_sigframe 布局', kind: 'HAL 原语', layerLabel: 'ostd / HAL', tab: 'ostd',
+    status: 'HAL 已实现，内核投递待接入', statusKind: 'partial',
+    short: '架构无关的 SignalInfo/AltStack/FrameState 与按架构的 rt_sigframe 编解码、trampoline。',
+    summary: 'hal/signal.rs 定义架构无关的 SignalInfo、SignalAltStack 与 SignalFrameState；riscv64 与 loongarch64 的 signal.rs 提供 encode_rt_sigframe / decode_rt_sigframe、RT_SIGFRAME_SIZE / RT_SIGFRAME_UC_OFFSET、SIGRETURN_TRAMPOLINE_VA 与机器码字节。',
+    files: ['ostd/src/hal/signal.rs', 'ostd/src/hal/riscv64/signal.rs', 'ostd/src/hal/loongarch64/signal.rs', 'ostd/src/hal/mod.rs'],
+    duties: [
+      'riscv64：rt_sigframe 1088 字节，ucontext 偏移 128；trampoline 位于 0x0000_003f_ffff_f000，机器码 li a7,139; ecall；FP 扩展状态编码清零、不恢复。',
+      'loongarch64：rt_sigframe 576 字节，ucontext 偏移 128；trampoline 位于 0x0000_003f_ffff_f000，机器码 ori a7,zero,139; syscall 0；不发射 FP/LSX/LASX 扩展上下文，sigreturn 拒绝不支持的扩展状态。',
+      '提供固定 trampoline 常量供用户态信号返回路径映射到固定虚拟地址。'
+    ],
+    interfaces: ['SignalInfo { signo, errno, code }、SignalAltStack { sp, flags, size }、SignalFrameState { mask, altstack }；encode/decode_rt_sigframe。'],
+    limits: ['内核 RtSigaction(134)/RtSigprocmask(135)/RtSigreturn(139) 仍为兼容占位，无真实信号投递、处理器调用或 sigreturn 恢复链路。']
+  },
+  'ostd-hal-timer': {
+    title: '定时器中断 HAL 原语', kind: 'HAL 原语', layerLabel: 'ostd / HAL', tab: 'ostd',
+    status: 'HAL 已实现，内核调度未接入', statusKind: 'partial',
+    short: 'enable / acknowledge / set_next_timer_after_us 已就绪；内核仍为协作调度与忙等。',
+    summary: 'HAL 在 riscv64 与 loongarch64 上实现 enable_timer_interrupt、acknowledge_timer_interrupt 与 set_next_timer_after_us；内核当前仍为单 hart 协作调度，不启用时钟中断抢占，空闲等待使用 busy_wait_ms。',
+    files: ['ostd/src/hal/riscv64/mod.rs', 'ostd/src/hal/loongarch64/mod.rs', 'ostd/src/hal/mod.rs'],
+    duties: [
+      'riscv64：使能 sie.STIE，通过 SBI set_timer 编程下一次截止时间，应答时 sbi_set_timer(u64::MAX) 解除定时器。',
+      'loongarch64：操作 ECFG.TIMER、TCFG 与 TICLR CSR 使能、编程并应答一次性定时器。',
+      '与 busy_wait_ms、current_time_us/ms 共同构成时间相关 HAL 原语。'
+    ],
+    interfaces: ['enable_timer_interrupt()、acknowledge_timer_interrupt()、set_next_timer_after_us(delta_us)。'],
+    limits: ['内核不调用上述原语；无时钟中断驱动的抢占调度或真正的睡眠唤醒，纳米睡眠/futex 超时依赖 busy_wait_ms 等到最近截止时间。']
+  },
+  'ostd-hal-trap': {
+    title: 'TrapFrame 与架构 trap/进入入口', kind: 'HAL ABI', layerLabel: 'ostd / HAL', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: '32 KiB trap 栈入口汇编、TrapFrame 共享 ABI、enter_user_root 与 switch_root/TLB 刷新。',
+    summary: 'ostd/src/hal/<arch>/trap.rs 定义 TrapFrame 并生成架构 trap 入口汇编与用户态进入/切换原语：riscv64 使用 stvec/sscratch/satp/sret 与 sfence.vma；loongarch64 使用 CSR 0xc trap 入口、TLB refill、PGDH/PGDL、ertn 与 invtlb。',
+    files: ['ostd/src/hal/riscv64/trap.rs', 'ostd/src/hal/loongarch64/trap.rs'],
+    duties: [
+      '在 32 KiB trap 栈上保存用户寄存器到 TrapFrame，并调用内核 trap 策略 __sparkle_trap_rust。',
+      'TrapFrame 提供 is_syscall、syscall_number、syscall_args、advance_sepc、is_write_page_fault、sepc、stval、cause 等访问辅助。',
+      'switch_root 切换根页表并刷新 TLB；enter_user_root 安装 trap 向量与根页表并返回用户态。'
+    ],
+    interfaces: ['TrapFrame（共享 ABI）；ostd::hal 内部导出 switch_root / enter_user_root；ostd::task::enter_user* 转发。'],
+    notes: ['trap 策略（页故障处理、COW/延迟映射、syscall 分派、未处理 trap 退出）位于 kernel/src/trap.rs，不在 HAL 内。']
+  },
+  'ostd-linker': {
+    title: '链接脚本', kind: 'HAL 链接配置', layerLabel: 'ostd / HAL', tab: 'ostd',
+    status: '已实现', statusKind: 'ok',
+    short: '保留 .text.entry 入口段，定义 .text/.rodata/.data/.bss、64 KiB .stack 与符号。',
+    summary: 'ostd/src/hal/linker/{riscv64,loongarch64}.ld 定义内核镜像布局：保留 .text.entry 入口段，顺序放置 .text、.rodata、.data、.bss 与 64 KiB .stack，并定义 __stack_top、__bss_start、__bss_end。',
+    files: ['ostd/src/hal/linker/riscv64.ld', 'ostd/src/hal/linker/loongarch64.ld', 'kernel/build.rs'],
+    duties: [
+      '为各架构提供启动期栈顶与 .bss 清零边界符号。',
+      '由 kernel/build.rs 按目标架构注入链接脚本，并启用 --gc-sections。',
+      '链接地址：riscv64 0x80200000、loongarch64 0x200000；产物为静态 ELF。'
+    ],
+    interfaces: ['链接符号：__stack_top、__bss_start、__bss_end。']
+  },
+
+  'kernel-main': {
+    title: 'kernel 主入口与库导出', kind: 'kernel 核心', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: 'kernel_main：日志 → 堆/物理页 → fs::init → task::run_init → hal::exit(0)。',
+    summary: 'kernel 同时提供库 sparkle_kernel 与二进制 sparkle-kernel。二进制 kernel_main 是正常内核入口：初始化日志与内存；在 USER_MODE_SUPPORTED 为真时初始化文件系统并运行用户 init；最后调用 hal::exit(0)。',
+    files: ['kernel/src/main.rs', 'kernel/src/lib.rs', 'kernel/src/panic.rs', 'kernel/build.rs'],
+    duties: [
+      'kernel_main：logging::init() → mm::init() → 若 USER_MODE_SUPPORTED 则 fs::init() 与 task::run_init() → hal::exit(0)。',
+      'lib.rs 导出 driver、fs、hal、logging、mm、net、task；panic、sync、syscall、trap 为私有模块。',
+      'kernel/src/panic.rs 定义 #[panic_handler]，通过 log::error! 打印后用 hal::exit(1) 主动关机。',
+      'kernel/build.rs 按目标架构注入 HAL 链接脚本并编译嵌入 tests/user 的 freestanding /init。'
+    ],
+    interfaces: ['库 crate 名 sparkle_kernel；二进制 sparkle-kernel；入口 extern "C" fn kernel_main() -> !。'],
+    limits: ['若 fs::init() 未探测到块设备或 EXT4 挂载失败，仅记录告警/错误并返回；后续加载 /init 失败会以 exit(1) 结束。']
+  },
+  'kernel-logging-panic': {
+    title: 'logging 与 panic', kind: 'kernel 基础设施', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '基于 log 的控制台日志；panic 打印信息后主动关机，避免评测等待超时。',
+    summary: 'logging.rs 基于 log facade 将内核日志写入 console；panic.rs 实现 panic handler，打印 panic 信息后调用 hal::exit(1)，使失败快速结束而非停机等待评测超时。',
+    files: ['kernel/src/logging.rs', 'kernel/src/panic.rs'],
+    duties: [
+      '初始化 log 并适配 kernel::console 输出。',
+      'panic handler 打印错误并调用 hal::exit(1)。'
+    ],
+    interfaces: ['sparkle_kernel::logging::init()；panic 由 lib 私有模块注册。']
+  },
+  'kernel-trap': {
+    title: 'trap · 用户 trap 策略', kind: 'kernel 核心', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '处理用户写页故障、系统调用、非写页延迟故障；未处理 trap 打印并 exit(1)。',
+    summary: 'kernel/src/trap.rs 提供 __sparkle_trap_rust，处理 HAL trap 入口转交的用户 trap：写页故障先尝试 COW/延迟页解析；系统调用推进 sepc、准备上下文、调用 sparkle_syscall_dispatch 并由 finish_syscall 调度；非写页故障尝试延迟映射；其余记录原因并退出。',
+    files: ['kernel/src/trap.rs'],
+    duties: [
+      '写页故障：frame.is_write_page_fault() → process::handle_page_fault(stval)；失败记录 cause/sepc/stval 并 hal::exit(1)。',
+      '系统调用：frame.is_syscall() → 读取参数、advance_sepc(4)、process::prepare_syscall(frame)、调用 sparkle_syscall_dispatch、process::finish_syscall(frame, result)。',
+      '非写页故障：process::handle_lazy_page_fault(stval) 按需映射延迟匿名页。',
+      '其余用户 trap：log::error! 打印 cause/sepc/stval 后 hal::exit(1)。'
+    ],
+    interfaces: ['__sparkle_trap_rust(&mut TrapFrame)；调用 task::process 的 handle_page_fault / handle_lazy_page_fault / prepare_syscall / finish_syscall。'],
+    notes: ['TrapFrame 布局与字段偏移在 ostd::hal 定义；本模块只实现策略。']
+  },
+  'kernel-syscall': {
+    title: 'syscall · ABI 与分派', kind: 'kernel 核心', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: 'SyscallArgs/Errno/SyscallResult、用户字符串读取、固定顺序 dispatch 与 C ABI 入口。',
+    summary: 'kernel/src/syscall/mod.rs 定义 SyscallArgs { args: [usize; 6] }、Linux 负数风格 Errno（as_isize 取负）与 SyscallResult = Result<isize, Errno>，提供用户 cstring/argv 读取辅助，按固定顺序查询各子系统 API 模块并重导出过程宏。',
+    files: ['kernel/src/syscall/mod.rs', 'kernel/src/syscall/api.rs'],
+    duties: [
+      'dispatch(num, args) 顺序：net::api → fs::api → mm::api → task::api → hal::api → sync::api → syscall::api；全部 None 返回 Errno::ENOSYS。',
+      'sparkle_syscall_dispatch(num, a0..a5)：usize 转 u16 失败返回 ENOSYS；成功结果返回值，错误返回 err.as_isize()。',
+      'read_user_cstring 最多读取 256 字节；read_user_argv 最多 32 项，经 mm::copy_from_user 访问用户内存。',
+      '重导出 sparkle_syscall_macros 的 syscall 与 syscall_api 宏；api.rs 注册 Syslog 116。'
+    ],
+    interfaces: ['pub fn dispatch(num: u16, args: &SyscallArgs) -> SyscallResult；extern "C" fn sparkle_syscall_dispatch(...) -> isize。'],
+    notes: ['net::api 对 socket 类型 fd 上的 fcntl(25)/close(57)/read(63)/write(64) 先行处理，其余 fd 返回 None 交回 fs。']
+  },
+  'kernel-syscall-api': {
+    title: 'syscall::api · Syslog', kind: 'kernel API 模块', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '通过 #[syscall_api] 注册 Syslog 116，无其他系统调用。',
+    summary: 'kernel/src/syscall/api.rs 使用 #[syscall_api] 声明 Syslog(syslog, 116)；其余 syscall 模块的 api.rs 按同一机制注册各自系统调用。',
+    files: ['kernel/src/syscall/api.rs'],
+    duties: ['注册 Syslog 116 并生成枚举与 dispatch。'],
+    interfaces: ['pub fn dispatch(num: u16, args: &SyscallArgs) -> Option<SyscallResult>。']
+  },
+  'kernel-apis': {
+    title: '子系统 api.rs 模块', kind: 'API 注册汇总', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '7 个 API 模块共 106 个独立编号 syscall，过程宏生成枚举与 match 分派。',
+    summary: '每个子系统目录暴露 api.rs，使用 #[syscall_api] 标注内联模块并以 #[syscall(Name, Num)] 标注处理函数。宏为模块生成 enum Syscall { Name = Num, ... } 与 dispatch(num, args) -> Option<SyscallResult>，校验模块内名称与编号唯一；无处理函数的模块生成空 enum 与始终返回 None 的 dispatch。',
+    files: ['kernel/src/fs/api.rs', 'kernel/src/mm/api.rs', 'kernel/src/task/api.rs', 'kernel/src/net/api.rs', 'kernel/src/hal/api.rs', 'kernel/src/sync/api.rs', 'kernel/src/syscall/api.rs'],
+    duties: [
+      'fs：37 个（文件、目录、fd、管道、stat、truncate、mount 等）。',
+      'mm：4 个（Brk、Munmap、Mmap、Mprotect）。',
+      'task：45 个（进程/线程、clone/exec/wait/exit、时间、凭证与信号占位、调度参数、futex 协作路径等）。',
+      'net：18 个（socket 与 pselect6/setsid/getrusage）；另有 4 个 socket fd 拦截项。',
+      'hal：0 个（空模块）；sync：1 个（Futex 98）；syscall：1 个（Syslog 116）。'
+    ],
+    interfaces: ['每模块 dispatch(num, args) -> Option<SyscallResult>；由 kernel/src/syscall/mod.rs 按顺序组合。'],
+    notes: ['宏实现位于 syscall-macros/src/lib.rs；不依赖链接段注册。']
+  },
+
+  'kernel-driver': {
+    title: 'driver / virtio 平台实现', kind: 'kernel 驱动', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现（blk）/ 基础（net）', statusKind: 'partial',
+    short: '基于 ostd DMA/MMIO 实现 virtio::Transport；探测 virtio-blk 与 virtio-net。',
+    summary: 'kernel/src/driver 在 ostd 的 DMA/MMIO 原语之上实现 virtio::DmaBuffer 与 virtio::Transport（MMIO 与 PCI 两种传输），并通过 kernel::driver 暴露 VirtioBlk、VirtioNet、probe_block、probe_net、BlockError、NetError、PacketIo、SECTOR_SIZE 等。',
+    files: ['kernel/src/driver/mod.rs', 'kernel/src/driver/virtio/mod.rs', 'kernel/src/driver/virtio/mmio.rs', 'kernel/src/driver/virtio/pci.rs'],
+    duties: [
+      'DmaBuffer 适配 ostd::dma::DmaBuffer 为 virtio::DmaBuffer（物理地址、长度与 volatile 访问）。',
+      'DeviceTransport 枚举 Mmio/Pci 实现 virtio::Transport，封装复位、状态、特性协商与队列配置。',
+      'probe_block() 先探测 riscv64 virtio-mmio 槽位，再探测 PCI ECAM 上的 virtio-blk 设备。',
+      'probe_net() 以 MMIO device id 1 或 PCI 设备 ID 0x1000/0x1041 探测 virtio-net，完成复位、特性协商（MAC/STATUS/VERSION_1）、收发队列 0/1 配置与 MAC 读取。'
+    ],
+    interfaces: ['VirtioBlk = virtio::VirtioBlk<DeviceTransport>；VirtioNet = virtio::VirtioNet<DeviceTransport>；probe_block()、probe_net()。'],
+    limits: ['virtio-net 仅作为探测/协商/队列配置基础，不执行包收发，也未接入 kernel/src/net 的 loopback 栈。']
+  },
+  'virtio-crate': {
+    title: 'virtio/ · 独立协议与设备库', kind: '独立 crate', layerLabel: 'crates', tab: 'kernel',
+    status: '已实现（blk）/ 基础（net）', statusKind: 'partial',
+    short: '不依赖 ostd 的 no_std 库：定义 Transport / DmaBuffer trait、VirtioBlk 与 VirtioNet。',
+    summary: 'virtio crate 是独立的 no_std 库，不依赖 ostd：定义硬件无关的 virtio 协议、队列、块设备与网络设备基础，导出 DmaBuffer 与 Transport trait，由 kernel 实现 Transport。',
+    files: ['virtio/src/lib.rs', 'virtio/src/transport.rs', 'virtio/src/queue.rs', 'virtio/src/state.rs', 'virtio/src/blk.rs', 'virtio/src/net.rs'],
+    duties: [
+      '定义 DmaBuffer 与 Transport trait；导出 VirtioBlk<T: Transport>、VirtioNet<T: Transport>、NetFeatures、PacketIo、NetError、BlockError、队列与特性常量。',
+      'VirtioBlk 通过 Transport 与 DmaBuffer 执行扇区读写，校验请求长度、对齐、容量与溢出。',
+      'VirtioNet 完成设备复位、NetFeatures（MAC/STATUS/VERSION_1）协商、RX/TX 队列（0/1）配置与 MAC 地址读取。',
+      '导出 SECTOR_SIZE、MAX_PACKET_SIZE、RX_BUFFER_COUNT、TX_BUFFER_COUNT 等常量。'
+    ],
+    interfaces: ['Transport { Buffer = DmaBuffer, alloc_buffer, is_modern, reset, status, ... }；VirtioBlk::read_sectors/write_sectors；VirtioNet 基础构造与队列配置。'],
+    limits: ['网络设备尚未实现包收发；内核网络栈当前完全基于进程内 loopback。']
+  },
+  'console-crate': {
+    title: 'console/ · sparkle-console', kind: '独立 crate', layerLabel: 'crates', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '基于 ostd::hal::console_write 的格式化输出与 print!/println! 宏。',
+    summary: 'console crate 提供 no_std 格式化控制台输出，内部 Writer 将格式化的字符串经 ostd::hal::console_write 写入平台串口；导出 print! 与 println! 宏，供 kernel 与 tests 使用。',
+    files: ['console/src/lib.rs'],
+    duties: [
+      'write_fmt 基于 core::fmt::Write 向 ostd::hal::console_write 输出字符串。',
+      '导出 print! 与 println! 宏。'
+    ],
+    interfaces: ['sparkle_console::{write_fmt, print!, println!}；依赖 ostd::hal。']
+  },
+  'syscall-macros': {
+    title: 'syscall-macros/ · 过程宏', kind: '独立 crate', layerLabel: 'crates', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '#[syscall_api] 与 #[syscall(Name, Num)] 生成 syscall 枚举和基于 match 的 dispatch。',
+    summary: 'syscall-macros 是过程宏 crate（sparkle-syscall-macros）：#[syscall_api] 标注内联模块，#[syscall(Name, Num)] 标注处理函数；宏为模块生成模块内 enum Syscall 与基于 match 的 dispatch，并校验名称与编号唯一。',
+    files: ['syscall-macros/src/lib.rs'],
+    duties: [
+      '为 #[syscall_api] 模块生成 enum Syscall { Name = Num, ... } 与 dispatch(num, args) -> Option<SyscallResult>。',
+      '校验同一模块内 syscall 名称与编号唯一。',
+      '无处理函数的模块生成空 enum Syscall {} 与始终返回 None 的 dispatch。'
+    ],
+    interfaces: ['过程宏：#[syscall_api]（内联模块属性）、#[syscall(Name, Num)]（函数属性）。'],
+    notes: ['分派通过编译期生成的 match 完成，不依赖链接段。']
+  },
+
+  'kernel-fs': {
+    title: 'fs · 文件系统子系统', kind: 'kernel 子系统', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现（只读 EXT4 + 内存 overlay）', statusKind: 'ok',
+    short: '探测块设备、只读挂载 EXT4、安装 RootFs，创建 /tmp 与内嵌 /init。',
+    summary: 'kernel/src/fs 负责启动期文件系统初始化与 VFS 抽象：探测 virtio-blk，经 ext4-view 只读挂载 EXT4，安装由 Ext4Overlay + ProcFs + DevFs 组成的 RootFs，创建 /tmp，并在 /init 不存在时写入构建期嵌入的用户态程序。',
+    files: ['kernel/src/fs/mod.rs', 'kernel/src/fs/vfs.rs', 'kernel/src/fs/ext4.rs', 'kernel/src/fs/fs_impls/mod.rs', 'kernel/src/fs/api.rs'],
+    duties: [
+      'fs::init()：driver::probe_block() → mount(blk) 只读 EXT4 → fs_impls::root::install_from_ext4 → 确保 /tmp 存在 → 缺失时创建 /init 并写入 EMBEDDED_INIT。',
+      'fs::mount 重新导出 ext4::mount；EMBEDDED_INIT 来自 OUT_DIR/sparkle-init（kernel/build.rs 生成）。',
+      '挂载失败或无块设备时记录日志并返回；init 失败不阻止 kernel_main 继续进入 run_init，但后续加载 /init 失败会 exit(1)。'
+    ],
+    interfaces: ['fs::{init, mount}；fs::vfs 全局挂载与 Vfs trait；fs::fs_impls 具体实现；fs::api 37 个 syscall。'],
+    limits: ['写入只保存在内存 overlay，不回写块设备，重启丢失；无真实挂载表与会话级文件系统代码。']
+  },
+  'kernel-vfs-trait': {
+    title: 'Vfs trait 与全局挂载', kind: 'kernel VFS', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: 'Vfs trait（含 truncate/pipe_poll）、FileMeta/PipePoll 与全局 Mutex<Option<Box<dyn Vfs>>>。',
+    summary: 'vfs.rs 定义 Vfs trait 与全局挂载点 Mutex<Option<Box<dyn Vfs>>>，由 with_vfs 访问；normalize 统一路径规范化。trait 覆盖存在性、目录判断、元数据、文件读写、创建/删除/重命名、目录遍历與管道操作。',
+    files: ['kernel/src/fs/vfs.rs'],
+    duties: [
+      'Vfs 操作：exists、is_dir、metadata、read_file、create_file、mkdir、unlink、rename、remove_dir、write_at、truncate、read_at、list_dir。',
+      '管道操作：create_pipe、pipe_write、pipe_read、pipe_poll（返回 PipePoll { readable, writable } 非消费式就绪快照）。',
+      'FileMeta { inode, size, mode, nlink } 与 normalize(cwd, path) 路径规范化。',
+      'install(vfs) 与 with_vfs 访问全局挂载点。'
+    ],
+    interfaces: ['pub trait Vfs: Send；with_vfs、normalize、install；PipePoll。'],
+    notes: ['具体文件系统实现位于 fs_impls：RootFs、Ext4Overlay、MemVfs、ProcFs、DevFs。']
+  },
+  'kernel-ext4': {
+    title: 'ext4-view 只读适配', kind: 'kernel 文件系统', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '将 VirtioBlk 适配为 ext4_view::Ext4Read 并挂载只读 EXT4。',
+    summary: 'fs/ext4.rs 将 kernel::driver::VirtioBlk 适配为 ext4_view::Ext4Read，供 ext4-view 只读解析 EXT4 文件系统；Ext4Overlay 使用 ostd::sync::SingleHart<Ext4> 包裹得到的句柄并通过互斥访问串行化。',
+    files: ['kernel/src/fs/ext4.rs', 'kernel/src/fs/fs_impls/overlay.rs'],
+    duties: [
+      '包装 VirtioBlk 读取请求并转换为 ext4_view 的读取错误。',
+      '提供 mount(blk) -> Result<Ext4, Ext4Error>，由 fs::init 与 disk 测试调用。',
+      '作为 Ext4Overlay 的只读基础层，不提供写入回写。'
+    ],
+    interfaces: ['pub use ext4::mount；fs::mount 供 tests::run_disk_tests 使用。'],
+    limits: ['只读；EXT4 写入通过上层内存 overlay 表达，不落盘。']
+  },
+  'kernel-overlay': {
+    title: 'Ext4Overlay · 内存可写叠加', kind: 'kernel 文件系统', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '只读 Ext4 基础层 + MemVfs 可写树 + whiteout；路径别名与 busybox 回退。',
+    summary: 'Ext4Overlay 以 ext4_view::Ext4 为只读基础层，叠加可写内存树 MemVfs 与 whiteout 集合：新文件/目录修改留在内存，首次写入、截断或重命名基础文件时从 EXT4 读入并物化；支持官方镜像的套件路径别名与 /bin 回退。',
+    files: ['kernel/src/fs/fs_impls/overlay.rs'],
+    duties: [
+      '基础只读访问经 SingleHart<Ext4> 与内存树 MemVfs 组合；whiteout 记录被删除的基础路径。',
+      '首次写入/截断/重命名基础文件时从 EXT4 物化到内存 overlay。',
+      '路径解析：/bin、/lib、/lib64、/usr/lib、/usr/lib64 到套件目录（/glibc 或 /musl）的别名映射，及 /bin/* 到套件 busybox 的回退。',
+      '支持 create/mkdir/unlink/rename/remove_dir/write_at/truncate/read_at/list_dir 与 pipe 操作透传。'
+    ],
+    interfaces: ['实现 Vfs trait；RootFs 将非 /proc、/dev 路径路由到此层。'],
+    limits: ['所有写入保存在内存，重启丢失；未实现块粒度磁盘同步与真实 inode 分配策略。']
+  },
+  'kernel-rootfs': {
+    title: 'RootFs · 根文件系统路由', kind: 'kernel 文件系统', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '/proc → ProcFs，/dev → DevFs，其余 → Ext4Overlay；根目录追加 proc/dev。',
+    summary: 'RootFs 组合 Ext4Overlay、ProcFs 与 DevFs，并按路径前缀路由：/proc 走 ProcFs，/dev 走 DevFs，其余走 Ext4Overlay；根目录与 /dev 等目录列表按需追加子挂载目录名称。install_from_ext4 构建并安装根文件系统。',
+    files: ['kernel/src/fs/fs_impls/root.rs'],
+    duties: [
+      'route(path) 判定 /proc、/dev 与其余路径。',
+      'install_from_ext4(ext4) 创建 Ext4Overlay、ProcFs、DevFs 并安装为全局 VFS。',
+      '实现 Vfs trait 并将管道操作转发到 Ext4Overlay/MemVfs。'
+    ],
+    interfaces: ['pub fn install_from_ext4(ext4: ext4_view::Ext4)；实现 Vfs。'],
+    notes: ['目录列表在根目录追加 proc、dev；/proc/self 由 ProcFs 解析为当前 pid。']
+  },
+  'kernel-memvfs': {
+    title: 'MemVfs · 内存文件与管道', kind: 'kernel 文件系统', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: 'BTreeMap<String, VNode> 保存目录/文件；VecDeque 管道队列（16 KiB 有界）。',
+    summary: 'MemVfs 使用 BTreeMap<String, VNode> 保存目录与文件内容、inode 与权限，支持创建、按偏移写入扩展与 truncate（补零或截断）、含子树的重命名、删除及管道队列。',
+    files: ['kernel/src/fs/fs_impls/mem.rs', 'kernel/src/fs/fs_impls/overlay.rs'],
+    duties: [
+      '目录/文件节点与内容读写、偏移扩展补零、截断、重命名子树、删除。',
+      '管道队列 VecDeque<u8>，每管道容量 16 KiB；pipe_poll 非消费式查询可读/可写。',
+      '作为 Ext4Overlay 的可写层，承载物化后的文件与新建项。'
+    ],
+    interfaces: ['实现 Vfs；被 Ext4Overlay 与 RootFs 使用。'],
+    notes: ['不分配真实磁盘 inode；文件元数据 inode 采用路径哈希等轻量策略（Ext4Overlay 基础文件）。']
+  },
+  'kernel-procfs': {
+    title: 'ProcFs · 进程与系统信息', kind: 'kernel 文件系统', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '/proc/mounts、meminfo、uptime 与 /proc/<pid>/{stat,status,cmdline}、/proc/self。',
+    summary: 'ProcFs 在内存中提供 /proc/mounts、/proc/meminfo、/proc/uptime 与 /proc/<pid>/{stat,status,cmdline}（/proc/self 指向当前 pid），并列出各进程目录。',
+    files: ['kernel/src/fs/fs_impls/procfs.rs'],
+    duties: [
+      '解析与按需生成 /proc 下固定文件与进程条目。',
+      '列出根 /proc 与进程子目录；读取 cmdline 等按当前任务状态生成内容。'
+    ],
+    interfaces: ['实现 Vfs trait；由 RootFs 路由。']
+  },
+  'kernel-devfs': {
+    title: 'DevFs · 固定设备表', kind: 'kernel 文件系统', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: 'null/zero/random/urandom/tty/console/rtc 设备；xorshift urandom 与 RTC ioctl。',
+    summary: 'DevFs 提供 /dev/null、/dev/zero、/dev/random、/dev/urandom、/dev/tty、/dev/console、/dev/rtc、/dev/rtc0、/dev/misc/rtc 及目录 /dev、/dev/misc。null/tty/console 写入丢弃、读返回 0；zero 填充 0；random/urandom 由时间与原子计数器混合的 xorshift 产生；RTC 通过 ioctl(RTC_RD_TIME) 读取 HAL 当前时间。',
+    files: ['kernel/src/fs/fs_impls/devfs.rs'],
+    duties: [
+      '实现固定设备路径的 exists/is_dir/metadata/read_at/write_at/truncate 与目录列表。',
+      '设备 fstat/stat 报告对应字符设备 rdev 主次设备号。',
+      'RTC 设备 ioctl(RTC_RD_TIME) 返回换算后的 rtc_time 结构。'
+    ],
+    interfaces: ['实现 Vfs trait；由 RootFs 将 /dev 前缀路由到此。'],
+    limits: ['/dev/urandom 为伪随机 xorshift 源，非密码学安全熵源；无真实字符设备驱动。']
+  },
+  'kernel-fs-api': {
+    title: 'fs::api · 37 个文件系统 syscall', kind: 'API 模块', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '文件/目录/fd/管道/stat/truncate/mount/umount 等 37 个系统调用。',
+    summary: 'kernel/src/fs/api.rs 通过 #[syscall_api] 注册 37 个系统调用，覆盖路径操作、文件描述符、管道、目录遍历、元数据、截断、预读预写与挂载兼容入口。',
+    files: ['kernel/src/fs/api.rs'],
+    duties: [
+      '已注册：GetCwd 17、Dup 23、Dup3 24、Fcntl 25、Ioctl 29、MkdirAt 34、UnlinkAt 35、RenameAt 38、Umount2 39、Mount 40、Statfs 43、Fstatfs 44、Truncate 45、Ftruncate 46、FaccessAt 48、Chdir 49、OpenAt 56、Close 57、Pipe2 59、GetDents64 61、Lseek 62、Read 63、Write 64、Writev 66、Pread64 67、Pwrite64 68、Ppoll 73、Readlinkat 78、NewFstatat 79、Fstat 80、Fsync 82、Fdatasync 83、UtimensAt 88、SocketPair 199、RenameAt2 276、Statx 291、FaccessAt2 439。',
+      'O_TRUNC 在 openat 打开已有文件时调用 Vfs::truncate(path, 0)；O_TMPFILE | O_DIRECTORY 在 /tmp 下创建 .tmpfile-<pid>-<seq>。',
+      'Fsync/Fdatasync 直接成功；Mount/Umount2 只校验目录存在；Statfs/Fstatfs 返回固定 ext4 魔数 0xef53；Readlinkat 返回 EINVAL；Ioctl 除 RTC 外返回 ENOTTY。'
+    ],
+    interfaces: ['api::dispatch(num, args) -> Option<SyscallResult>；socket 类型 fd 的 read/write/close/fcntl 由 net::api 优先处理。'],
+    limits: ['未链接文件的 Ftruncate 返回成功但不改变内容；Mmap 对路径不存在的 fd 回退匿名零页映射（fd 按路径建模的兼容捷径）。']
+  },
+
+  'kernel-task': {
+    title: 'task · 任务子系统入口', kind: 'kernel 子系统', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: 'run_init：确保 /tmp 存在，读取并加载 /init 为 PID 1 进入用户态。',
+    summary: 'kernel/src/task 提供进程/线程管理、协作调度、ELF64 加载、init 启动与 45 个任务相关系统调用。task::run_init 在启动前确保 /tmp 存在，随后经 process::start_init 加载 /init 并进入用户态。',
+    files: ['kernel/src/task/mod.rs', 'kernel/src/task/init.rs', 'kernel/src/task/process.rs', 'kernel/src/task/elf.rs', 'kernel/src/task/api.rs'],
+    duties: [
+      'run_init() 检查 /tmp 目录，不存在则创建，然后调用 process::start_init()。',
+      'start_init() 经 VFS 读取 /init，ELF 加载地址空间、映射用户栈并建立 PID 1，经 enter_user_root_phys 进入用户态。',
+      '导出 process 的 TaskManager、Process、SharedSpace 等与 api 模块。'
+    ],
+    interfaces: ['task::{run_init, process, elf, api}。']
+  },
+  'kernel-process': {
+    title: 'process.rs · 任务管理与调度', kind: 'kernel 核心', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现（协作调度）', statusKind: 'ok',
+    short: 'TaskManager、Process、SharedSpace/MmState、协作调度、fork/clone/exec/wait/futex/mmap/管道。',
+    summary: 'process.rs 定义全局 TaskManager 与 Process 状态、SharedSpace(Arc<SharedSpaceInner>)、MmState 与协作调度器，实现进程/线程生命周期、地址空间与虚存系统调用、等待/退出/信号兼容路径、管道与 futex 等待。',
+    files: ['kernel/src/task/process.rs'],
+    duties: [
+      'TaskManager：procs: BTreeMap<usize, Box<Process>>、queue: BinaryHeap<SchedEntry>、current、next_pid、next_seq；惰性 Mutex；start_init 建立 PID 1。',
+      'Process：pid、tgid、ppid、状态、退出码、space: Option<SharedSpace>、保存的 TrapFrame、cwd、comm、fd 表（上限 1024）、等待子进程/管道/futex/定时信息、clear_child_tid、priority、resched/jump_to_user。',
+      'SharedSpace 持有 Mutex<AddressSpace> 与 Mutex<MmState>；CLONE_VM/线程共享同一地址空间，fork 创建 COW 独立地址空间并克隆 MmState，execve 替换为新空间。',
+      '协作调度：状态 Runnable/WaitingChild/WaitingPipe/Sleeping/WaitingFutex/Zombie；队列按 priority 降序、入队序号 FIFO；仅在系统调用返回、yield、阻塞、退出或 clone 标记重调度时切换；无时钟抢占。',
+      '虚存：brk、匿名需求分页 mmap（MAP_ANONYMOUS，mmap_next 自 0x40000000 单调递增）、MAP_FIXED 先 unmap_range、文件映射急切复制、munmap/mprotect 逐页更新并刷新 TLB；用户访问闭包按需映射 lazy VMA 并解析 COW。',
+      '等待/退出/定时/同步：wait4（指定 pid、-1、WNOHANG）；普通进程退出置 Zombie、关闭管道/socket 端并唤醒等待者，线程立即移除；clear_child_tid 写 0 并 futex_wake；nanosleep/futex 超时经 busy_wait_ms 到最近截止时间。'
+    ],
+    interfaces: ['with_current_process、prepare_syscall、finish_syscall、handle_page_fault、handle_lazy_page_fault、start_init；进程/虚存/管道/futex 相关 syscall 实现。'],
+    limits: [
+      '单 hart 协作调度，无 SMP 与时钟中断抢占；空闲等待忙等。',
+      '信号、凭证与权限检查为兼容占位；调度策略/优先级/亲和性设置不改变队列行为；exit_group 与单任务 exit 共用路径。',
+      'brk 缩小只更新 brk 标记，不解除已映射页；文件映射急切复制。',
+      '文件描述符按路径而非 inode 建模：未链接文件 ftruncate/mmap 存在兼容捷径。'
+    ]
+  },
+  'kernel-elf': {
+    title: 'elf.rs · ELF64 加载器', kind: 'kernel ELF', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '加载 ET_EXEC/ET_DYN、PT_LOAD、PT_PHDR、PT_INTERP，并构造 256 页用户栈与 auxv。',
+    summary: 'task/elf.rs 校验 ELF64 小端、ELF_MACHINE 与 ET_EXEC/ET_DYN，映射 PT_LOAD 段并处理 PT_PHDR 与 PT_INTERP；对 ET_DYN 使用固定装载基址（主程序 0x100000、解释器 0x20000000），只有一个 PT_INTERP 解释器时一并加载并设置入口，同时在用户栈写入 argc/argv/envp/auxv。',
+    files: ['kernel/src/task/elf.rs'],
+    duties: [
+      '校验 ELF64 小端与目标机器；支持 ET_EXEC 与 ET_DYN。',
+      '按页先以可写映射写入文件数据，再设置最终 PF_R/W/X 权限；处理 PT_PHDR 与 PT_INTERP。',
+      '用户栈固定 USER_STACK_TOP = 0x7fff_f000 起 USER_STACK_PAGES=256 页（1 MiB），初始帧包含 argc/argv/envp/auxv 与 AT_RANDOM 数据。',
+      'auxv 提供 AT_PHDR、AT_PHENT、AT_PHNUM、AT_PAGESZ、AT_BASE、AT_ENTRY、AT_EXECFN 等。'
+    ],
+    interfaces: ['load_elf、LoadedElf、is_elf、setup_user_stack。'],
+    limits: ['固定装载基址与单个 PT_INTERP 解释器；路径/字符串读取上限 256 字节，argv 上限 32 项。']
+  },
+  'kernel-task-api': {
+    title: 'task::api · 45 个进程/时间 syscall', kind: 'API 模块', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现（含兼容占位）', statusKind: 'partial',
+    short: '进程/线程、clone/exec/wait/exit、时间、凭证与信号占位、调度参数、futex 协作路径。',
+    summary: 'kernel/src/task/api.rs 通过 #[syscall_api] 注册 45 个系统调用，覆盖进程与线程标识、退出与等待、调度让出、clone/execve、时间与睡眠、凭证/信号兼容占位、调度参数及少量进程信息。',
+    files: ['kernel/src/task/api.rs'],
+    duties: [
+      '已注册：GetPid 172、GetTid 178、GetPpid 173、Exit 93、ExitGroup 94、SchedYield 124、Clone 220、Execve 221、Wait4 260、Times 153、Uname 160、GetTimeOfDay 169、GetUid 174、GetEuid 175、GetGid 176、GetEgid 177、SetUid 146、SetGid 144、SetReUid 145、SetReGid 143、SetResUid 147、SetResGid 149、SetTidAddress 96、SetRobustList 99、RtSigaction 134、RtSigprocmask 135、RtSigreturn 139、ClockGettime 113、ClockGetres 114、ClockNanosleep 115、Prlimit64 261、GetRandom 278、Kill 129、Tkill 130、Tgkill 131、Sysinfo 179、SchedSetParam 118、SchedSetScheduler 119、SchedGetScheduler 120、SchedGetParam 121、SchedSetAffinity 122、SchedGetAffinity 123、SchedGetPriorityMax 125、SchedGetPriorityMin 126、Nanosleep 101。',
+      '时间来源为 HAL 单调时钟；nanosleep/clock_nanosleep 记录唤醒截止时间并置 Sleeping，由调度器在无其他可运行任务时忙等唤醒。',
+      'kill/tkill/tgkill 校验信号号 0..64；sig==0 仅探测存在性；非 0 将普通进程置 Zombie 并记录 128+(sig&0x7f)，线程立即移除；不支持信号处理函数或真实信号排队。'
+    ],
+    interfaces: ['api::dispatch(num, args) -> Option<SyscallResult>；处理函数委托给 process.rs / elf.rs。'],
+    limits: ['RtSig* 为兼容占位；凭证类返回成功且视为 uid/gid 0；调度参数类多为无操作或固定值；exit_group 与 exit 共用单任务路径；无真实信号投递（依赖 SIGALRM 的 netperf 测例受阻）。']
+  },
+  'kernel-mm': {
+    title: 'mm · 内核内存与用户拷贝', kind: 'kernel 子系统', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '注册全局分配器、初始化堆/页分配器与锁表，经 SharedSpace 闭包实现用户拷贝。',
+    summary: 'kernel/src/mm/mod.rs 注册 ostd::alloc::KernelAllocator 为 #[global_allocator]，init() 初始化内核堆与物理页分配器（ram_range + 内容页帧锁表），并通过 copy_from_user / copy_to_user 经当前进程 SharedSpace 的闭包接口访问用户内存，越界或不可访问返回 EFAULT。',
+    files: ['kernel/src/mm/mod.rs', 'kernel/src/mm/api.rs'],
+    duties: [
+      'static ALLOCATOR: ostd::alloc::KernelAllocator 注册为 #[global_allocator]。',
+      'init()：ostd::alloc::init() → 读取 hal::ram_range() → ostd::mm::init(start, end)（含 frame_lock 初始化）。',
+      'copy_from_user / copy_to_user：通过当前进程 space 的 with_user_read / with_user_write 获取按页切片并逐字节拷贝；失败返回 Errno::EFAULT。'
+    ],
+    interfaces: ['mm::{init, copy_from_user, copy_to_user, api}。'],
+    notes: ['用户拷贝持有内容页帧锁直至闭包结束；闭包内不做阻塞或重计算。']
+  },
+  'kernel-mm-api': {
+    title: 'mm::api · 4 个虚存 syscall', kind: 'API 模块', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: 'Brk 214、Munmap 215、Mmap 222、Mprotect 226。',
+    summary: 'kernel/src/mm/api.rs 通过 #[syscall_api] 注册 4 个虚存系统调用，具体语义由 task::process 的 MmState 与共享地址空间实现。',
+    files: ['kernel/src/mm/api.rs'],
+    duties: [
+      '注册 Brk 214、Munmap 215、Mmap 222、Mprotect 226。',
+      '匿名 mmap 登记 LazyVma 按需映射；MAP_ANONYMOUS=0x20、MAP_FIXED=0x10；地址为 0 时从 mmap_next（初始 0x40000000）分配。',
+      'munmap/mprotect 要求页对齐且按页操作，更新 MmState 范围、驻留集与 PTE 权限并刷新 TLB。'
+    ],
+    interfaces: ['api::dispatch；调用 task::process 的虚存实现。']
+  },
+  'kernel-hal': {
+    title: 'kernel::hal · 硬件抽象 facade', kind: 'kernel facade', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: 'pub use ostd::hal::* 转发平台接口；api.rs 为空 syscall 模块（0 个）。',
+    summary: 'kernel/src/hal/mod.rs 是对 ostd::hal 的内核侧 facade，直接 pub use ostd::hal::*，让内核子系统通过统一的 kernel::hal 访问常量与平台函数；hal/api.rs 使用 #[syscall_api] 声明空处理器模块，生成始终返回 None 的 dispatch。',
+    files: ['kernel/src/hal/mod.rs', 'kernel/src/hal/api.rs'],
+    duties: [
+      '转发 ostd::hal 的常量与函数（USER_MODE_SUPPORTED、CLONE_TLS_ARG、CLONE_CHILD_TID_ARG、exit、ram_range、console_write 等）。',
+      'api 模块注册 0 个系统调用，dispatch 始终返回 None。'
+    ],
+    interfaces: ['kernel::hal::*；hal::api::dispatch。']
+  },
+  'kernel-sync': {
+    title: 'sync · 同步与 Futex', kind: 'kernel 子系统', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现（最小 futex）', statusKind: 'ok',
+    short: '内核同步辅助；Futex 98 支持 WAIT/WAKE/WAIT_BITSET/WAKE_BITSET/REQUEUE。',
+    summary: 'kernel/src/sync 提供内核同步辅助与 Futex 系统调用实现：读取用户 u32 并比较期望值，超时/唤醒由任务状态 WaitingFutex 与调度器协作完成。',
+    files: ['kernel/src/sync/mod.rs', 'kernel/src/sync/api.rs'],
+    duties: [
+      '注册 Futex 98；FUTEX_WAIT（比较期望值，不等返回 EAGAIN，超时返回 ETIMEDOUT）、FUTEX_WAKE、FUTEX_WAIT_BITSET、FUTEX_WAKE_BITSET、FUTEX_REQUEUE / FUTEX_CMP_REQUEUE。',
+      '从用户内存读取 timespec 超时（地址 0 表示无限等待）；nsec >= 1e9 返回 EINVAL。',
+      '等待任务进入 WaitingFutex，在网络/管道事件、clear_child_tid 或超时后重新入队。'
+    ],
+    interfaces: ['Futex 98；process::futex_wait / futex_wake / futex_requeue。'],
+    limits: ['未实现优先级继承、bitset 掩码精确匹配等完整 futex 语义；不依赖时钟中断抢占。']
+  },
+  'kernel-net': {
+    title: 'net · loopback 网络栈', kind: 'kernel 子系统', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现（进程内 loopback）', statusKind: 'partial',
+    short: '按 socket token 索引的进程内状态与队列；IPv4/IPv6 TCP/UDP，无真实网卡。',
+    summary: 'kernel/src/net/mod.rs 实现 loopback IPv4/IPv6 TCP/UDP 网络状态：使用按 socket token 索引的 Socket 状态与队列，不经过真实网卡或 virtio-net；支持 127.0.0.1、::1 与 IPv4-mapped IPv6 转换，未绑定端口从 40000 起分配。',
+    files: ['kernel/src/net/mod.rs', 'kernel/src/net/api.rs'],
+    duties: [
+      '常量：AF_INET=2、AF_INET6=10、TOKEN_BASE=0x4000_0000、TOKEN_COUNT=0x0400_0000、WAKE_ID=0x3000_0000、TCP_RX_LIMIT=256 KiB、UDP_RX_LIMIT=16、UDP_MAX_PAYLOAD=65536、DEFAULT_SOCKBUF=212_992。',
+      'TCP 为面向连接的字节队列，每对端接收队列上限 256 KiB；UDP 为报文队列，每 socket 最多 16 个报文、单报文最大 65536 字节。',
+      'SockAddr 支持任意地址、loopback 与 family 转换；NetState 管理 socket、端口与等待参数，由 ostd::sync::Mutex 保护。',
+      '阻塞通过任务 WaitingFutex 与 WAKE_ID/网络事件唤醒协作完成。'
+    ],
+    interfaces: ['NetState/Socket/Proto/SockAddr/Datagram 等；由 net::api 系统调用实现使用。'],
+    limits: ['仅进程内 loopback；无 ICMP、raw socket、路由或真实网卡收发；virtio-net 未接入本栈。']
+  },
+  'kernel-net-api': {
+    title: 'net::api · 18 个网络 syscall + fd 拦截', kind: 'API 模块', layerLabel: 'kernel', tab: 'kernel',
+    status: '已实现（loopback + 兼容子集）', statusKind: 'partial',
+    short: 'socket/bind/listen/accept/connect/send/recv/msg/options/shutdown + pselect6/setsid/getrusage；拦截 socket fd 的 fcntl/close/read/write。',
+    summary: 'kernel/src/net/api.rs 自行实现 18 个独立编号系统调用，并优先拦截 socket 类型 fd 上的 Fcntl 25、Close 57、Read 63、Write 64；支持阻塞等待、非阻塞标志与常见 socket 选项子集。',
+    files: ['kernel/src/net/api.rs'],
+    duties: [
+      '独立分派编号：Pselect6 72、Setsid 157、Getrusage 165、Socket 198、Bind 200、Listen 201、Accept 202、Connect 203、Getsockname 204、Getpeername 205、Sendto 206、Recvfrom 207、Setsockopt 208、Getsockopt 209、Shutdown 210、Sendmsg 211、Recvmsg 212、Accept4 242。',
+      '先行拦截：25 fcntl、57 close、63 read、64 write（仅 socket 类型 fd；其余返回 None 交回 fs）。',
+      '支持 AF_INET/AF_INET6、SOCK_STREAM/SOCK_DGRAM；O_NONBLOCK 与 F_GETFL/F_SETFL；常见选项 SO_REUSEADDR、SO_SNDBUF、SO_RCVBUF、TCP_NODELAY、IPV6_V6ONLY 等子集。',
+      'accept/connect/read/write 在无数据、队列满或未就绪时通过 WaitingFutex 阻塞并在事件或超时后重试；消息发送经由进程内队列。',
+      'pselect6 计算 socket 就绪状态，非 socket fd 直接视为就绪；setsid 返回当前 pid；getrusage 清零用户 rusage。'
+    ],
+    interfaces: ['dispatch(num, args) 自行处理上述编号；不经过 #[syscall_api] 宏。'],
+    limits: ['pselect6 非 socket fd 恒视为就绪；无 ICMP/raw socket/路由；依赖 SIGALRM 的 netperf 测例受内核信号投递待接入限制阻塞。']
+  },
+
+  'tests-crate': {
+    title: 'tests/ · sparkle-tests 与测试内核', kind: '独立 crate', layerLabel: 'crates', tab: 'kernel',
+    status: '已实现', statusKind: 'ok',
+    short: '测试库 + sparkle-test-kernel 二进制；页分配器、frame-lock/COW、块与 EXT4 smoke。',
+    summary: 'tests crate 提供库 sparkle_tests 与测试二进制 sparkle-test-kernel（独立 kernel_main）。测试库包含页分配器自测、frame-lock/COW 回归、块设备正确性测试与 EXT4 smoke 测试；tests/user/ 提供用户态 /init 与 hello.S 源码。',
+    files: ['tests/src/main.rs', 'tests/src/lib.rs', 'tests/src/page.rs', 'tests/src/frame_lock.rs', 'tests/src/block.rs', 'tests/src/ext4.rs', 'tests/user/init.c', 'tests/user/init_start.S', 'tests/user/hello.S'],
+    duties: [
+      '测试内核 kernel_main：logging::init → kernel::mm::init → run_page_allocator → run_frame_lock_tests（失败 exit(1)）→ run_disk_tests(kernel::fs::mount) → exit(0)。',
+      'run_disk_tests 读取扇区 0 偏移 0x438 的 16 位值，等于 0xEF53 时运行 EXT4 smoke，否则运行块设备正确性测试。',
+      'tests/user/init.c 与 init_start.S 由 kernel/build.rs 编译并嵌入正常内核作为 /init。',
+      'tests/user/hello.S 供 user-smoke / user-smoke-la 验证用户态 write/getpid/exit。'
+    ],
+    interfaces: ['依赖 sparkle-kernel、ostd、sparkle-console、ext4-view；正常内核不依赖 tests。'],
+    notes: ['块设备与 EXT4 磁盘测试只在测试内核中运行，不参与正常内核启动。']
+  },
+
+  'hw-rv64': {
+    title: 'riscv64 平台 · QEMU virt', kind: '硬件平台', layerLabel: '硬件', tab: 'layers',
+    status: '已支持', statusKind: 'ok',
+    short: 'OpenSBI S-mode，加载地址 0x80200000，Sv39，串口 0x10000000，SBI SRST 关机。',
+    summary: 'riscv64 目标运行在 QEMU virt，由 OpenSBI（-bios default）以 S-mode 启动；内核加载地址 0x80200000，使用 Sv39 三级页表，串口 16550 位于 0x10000000，通过 SBI SRST 主动关机。',
+    files: ['ostd/src/hal/riscv64/mod.rs', 'ostd/src/hal/riscv64/paging.rs', 'ostd/src/hal/riscv64/trap.rs'],
+    duties: [
+      '启动加载 0x80200000；时间源 rdtime 10 MHz timebase。',
+      '内存池 0x84000000 起；内核 identity 0x80000000..0x90000000；MMIO identity 0x10000000..0x10010000。',
+      '8 个 virtio-mmio 槽位（0x10001000 起，每槽 0x1000）；关机 SBI SRST EID 0x53525354。'
+    ],
+    interfaces: ['HAL 平台常量与函数由 ostd::hal::riscv64 提供。']
+  },
+  'hw-la64': {
+    title: 'loongarch64 平台 · QEMU virt', kind: '硬件平台', layerLabel: '硬件', tab: 'layers',
+    status: '已支持', statusKind: 'ok',
+    short: '直接加载 ELF 到 0x200000，四级页表，串口 0x1fe001e0，ACPI GED S5 关机。',
+    summary: 'loongarch64 目标由 QEMU 直接将 ELF 加载到 0x200000；使用四级 9-bit 页表与 DMW0 直接映射，串口 16550 位于 0x1fe001e0，通过 ACPI GED sleep-control 0x100e001c 写入 S5 实现关机。',
+    files: ['ostd/src/hal/loongarch64/mod.rs', 'ostd/src/hal/loongarch64/paging.rs', 'ostd/src/hal/loongarch64/trap.rs'],
+    duties: [
+      '启动加载 0x200000；时间源 rdtime.d 与 cpucfg 报告的频率。',
+      '内存池 0x04000000 起；内核 identity 0x00200000..max(0x06000000, 池末尾)；MMIO identity 0x10000000..0x80000000。',
+      'PCI ECAM 0x20000000（长 0x08000000），BAR MMIO 窗口 0x40000000（长 0x40000000）；关机写 (5<<2)|0x20 到 0x100e001c。'
+    ],
+    interfaces: ['HAL 平台常量与函数由 ostd::hal::loongarch64 提供。']
+  },
+  'hw-devices': {
+    title: 'virtio-blk 与 virtio-net 设备', kind: '虚拟设备', layerLabel: '硬件', tab: 'layers',
+    status: 'blk 可用 / net 基础', statusKind: 'partial',
+    short: 'virtio-blk 经 MMIO 或 PCI 提供 EXT4 磁盘；virtio-net 仅探测、协商与队列配置。',
+    summary: '评测 QEMU 参数附加 virtio-blk（EXT4 测试磁盘）与 virtio-net。riscv64 使用 virtio-mmio 槽位，loongarch64 使用 PCI ECAM/MMIO；virtio-net 仅被 probe_net 探测并配置基础队列，不参与当前 loopback 网络通信。',
+    files: ['kernel/src/driver/virtio/mod.rs', 'kernel/src/driver/virtio/mmio.rs', 'kernel/src/driver/virtio/pci.rs', 'virtio/src/net.rs'],
+    duties: [
+      'virtio-blk：提供扇区读写，支撑 EXT4 只读挂载与磁盘自测。',
+      'virtio-net：探测（MMIO id 1 / PCI ID 0x1000、0x1041）、特性协商、RX/TX 队列 0/1 与 MAC 读取。'
+    ],
+    interfaces: ['通过 virtio crate 的 Transport 与 DmaBuffer trait 访问。']
+  },
+  'hw-platform': {
+    title: '平台外设与关机接口', kind: '硬件平台', layerLabel: '硬件', tab: 'layers',
+    status: '已支持', statusKind: 'ok',
+    short: '16550 UART、单调时钟、SBI SRST / ACPI GED S5 关机与 QEMU 配置。',
+    summary: '两架构共用 16550 UART 控制台输出与单调时钟；关机路径分别为 riscv64 SBI SRST 与 loongarch64 ACPI GED S5；评测 QEMU 使用 -m 1G -smp 1 -icount shift=1,align=off,sleep=off -no-reboot 等官方参数。',
+    files: ['ostd/src/hal/riscv64/mod.rs', 'ostd/src/hal/loongarch64/mod.rs', 'doc/build.md'],
+    duties: [
+      '串口：riscv64 0x10000000；loongarch64 0x1fe001e0。',
+      '关机：riscv64 SBI SRST；loongarch64 ACPI GED sleep-control S5。',
+      '待机：riscv64 wfi 循环；loongarch64 spin_loop；用于 panic/返回兜底。'
+    ],
+    interfaces: ['HAL 函数 console_write、exit、halt、busy_wait_ms、current_time_*。']
+  }
+};
+const GRIDS = {
+  'ostd-core': ['ostd', 'ostd-alloc', 'ostd-dma', 'ostd-mmio', 'ostd-sync', 'ostd-task', 'ostd-config'],
+  'ostd-mem': ['ostd-mm', 'ostd-frame', 'ostd-frame-lock', 'ostd-addrspace', 'ostd-paging'],
+  'ostd-hal-grid': ['ostd-hal', 'ostd-hal-riscv64', 'ostd-hal-loongarch64', 'ostd-hal-host', 'ostd-hal-signal', 'ostd-hal-timer', 'ostd-hal-trap', 'ostd-linker'],
+  'kernel-core': ['kernel-main', 'kernel-logging-panic', 'kernel-trap', 'kernel-syscall', 'kernel-syscall-api', 'kernel-apis'],
+  'kernel-driver-grid': ['kernel-driver', 'virtio-crate', 'console-crate', 'syscall-macros'],
+  'kernel-fs-grid': ['kernel-fs', 'kernel-vfs-trait', 'kernel-ext4', 'kernel-overlay', 'kernel-rootfs', 'kernel-memvfs', 'kernel-procfs', 'kernel-devfs', 'kernel-fs-api'],
+  'kernel-task-grid': ['kernel-task', 'kernel-process', 'kernel-elf', 'kernel-task-api', 'kernel-mm', 'kernel-mm-api', 'kernel-hal', 'kernel-sync'],
+  'kernel-net-grid': ['kernel-net', 'kernel-net-api']
+};
+
+const CRATES = [
+  { id: 'ostd', name: 'ostd', desc: '操作系统标准库：HAL、物理内存、地址空间、同步、DMA 与用户态进入；全部 unsafe 集中处。', deps: ['ax-memory-addr', 'bitflags', 'buddy_system_allocator', 'spin'] },
+  { id: 'kernel-main', name: 'kernel', desc: '安全 Rust 内核主体：driver、fs、task、net、mm、trap、syscall 与 hal facade；产物 sparkle-kernel。', deps: ['ostd', 'virtio', 'console', 'syscall-macros', 'ext4-view', 'spin', 'log', 'bitflags'] },
+  { id: 'virtio-crate', name: 'virtio', desc: '独立 no_std 协议/队列/设备基础库，定义 Transport 与 DmaBuffer trait；不依赖 ostd。', deps: [] },
+  { id: 'console-crate', name: 'console', desc: 'sparkle-console：基于 ostd::hal::console_write 的格式化输出与 print!/println!。', deps: ['ostd'] },
+  { id: 'syscall-macros', name: 'syscall-macros', desc: '过程宏库：生成 syscall 枚举与基于 match 的 dispatch，并校验唯一性。', deps: [] },
+  { id: 'tests-crate', name: 'tests', desc: 'sparkle-tests 与测试内核 sparkle-test-kernel；自测与用户态 /init 源码。', deps: ['kernel', 'ostd', 'console', 'ext4-view'] }
+];
+
+const SYSCALL_GROUPS = [
+  {
+    id: 'fs', title: 'fs · 文件系统', node: 'kernel-fs-api',
+    desc: 'VFS、文件描述符、目录遍历、管道、stat 与截断；由 fs/api.rs 以过程宏注册。',
+    items: [
+      ['GetCwd', 17], ['Dup', 23], ['Dup3', 24], ['Fcntl', 25], ['Ioctl', 29], ['MkdirAt', 34], ['UnlinkAt', 35], ['RenameAt', 38],
+      ['Umount2', 39], ['Mount', 40], ['Statfs', 43], ['Fstatfs', 44], ['Truncate', 45], ['Ftruncate', 46], ['FaccessAt', 48], ['Chdir', 49],
+      ['OpenAt', 56], ['Close', 57], ['Pipe2', 59], ['GetDents64', 61], ['Lseek', 62], ['Read', 63], ['Write', 64], ['Writev', 66],
+      ['Pread64', 67], ['Pwrite64', 68], ['Ppoll', 73], ['Readlinkat', 78], ['NewFstatat', 79], ['Fstat', 80], ['Fsync', 82], ['Fdatasync', 83],
+      ['UtimensAt', 88], ['SocketPair', 199], ['RenameAt2', 276], ['Statx', 291], ['FaccessAt2', 439]
+    ]
+  },
+  {
+    id: 'mm', title: 'mm · 虚存管理', node: 'kernel-mm-api',
+    desc: 'brk、匿名/文件 mmap、munmap 与 mprotect；语义由 process.rs 的 MmState 与地址空间实现。',
+    items: [['Brk', 214], ['Munmap', 215], ['Mmap', 222], ['Mprotect', 226]]
+  },
+  {
+    id: 'task', title: 'task · 进程、时间与兼容占位', node: 'kernel-task-api',
+    desc: '进程/线程标识、clone/execve/wait4/exit、时间与睡眠、凭证与信号占位、调度参数；由 task/api.rs 注册。',
+    items: [
+      ['GetPid', 172], ['GetTid', 178], ['GetPpid', 173], ['Exit', 93], ['ExitGroup', 94], ['SchedYield', 124], ['Clone', 220], ['Execve', 221],
+      ['Wait4', 260], ['Times', 153], ['Uname', 160], ['GetTimeOfDay', 169], ['GetUid', 174], ['GetEuid', 175], ['GetGid', 176], ['GetEgid', 177],
+      ['SetUid', 146], ['SetGid', 144], ['SetReUid', 145], ['SetReGid', 143], ['SetResUid', 147], ['SetResGid', 149], ['SetTidAddress', 96], ['SetRobustList', 99],
+      ['RtSigaction', 134], ['RtSigprocmask', 135], ['RtSigreturn', 139], ['ClockGettime', 113], ['ClockGetres', 114], ['ClockNanosleep', 115], ['Prlimit64', 261], ['GetRandom', 278],
+      ['Kill', 129], ['Tkill', 130], ['Tgkill', 131], ['Sysinfo', 179], ['SchedSetParam', 118], ['SchedSetScheduler', 119], ['SchedGetScheduler', 120], ['SchedGetParam', 121],
+      ['SchedSetAffinity', 122], ['SchedGetAffinity', 123], ['SchedGetPriorityMax', 125], ['SchedGetPriorityMin', 126], ['Nanosleep', 101]
+    ]
+  },
+  {
+    id: 'net', title: 'net · loopback 网络', node: 'kernel-net-api',
+    desc: 'socket、bind/listen/accept/connect、收发消息、socket 选项、shutdown、pselect6、setsid 与 getrusage；net/api.rs 自行分派，并优先拦截 socket fd 上的 Fcntl 25/Close 57/Read 63/Write 64。',
+    items: [
+      ['Pselect6', 72], ['Setsid', 157], ['Getrusage', 165], ['Socket', 198], ['Bind', 200], ['Listen', 201], ['Accept', 202], ['Connect', 203],
+      ['Getsockname', 204], ['Getpeername', 205], ['Sendto', 206], ['Recvfrom', 207], ['Setsockopt', 208], ['Getsockopt', 209], ['Shutdown', 210], ['Sendmsg', 211],
+      ['Recvmsg', 212], ['Accept4', 242]
+    ]
+  },
+  {
+    id: 'hal', title: 'hal · 空 API 模块', node: 'kernel-hal',
+    desc: 'hal/api.rs 使用 #[syscall_api] 声明空处理器模块，生成空 enum 与始终返回 None 的 dispatch。',
+    items: [],
+    empty: '无注册系统调用（0 个）；dispatch 始终返回 None，继续查询后续模块。'
+  },
+  {
+    id: 'sync', title: 'sync · Futex', node: 'kernel-sync',
+    desc: '最小 futex 实现：WAIT/WAKE/WAIT_BITSET/WAKE_BITSET/REQUEUE，与任务 WaitingFutex 状态协作。',
+    items: [['Futex', 98]]
+  },
+  {
+    id: 'syscall', title: 'syscall · Syslog', node: 'kernel-syscall-api',
+    desc: 'syscall 子系统自身的 API 模块；其余系统调用按顺序委托给各子系统 api.rs。',
+    items: [['Syslog', 116]]
+  }
+];
+
+const FLOWS = [
+  {
+    id: 'boot', title: '启动流程', desc: '从架构 _start 到 kernel_main、EXT4 挂载、嵌入 /init 与用户态测试组，最终主动关机。',
+    steps: [
+      {
+        title: '架构入口 _start', sub: '设置栈 · 清零 .bss · 架构初始化', node: 'ostd-hal',
+        text: '各架构的 _start 由 ostd HAL 的 global_asm! 定义：设置内核栈为 __stack_top、清零 .bss，完成架构特定初始化（riscv64 由 OpenSBI 以 S-mode 引导，用户地址空间使用 Sv39；loongarch64 在 _start 配置 DMW0、STLBPS.PS=12、四级页表 CSR 与 trap/TLB refill 入口），随后调用 kernel_main；若 kernel_main 意外返回则进入对应 halt 循环。',
+        files: ['ostd/src/hal/riscv64/mod.rs', 'ostd/src/hal/loongarch64/mod.rs', 'ostd/src/hal/linker/riscv64.ld', 'ostd/src/hal/linker/loongarch64.ld']
+      },
+      {
+        title: 'kernel_main 与内存初始化', sub: 'logging::init → mm::init', node: 'kernel-main',
+        text: 'kernel/src/main.rs 首先调用 logging::init()，然后调用 mm::init()：注册 ostd::alloc::KernelAllocator 为全局分配器，初始化 buddy 内核堆与物理页分配器，并以 HAL ram_range() 初始化内容页帧锁表。之后按 hal::USER_MODE_SUPPORTED 决定是否进入文件系统与用户态路径（两架构均为 true）。',
+        files: ['kernel/src/main.rs', 'kernel/src/mm/mod.rs', 'ostd/src/mm/mod.rs', 'ostd/src/mm/frame_lock.rs']
+      },
+      {
+        title: 'fs::init() 挂载与根文件系统', sub: 'probe_block → ext4 → RootFs → /tmp 与 /init', node: 'kernel-fs',
+        text: 'fs::init() 调用 driver::probe_block()（riscv64 先探测 virtio-mmio 槽位，再探测 PCI ECAM；loongarch64 走 PCI ECAM/MMIO）并以只读方式挂载 ext4-view。成功后经 install_from_ext4 安装由 Ext4Overlay、ProcFs、DevFs 组成的 RootFs，创建 /tmp，并在 /init 不存在时写入 kernel/build.rs 嵌入的 freestanding /init。探测或挂载失败会记录日志并返回。',
+        files: ['kernel/src/fs/mod.rs', 'kernel/src/fs/ext4.rs', 'kernel/src/fs/fs_impls/root.rs', 'kernel/src/driver/virtio/mod.rs']
+      },
+      {
+        title: 'task::run_init() 加载 PID 1', sub: '确保 /tmp · 读取 /init · ELF64 · 用户栈', node: 'kernel-elf',
+        text: 'task::run_init() 再次确保 /tmp 存在，随后 start_init() 经 VFS 读取 /init，由 ELF64 加载器建立用户地址空间（校验 ELF_MACHINE、ET_EXEC/ET_DYN、PT_LOAD、PT_PHDR、PT_INTERP），映射 256 页用户栈（1 MiB）并写入 argc/argv/envp/auxv，创建 PID 1 任务，经 enter_user_root_phys 进入用户态。若加载失败则以 exit(1) 结束。',
+        files: ['kernel/src/task/init.rs', 'kernel/src/task/process.rs', 'kernel/src/task/elf.rs', 'ostd/src/task/mod.rs']
+      },
+      {
+        title: '用户态 /init 串行执行测试组', sub: '发现 *_testcode.sh · 输出组标记与 Testing', node: 'user-init',
+        text: '用户态 /init 扫描根目录及子目录，发现 *_testcode.sh 测试组并输出 #### OS COMP TEST GROUP START <label> #### / END 标记。存在 busybox 时通过 /bin/busybox sh <script> 运行脚本；否则读取 run-all.sh 的 tests 列表或扫描组目录 ELF。每个测例打印 Testing <name> : 后 clone + execve 启动并 wait4 回收。',
+        files: ['tests/user/init.c', 'tests/user/init_start.S', 'kernel/src/fs/fs_impls/overlay.rs']
+      },
+      {
+        title: '完成与主动关机', sub: 'hal::exit(0) / 失败路径 exit(1)', node: 'hw-platform',
+        text: '全部任务结束且调度器无剩余任务时调用 hal::exit(0)；panic、/init 加载失败或无法处理的用户 trap 调用 hal::exit(1)。riscv64 通过 SBI SRST（EID 0x53525354）关机，loongarch64 通过 ACPI GED S5 写入 0x100e001c 关机，使 QEMU 进程退出。',
+        files: ['kernel/src/main.rs', 'kernel/src/panic.rs', 'kernel/src/trap.rs', 'ostd/src/hal/riscv64/mod.rs', 'ostd/src/hal/loongarch64/mod.rs'],
+        note: '测试内核 sparkle-test-kernel 复用同一 _start 路径，但 kernel_main 运行页分配器自测、frame-lock/COW 回归与磁盘测试，不启动用户态 init；块设备与 EXT4 测试不参与正常内核启动。'
+      }
+    ]
+  },
+  {
+    id: 'syscall', title: '系统调用分派', desc: '从用户态 ecall / syscall 0 进入 HAL trap 入口，经 TrapFrame 与固定顺序 dispatch 返回结果。',
+    steps: [
+      {
+        title: '用户态发起系统调用', sub: 'ecall / syscall 0', node: 'syscall-abi',
+        text: '用户程序将系统调用号放入架构约定寄存器（a7）与最多 6 个参数（a0..a5），执行 ecall（riscv64）或 syscall 0（loongarch64），CPU 切换至内核态并跳转用户 trap 入口。',
+        files: ['tests/user/init.c', 'tests/user/hello.S']
+      },
+      {
+        title: 'HAL trap 入口保存现场', sub: '32 KiB trap 栈 · TrapFrame', node: 'ostd-hal-trap',
+        text: '架构 trap 入口在 32 KiB trap 栈上保存通用寄存器与异常现场到 TrapFrame，并进入调用内核 __sparkle_trap_rust 的路径。TrapFrame 布局与字段偏移是 ostd 与 kernel 的共享 ABI。',
+        files: ['ostd/src/hal/riscv64/trap.rs', 'ostd/src/hal/loongarch64/trap.rs']
+      },
+      {
+        title: 'trap 策略识别系统调用', sub: '__sparkle_trap_rust → advance_sepc(4)', node: 'kernel-trap',
+        text: 'kernel/src/trap.rs 判定 frame.is_syscall()，读取系统调用号与 6 个参数，advance_sepc(4) 指向下一条用户指令，调用 prepare_syscall 保存用户上下文，然后进入 C-ABI 分派入口。',
+        files: ['kernel/src/trap.rs', 'kernel/src/task/process.rs']
+      },
+      {
+        title: 'C-ABI 入口与顺序分派', sub: 'sparkle_syscall_dispatch → dispatch', node: 'kernel-syscall',
+        text: 'sparkle_syscall_dispatch 将 num 转为 u16（失败返回 ENOSYS）并构造 SyscallArgs { args: [a0..a5] }。dispatch 依次查询 net → fs → mm → task → hal → sync → syscall 的 api::dispatch，命中 Some 即返回；全部 None 返回 Errno::ENOSYS，最终以负 errno 返回用户态。',
+        files: ['kernel/src/syscall/mod.rs']
+      },
+      {
+        title: '子系统 API 处理', sub: '过程宏枚举/match · socket fd 先行拦截', node: 'kernel-apis',
+        text: '各 api.rs 通过 #[syscall_api] 生成枚举与 match 分派；net/api.rs 自行分派并优先处理 socket 类型 fd 上的 fcntl(25)/close(57)/read(63)/write(64)，其余 fd 返回 None 交回 fs。处理函数可读取用户内存（经 SharedSpace 闭包）并阻塞于管道、socket、wait、futex 或 nanosleep。',
+        files: ['kernel/src/fs/api.rs', 'kernel/src/mm/api.rs', 'kernel/src/task/api.rs', 'kernel/src/net/api.rs', 'kernel/src/sync/api.rs', 'kernel/src/syscall/api.rs', 'syscall-macros/src/lib.rs']
+      },
+      {
+        title: '返回值与协作调度', sub: 'finish_syscall → 返回用户态', node: 'kernel-process',
+        text: 'finish_syscall 将返回值写入 TrapFrame 并按协作调度策略切换到当前可运行任务；没有可运行任务但存在睡眠/futex 超时任务时，调度器用 busy_wait_ms 等到最近截止时间后唤醒。随后 trap 返回用户态继续执行。异常路径：写页故障先 handle_page_fault，非写页故障尝试 handle_lazy_page_fault，失败记录并 hal::exit(1)。',
+        files: ['kernel/src/task/process.rs', 'kernel/src/trap.rs'],
+        note: '协作调度不依赖时钟中断抢占；系统调用是进程切换的主要边界。'
+      }
+    ]
+  },
+  {
+    id: 'memory', title: '用户内存访问、帧锁与 COW', desc: '从 copy_from_user/copy_to_user 到 MmState 延迟映射、页表页锁、PFN 排序与内容页帧锁闭包。',
+    steps: [
+      {
+        title: '内核请求用户内存访问', sub: 'copy_from_user / copy_to_user / with_user_*', node: 'kernel-mm',
+        text: 'kernel::mm::copy_from_user / copy_to_user 以及 getdents64 等路径通过当前进程 SharedSpace 的 with_user_read / with_user_write 闭包接口访问用户缓冲区；越界、未映射、权限不足或元数据缺失返回 None / EFAULT，不向调用者返回裸物理地址或可越界页切片。',
+        files: ['kernel/src/mm/mod.rs', 'kernel/src/task/process.rs']
+      },
+      {
+        title: 'MmState 处理匿名延迟映射', sub: 'map_lazy_range（LazyVma 权限）', node: 'kernel-process',
+        text: '进程共享层先在 MmState 锁下调用 map_lazy_range，按 LazyVma 权限将请求范围内尚未驻留的匿名页映射为真实页并清零（读访问要求 VMA 具备 READ 或 WRITE，写访问要求 WRITE；不满足返回 None），随后进入地址空间闭包接口。',
+        files: ['kernel/src/task/process.rs']
+      },
+      {
+        title: '范围校验、页表解析与 COW', sub: '页表页锁 → Arc<FrameTracker>', node: 'ostd-addrspace',
+        text: 'AddressSpace 校验范围不越过 USER_VA_LIMIT 且 checked_add 不溢出，按页拆分；每页在叶页表读锁下解析 PTE 并克隆 Arc<FrameTracker>，随即释放页表页锁。写访问在解析前逐页 resolve_cow：仅逻辑可写的 COW 页被解析（分配新零页、复制旧内容、安装带原权限加 WRITE 的私有 PTE、cow=false、writable=true、dirty=true 并刷新 TLB）；逻辑只读 COW 页失败。',
+        files: ['ostd/src/mm/address_space/mod.rs', 'ostd/src/mm/address_space/table.rs', 'ostd/src/hal/riscv64/paging.rs', 'ostd/src/hal/loongarch64/paging.rs']
+      },
+      {
+        title: 'PFN 唯一性校验与排序', sub: '写：互不重复；读：排序去重', node: 'ostd-addrspace',
+        text: '收集各页 PFN。写访问要求同一缓冲区中各页 PFN 互不重复（否则返回 None，避免创建指向同一物理页的多个 &mut 切片别名），并校验去重后数量与页数相等；读访问对 PFN 排序去重。',
+        files: ['ostd/src/mm/address_space/table.rs', 'ostd/src/mm/address_space/mod.rs']
+      },
+      {
+        title: '按序获取内容页帧锁', sub: 'FRAME_LOCKS 直接索引，升序加锁', node: 'ostd-frame-lock',
+        text: '按 PFN 升序获取内容页帧锁的读 guard（读接口）或写 guard（写接口），并保持到闭包结束；FrameTracker 的 Arc 防止页框在闭包期间被释放。锁表以 (phys - pool_base) / PAGE_SIZE 直接索引，无运行时分配；页表页内容由各自页表页锁保护，用户内容页由帧锁保护。',
+        files: ['ostd/src/mm/frame_lock.rs', 'ostd/src/mm/frame.rs']
+      },
+      {
+        title: '闭包获得按页切片', sub: '&[u8] / &mut [u8] 页切片', node: 'ostd-addrspace',
+        text: '按页构造 &[u8] / &mut [u8] 切片交给调用方闭包；跨页不保证物理连续，类型转换在 ostd 之外按切片处理，不能跨切片直接 cast。闭包内禁止阻塞 I/O、重 CPU 计算或再次进入用户态拷贝；锁为自旋锁。',
+        files: ['ostd/src/mm/address_space/table.rs', 'kernel/src/mm/mod.rs'],
+        note: 'COW 与故障路径：fork 遍历父页表共享 FrameTracker，可写/COW 页在父表与子表均清除硬件写位并标记 cow=true，只读页保持只读；用户写页故障由 __sparkle_trap_rust → process::handle_page_fault → SharedSpace::handle_fault 先尝试 resolve_cow，再尝试匿名延迟映射。'
+      }
+    ]
+  },
+  {
+    id: 'vfs', title: 'VFS 路径映射', desc: '路径规范化、RootFs 路由、只读 EXT4 基础层、内存可写 overlay、套件别名与特殊文件系统。',
+    steps: [
+      {
+        title: '路径规范化', sub: 'cwd + 相对/绝对路径 → 绝对路径', node: 'kernel-vfs-trait',
+        text: 'fs::vfs::normalize(cwd, path) 统一路径表达式：处理绝对/相对路径、. 与 .. 分量，返回规范化绝对路径；各 VFS 实现按规范化路径分发。',
+        files: ['kernel/src/fs/vfs.rs']
+      },
+      {
+        title: '全局挂载入口', sub: 'with_vfs → RootFs', node: 'kernel-vfs-trait',
+        text: 'with_vfs 通过全局 spin::Lazy<Mutex<Option<Box<dyn Vfs>>>> 挂载点访问根文件系统；fs::init() 在挂载 EXT4 后调用 install_from_ext4 安装 RootFs。',
+        files: ['kernel/src/fs/vfs.rs', 'kernel/src/fs/mod.rs', 'kernel/src/fs/fs_impls/root.rs']
+      },
+      {
+        title: 'RootFs 路由', sub: '/proc → ProcFs · /dev → DevFs · 其余 → Ext4Overlay', node: 'kernel-rootfs',
+        text: 'RootFs 按路径前缀路由：/proc 与 /proc/* 交 ProcFs，/dev 与 /dev/* 交 DevFs，其余交 Ext4Overlay；根目录列表追加 proc、dev，/dev 目录列表包含 misc 等条目。',
+        files: ['kernel/src/fs/fs_impls/root.rs']
+      },
+      {
+        title: 'Ext4Overlay 基础只读层', sub: 'ext4_view::Ext4（SingleHart）', node: 'kernel-overlay',
+        text: 'Ext4Overlay 以 ext4-view 只读解析 virtio-blk 上的 EXT4 文件系统，用 ostd::sync::SingleHart<Ext4> 包裹并通过互斥锁串行化访问；基础文件读取、元数据与目录列表来自该层。',
+        files: ['kernel/src/fs/ext4.rs', 'kernel/src/fs/fs_impls/overlay.rs']
+      },
+      {
+        title: '内存可写叠加与套件别名', sub: 'MemVfs + whiteout + /glibc 或 /musl 映射', node: 'kernel-memvfs',
+        text: '新文件与目录修改保存在 MemVfs（BTreeMap<String, VNode>）；首次写入、截断或重命名基础文件时从 EXT4 读入并物化；whiteout 集合记录删除。路径别名将 /bin、/lib、/lib64、/usr/lib、/usr/lib64 映射到 /glibc 或 /musl 套件目录（含前缀回退），/bin/* 回退到套件 busybox，以适配官方 release 镜像布局。',
+        files: ['kernel/src/fs/fs_impls/overlay.rs', 'kernel/src/fs/fs_impls/mem.rs']
+      },
+      {
+        title: '特殊文件系统、管道与写入语义', sub: 'ProcFs · DevFs · 16 KiB 有界管道', node: 'kernel-devfs',
+        text: 'ProcFs 提供 /proc/mounts、meminfo、uptime 与 /proc/<pid>/{stat,status,cmdline}（/proc/self 指向当前 pid）；DevFs 提供固定设备表（null/zero/random/urandom/tty/console/rtc 等，urandom 为时间与计数器混合的 xorshift 伪随机，RTC 经 ioctl 读取 HAL 当前时间）；MemVfs 管道为 16 KiB 有界队列并支持 PipePoll 非消费式就绪查询。写入仅留内存 overlay、不回写块设备；mount/umount2 只校验目录，fsync/fdatasync 不落盘。',
+        files: ['kernel/src/fs/fs_impls/procfs.rs', 'kernel/src/fs/fs_impls/devfs.rs', 'kernel/src/fs/fs_impls/mem.rs', 'kernel/src/fs/vfs.rs'],
+        note: '已知兼容捷径：文件描述符按路径而非 inode 建模；对已解除链接文件执行 ftruncate 会返回成功但不改变数据，mmap 该 fd 且路径不存在时按匿名零页映射处理。'
+      }
+    ]
+  },
+  {
+    id: 'process', title: '进程、clone/exec/mmap', desc: '任务创建与线程共享、execve 与 ELF64 加载、虚存映射、协作调度、退出等待与同步原语。',
+    steps: [
+      {
+        title: 'clone / fork 与线程共享', sub: 'CLONE_VM / THREAD / SETTLS / SETTID', node: 'kernel-process',
+        text: 'clone 按 Linux 标志处理：CLONE_VM 共享地址空间、CLONE_THREAD 共享 tgid、CLONE_SETTLS 写 TLS 寄存器、CLONE_PARENT_SETTID / CLONE_CHILD_SETTID / CLONE_CHILD_CLEARTID 与 new sp；TLS 与 child_tid 的 ABI 参数位置由 HAL 的 CLONE_TLS_ARG / CLONE_CHILD_TID_ARG 决定（两架构不同）。未带 CLONE_VM 时子进程经 AddressSpace::fork() 获得 COW 独立地址空间并克隆 MmState；CLONE_REPLACE 内部标志供 execve 复用 clone 路径。',
+        files: ['kernel/src/task/process.rs', 'ostd/src/mm/address_space/mod.rs']
+      },
+      {
+        title: 'execve 与 ELF64 加载', sub: '≤4 层 shebang · PT_LOAD / PT_INTERP', node: 'kernel-elf',
+        text: 'execve 规范化路径，支持最多 4 层 #! shebang（解析解释器与可选参数并重写 argv），读取并加载到新地址空间；失败保留旧地址空间，成功后替换 space 并 jump_to_user。ELF 校验 ELF64 小端、ELF_MACHINE 与 ET_EXEC/ET_DYN，按页先可写映射写入文件数据再设置最终 PF_R/W/X 权限。非 ELF 可执行内容返回 ENOEXEC，ELF 结构不合法返回 EINVAL；/proc/self/exe 解析为当前进程的 exe_path（供 busybox ash 在 ENOEXEC 时重执行）。',
+        files: ['kernel/src/task/elf.rs', 'kernel/src/task/process.rs']
+      },
+      {
+        title: '用户栈与 auxv 初始帧', sub: '256 页栈（1 MiB）· argc/argv/envp/auxv', node: 'kernel-elf',
+        text: '用户栈固定位于 USER_STACK_TOP = 0x7fff_f000 起 USER_STACK_PAGES=256 页（1 MiB）；初始帧写入 argc/argv/envp 与 auxv（AT_PHDR、AT_PHENT、AT_PHNUM、AT_PAGESZ、AT_BASE、AT_ENTRY、AT_EXECFN、AT_RANDOM 等）。ET_DYN 使用固定装载基址（主程序 0x100000、解释器 0x20000000），仅支持单个 PT_INTERP 解释器；路径/字符串上限 256 字节、argv 上限 32 项。',
+        files: ['kernel/src/task/elf.rs']
+      },
+      {
+        title: 'mmap / brk / munmap / mprotect', sub: '匿名需求分页 · MAP_FIXED · 文件映射急切复制', node: 'kernel-mm-api',
+        text: 'MAP_ANONYMOUS（0x20）仅登记 LazyVma 权限与范围，页面在用户访问闭包、非写页故障或写页故障时按需映射并清零；地址为 0 时从 mmap_next（初始 0x40000000）页对齐分配并单调推进；MAP_FIXED（0x10）先 unmap_range 再建立新映射；文件映射在建立时急切读入并复制全部内容。brk(0) 查询、增大逐页映射、缩小只更新 brk；munmap/mprotect 按页更新 MmState、驻留集与 PTE 并刷新 TLB。',
+        files: ['kernel/src/task/process.rs', 'kernel/src/mm/api.rs']
+      },
+      {
+        title: '协作调度与等待状态', sub: 'priority + FIFO · 无时钟抢占', node: 'kernel-process',
+        text: 'TaskManager 维护 procs、queue（priority 降序、入队序号 FIFO，同序号按 pid）、current、next_pid、next_seq；任务状态含 Runnable、WaitingChild、WaitingPipe、Sleeping、WaitingFutex、Zombie。切换只发生在系统调用返回、sched_yield、阻塞等待、退出或 clone 标记重调度；无 runnable 且存在睡眠/futex 超时任务时，调度器 busy_wait_ms 至最近截止时间后唤醒。',
+        files: ['kernel/src/task/process.rs']
+      },
+      {
+        title: '退出、wait4 与同步原语', sub: 'Zombie/线程移除 · clear_child_tid · futex', node: 'kernel-task-api',
+        text: '普通进程（tgid == pid）退出置 Zombie、记录 exit_code & 0xff、关闭管道/socket 读写端并唤醒等待者；父进程正在等待时唤醒父进程并回收，否则保留僵尸等待 wait4。线程（tgid != pid）不关闭进程 fd、立即从任务表移除。wait4 支持指定 pid、-1 与 WNOHANG，写回 4 字节状态（exit_code << 8）。clear_child_tid 写 0 并 futex_wake；futex 支持 WAIT/WAKE/WAIT_BITSET/WAKE_BITSET/REQUEUE 最小实现；nanosleep/clock_nanosleep 记录唤醒截止时间。exit_group 当前与 exit 共用单任务路径。',
+        files: ['kernel/src/task/process.rs', 'kernel/src/task/api.rs', 'kernel/src/sync/api.rs'],
+        note: '已知限制：信号/凭证/调度参数多为兼容占位；无真实信号投递（netperf 等待 SIGALRM 受阻）；exit_group 不终止同组其他线程；单 hart 协作调度。'
+      }
+    ]
+  },
+  {
+    id: 'net', title: 'loopback TCP/UDP 网络栈', desc: '进程内 socket 状态与队列、阻塞唤醒、pselect6 与 virtio-net 边界。',
+    steps: [
+      {
+        title: 'socket 创建', sub: 'AF_INET / AF_INET6 · STREAM / DGRAM', node: 'kernel-net',
+        text: 'socket 在 NetState 中分配 socket token（TOKEN_BASE = 0x4000_0000 起）并建立每 socket 状态与队列；支持 AF_INET=2、AF_INET6=10、SOCK_STREAM 与 SOCK_DGRAM。',
+        files: ['kernel/src/net/mod.rs', 'kernel/src/net/api.rs']
+      },
+      {
+        title: '地址与绑定', sub: '127.0.0.1 · ::1 · IPv4-mapped IPv6', node: 'kernel-net',
+        text: 'SockAddr 支持任意地址、loopback、地址族转换与 IPv4-mapped IPv6（::ffff:127.0.0.1）；绑定未指定端口时从 40000 起分配。listen/accept/accept4/connect 在进程内建立连接关系，getsockname/getpeername 返回本地/对端地址。',
+        files: ['kernel/src/net/mod.rs', 'kernel/src/net/api.rs']
+      },
+      {
+        title: '数据路径', sub: 'TCP 字节队列 256 KiB · UDP 16 报文/socket', node: 'kernel-net',
+        text: 'sendto/recvfrom、sendmsg/recvmsg、read/write 经由进程内队列交换数据：TCP 为面向连接的字节队列，每个对端接收队列上限 256 KiB；UDP 为报文队列，每 socket 最多 16 个报文、单个报文最大 65536 字节。socketpair（fs 的 SocketPair 199）支持 AF_UNIX + SOCK_STREAM，由两条反向有界管道组成。',
+        files: ['kernel/src/net/mod.rs', 'kernel/src/net/api.rs', 'kernel/src/fs/fs_impls/mem.rs']
+      },
+      {
+        title: '阻塞、唤醒与非阻塞', sub: 'WaitingFutex · WAKE_ID · O_NONBLOCK', node: 'kernel-net-api',
+        text: 'accept/connect/read/write 等在无数据、队列满、连接未就绪或等待地址时，通过任务 WaitingFutex、等待参数与截止时间阻塞，由网络事件或超时唤醒重试；fcntl 支持 F_GETFL/F_SETFL 的 O_NONBLOCK（0x800），非阻塞路径返回 EAGAIN/EINPROGRESS 等错误。',
+        files: ['kernel/src/net/api.rs', 'kernel/src/net/mod.rs']
+      },
+      {
+        title: 'pselect6 与 fd 兼容', sub: 'socket fd 拦截 fcntl/close/read/write', node: 'kernel-net-api',
+        text: 'net::api 对 socket 类型 fd 上的 fcntl(25)、close(57)、read(63)、write(64) 先行处理，其余 fd 返回 None 交回 fs。pselect6 只计算 socket 就绪状态，非 socket fd 直接视为可读/可写；setsockopt/getsockopt 支持常见子集（SO_REUSEADDR、SO_SNDBUF、SO_RCVBUF、TCP_NODELAY、IPV6_V6ONLY 等），shutdown 支持读/写/读写关闭。',
+        files: ['kernel/src/net/api.rs']
+      },
+      {
+        title: '真实设备边界', sub: 'virtio-net 未接入 · netperf 等待 SIGALRM', node: 'kernel-driver',
+        text: '当前网络栈完全在进程内，不经过真实网卡或 virtio-net，无 ICMP、raw socket、路由与真实网卡收发。probe_net 仅以 MMIO device id 1 或 PCI ID 0x1000/0x1041 探测 virtio-net，完成复位、NetFeatures（MAC/STATUS/VERSION_1）协商、RX/TX 队列配置与 MAC 读取。官方 iperf 测例 6/6 通过；依赖 SIGALRM 的 netperf 测例因内核信号投递待接入而受阻。',
+        files: ['kernel/src/driver/virtio/mod.rs', 'virtio/src/net.rs'],
+        note: 'HAL 已提供 rt_sigframe 编解码与定时器原语；kernel 侧信号投递与定时器调度尚未接入。'
+      }
+    ]
+  },
+  {
+    id: 'build', title: '构建、测试内核与产物', desc: '离线构建入口、编译期内存配置、crate 依赖、测试内核与官方流程校验。',
+    steps: [
+      {
+        title: '构建入口与离线依赖', sub: 'make all → kernel-rv / kernel-la', node: 'kernel-main',
+        text: '评测在仓库根目录执行 make all，生成根目录 ELF kernel-rv 与 kernel-la；所有构建目标依赖 vendor-restore，从 vendor-hidden.tar 恢复被评测 clone 过滤的 vendor/ 隐藏元数据，并通过 Cargo 配置使用仓库内 vendor/ 离线构建。',
+        files: ['Makefile', 'Cargo.toml', 'vendor-hidden.tar', 'kernel/build.rs']
+      },
+      {
+        title: '编译期配置与构建脚本', sub: 'SPARKLE_* 变量 · 链接脚本 · 嵌入 /init', node: 'ostd-config',
+        text: 'Makefile 将 FRAME_POOL_MB=128、HEAP_MB=32、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 导出为 SPARKLE_*；ostd/build.rs 注入并声明 rerun-if-env-changed。kernel/build.rs 按目标架构注入 ostd/src/hal/linker/<arch>.ld 并启用 --gc-sections，同时编译 tests/user/init.c 与 init_start.S 为 freestanding /init 嵌入内核。',
+        files: ['ostd/build.rs', 'kernel/build.rs', 'Makefile']
+      },
+      {
+        title: 'workspace 与依赖关系', sub: '6 个 crate · 静态 ELF', node: 'virtio-crate',
+        text: 'workspace 成员：ostd、kernel、virtio、tests、syscall-macros、console。kernel 依赖 ostd、virtio、console、syscall-macros、ext4-view、spin、log、bitflags；tests 依赖 kernel、ostd、console、ext4-view；virtio 不依赖 ostd；console 依赖 ostd::hal；syscall-macros 独立；全部第三方源码位于 vendor/。三种构建产物均为静态 ELF，链接地址 riscv64 0x80200000、loongarch64 0x200000。',
+        files: ['Cargo.toml', 'ostd/Cargo.toml', 'kernel/Cargo.toml', 'tests/Cargo.toml', 'virtio/Cargo.toml']
+      },
+      {
+        title: '测试内核 sparkle-test-kernel', sub: '页分配器 · frame-lock/COW · 块与 EXT4', node: 'tests-crate',
+        text: 'check-block / smoke-block 构建 sparkle-test-kernel（链接 sparkle_kernel 与 sparkle_tests）。其 kernel_main 依次调用 logging::init、mm::init、run_page_allocator、run_frame_lock_tests（失败则 exit(1)）与 run_disk_tests；run_disk_tests 读取扇区 0 偏移 0x438 的 16 位值，等于 EXT4 魔数 0xEF53 时运行 EXT4 smoke，否则运行块设备正确性测试，完成后 exit(0)。',
+        files: ['tests/src/main.rs', 'tests/src/lib.rs', 'tests/src/frame_lock.rs', 'tests/src/block.rs', 'tests/src/ext4.rs']
+      },
+      {
+        title: '用户态冒烟与官方测试镜像', sub: 'user-smoke / basic-smoke / official-*', node: 'user-init',
+        text: 'user-smoke 与 user-smoke-la 用正常内核与仅含 basic/hello 的 EXT4 镜像验证用户态 write/getpid/exit；basic-smoke 运行 32 个 basic 测例。official-test 依赖 all 与 official-image，默认运行 basic busybox lua 组（或单组 OFFICIAL_GROUP），使用官方 QEMU 参数；official-full 运行镜像全部组（release 模式默认排除 ltp）。镜像支持 release 或 rootfs 源，并按需生成 <group>-<suite>_testcode.sh 包装脚本。',
+        files: ['Makefile', 'doc/build.md', 'tests/user/init.c']
+      },
+      {
+        title: '结果校验与主动关机', sub: '组标记 · 失败模式扫描 · QEMU 退出', node: 'hw-platform',
+        text: 'official-test 校验日志中的组 START/END 标记与镜像内 *_testcode.sh 组一致；包含 basic 组时调用 test_runner.py 生成校验结果。出现 testcase fail、Invalid argument、end: fail、kernel panic、动态加载器 cannot open shared object file 或非零退出码时判定失败。内核输出测试结果后主动关机（SBI SRST / ACPI GED S5）使 QEMU 进程退出。',
+        files: ['Makefile', 'doc/build.md', 'kernel/src/fs/mod.rs', 'tests/user/init.c'],
+        note: '已知限制：依赖 SIGALRM 的 netperf 不在当前通过范围；virtio-net 仅设备探测/协商/队列基础。'
+      }
+    ]
+  }
+];
+
+function esc(value) {
+  return String(value).replace(/[&<>"']/g, function (ch) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+  });
+}
+
+function badgeHtml(status, kind) {
+  return '<span class="badge ' + (kind || 'neutral') + '">' + esc(status) + '</span>';
+}
+
+function nodeCardHtml(id) {
+  const n = NODES[id];
+  if (!n) {
+    return '<div class="empty-state">未定义节点：' + esc(id) + '</div>';
+  }
+  const firstFile = n.files && n.files.length ? n.files[0] : '';
+  const more = n.files && n.files.length > 1 ? '<span>+' + (n.files.length - 1) + ' 文件</span>' : '';
+  return '<button class="node-card" type="button" data-node="' + esc(id) + '">' +
+    '<span class="node-card-top"><span class="node-kind">' + esc(n.kind) + '</span>' + badgeHtml(n.status, n.statusKind) + '</span>' +
+    '<span class="node-title">' + esc(n.title) + '</span>' +
+    '<span class="node-desc">' + esc(n.short) + '</span>' +
+    '<span class="node-meta">' + (firstFile ? '<code>' + esc(firstFile) + '</code>' : '') + more + '</span>' +
+    '</button>';
+}
+
+function renderCardGrids() {
+  const component = document.getElementById('componentGrid');
+  if (component) {
+    component.innerHTML = ['ostd', 'kernel-main', 'virtio-crate', 'console-crate', 'syscall-macros', 'tests-crate'].map(nodeCardHtml).join('');
+  }
+  document.querySelectorAll('[data-grid]').forEach(function (el) {
+    const ids = GRIDS[el.getAttribute('data-grid')];
+    if (ids) {
+      el.innerHTML = ids.map(nodeCardHtml).join('');
+    }
+  });
+  const crateGrid = document.getElementById('crateGrid');
+  if (crateGrid) {
+    crateGrid.innerHTML = CRATES.map(function (c) {
+      const deps = c.deps.length
+        ? c.deps.map(function (d) { return '<span class="dep">' + esc(d) + '</span>'; }).join('')
+        : '<span class="dep">无外部 crate 依赖</span>';
+      return '<button class="crate-card" type="button" data-node="' + esc(c.id) + '">' +
+        '<span class="crate-title">' + esc(c.name) + ' <span style="font-weight:500;color:var(--muted);font-size:11.5px;">' + esc(NODES[c.id] ? NODES[c.id].kind : 'crate') + '</span></span>' +
+        '<span class="crate-desc">' + esc(c.desc) + '</span>' +
+        '<span class="dep-row">' + deps + '</span></button>';
+    }).join('');
+  }
+}
+
+function renderSyscalls() {
+  const container = document.getElementById('syscallGroups');
+  if (!container) return;
+  container.innerHTML = SYSCALL_GROUPS.map(function (g) {
+    const chips = g.items.length
+      ? g.items.map(function (item) {
+          const name = item[0], num = item[1];
+          return '<span class="sys-chip" data-sys-text="' + esc((name + ' ' + num).toLowerCase()) + '">' +
+            '<span class="sc-name">' + esc(name) + '</span><span class="sc-num">' + esc(num) + '</span></span>';
+        }).join('')
+      : '<span style="color:var(--muted);font-size:12.5px;">' + esc(g.empty || '无注册系统调用') + '</span>';
+    return '<details class="sys-group" data-sys-panel="' + esc(g.id) + '"' + (g.id === 'fs' ? ' open' : '') + '>' +
+      '<summary><span class="caret" aria-hidden="true">▸</span>' +
+      '<span class="sg-title">' + esc(g.title) + '</span>' +
+      '<span class="sg-desc">' + esc(g.desc) + '</span>' +
+      '<span class="sg-count">' + g.items.length + ' 个</span>' +
+      '<button class="sg-node" type="button" data-node="' + esc(g.node) + '">模块详情</button>' +
+      '</summary><div class="sys-chips">' + chips + '</div></details>';
+  }).join('');
+  if (!document.getElementById('syscallEmpty')) {
+    const empty = document.createElement('div');
+    empty.id = 'syscallEmpty';
+    empty.className = 'empty-state';
+    empty.hidden = true;
+    empty.textContent = '没有匹配的系统调用';
+    container.insertAdjacentElement('afterend', empty);
+  }
+}
+
+function renderFlows() {
+  const chips = document.getElementById('flowChips');
+  const panels = document.getElementById('flowPanels');
+  if (!chips || !panels) return;
+  chips.innerHTML = FLOWS.map(function (f, index) {
+    return '<button class="chip' + (index === 0 ? ' active' : '') + '" type="button" role="tab" aria-selected="' + (index === 0 ? 'true' : 'false') + '" data-flow-chip="' + esc(f.id) + '">' + esc(f.title) + '</button>';
+  }).join('');
+  panels.innerHTML = FLOWS.map(function (f, index) {
+    const steps = f.steps.map(function (step, stepIndex) {
+      const arrow = stepIndex < f.steps.length - 1 ? '<span class="flow-arrow" aria-hidden="true">→</span>' : '';
+      return '<div class="flow-step-wrap">' +
+        '<button class="flow-step" type="button" data-flow-step="' + esc(f.id) + ':' + stepIndex + '" aria-pressed="' + (stepIndex === 0 ? 'true' : 'false') + '">' +
+        '<span class="step-top"><span class="step-index">' + String(stepIndex + 1).padStart(2, '0') + '</span><span class="step-dot"></span></span>' +
+        '<span class="step-title">' + esc(step.title) + '</span>' +
+        '<span class="step-sub">' + esc(step.sub) + '</span></button>' + arrow + '</div>';
+    }).join('');
+    return '<article class="flow-panel" data-flow-panel="' + esc(f.id) + '" role="tabpanel"' + (index === 0 ? '' : ' hidden') + '>' +
+      '<div class="diagram-card" data-zoomable>' +
+      '<div class="diagram-head"><div><h3>' + esc(f.title) + '</h3><p>' + esc(f.desc) + '</p></div>' +
+      '<div class="diagram-tools"><div class="zoom-controls" role="group" aria-label="缩放流程图">' +
+      '<button class="zoom-btn" type="button" data-zoom="out" aria-label="缩小">−</button>' +
+      '<span class="zoom-readout" data-zoom-readout>100%</span>' +
+      '<button class="zoom-btn" type="button" data-zoom="in" aria-label="放大">+</button>' +
+      '<button class="zoom-btn zoom-reset" type="button" data-zoom="reset">重置</button>' +
+      '</div></div></div>' +
+      '<div class="zoom-viewport"><div class="zoom-content"><div class="flow-canvas" role="list">' + steps + '</div></div></div>' +
+      '<div class="flow-detail" data-flow-detail="' + esc(f.id) + '"></div>' +
+      '</div></article>';
+  }).join('');
+}
+(function () {
+  const html = document.documentElement;
+  const drawer = document.getElementById('drawer');
+  const drawerBackdrop = document.getElementById('drawerBackdrop');
+  const drawerTitle = document.getElementById('drawerTitle');
+  const drawerMeta = document.getElementById('drawerMeta');
+  const drawerBody = document.getElementById('drawerBody');
+  const drawerClose = document.getElementById('drawerClose');
+  const layerSvg = document.getElementById('layerSvg');
+  const hideOtherLayers = document.getElementById('hideOtherLayers');
+  const sysFilterInput = document.getElementById('syscallFilter');
+  const sysCount = document.getElementById('syscallCount');
+  const searchWrap = document.getElementById('searchWrap');
+  const searchInput = document.getElementById('globalSearch');
+  const searchResults = document.getElementById('searchResults');
+  let lastFocus = null;
+  let focusedLayer = 'all';
+  let sysGroup = 'all';
+  let searchActive = -1;
+  let currentResults = [];
+  let SEARCH_INDEX = [];
+  const flowState = {};
+  const TOTAL_SYSCALLS = SYSCALL_GROUPS.reduce(function (sum, g) { return sum + g.items.length; }, 0);
+
+  // Theme
+  const themeLabel = document.getElementById('themeLabel');
+  function setTheme(theme) {
+    html.setAttribute('data-theme', theme);
+    if (themeLabel) themeLabel.textContent = theme === 'dark' ? '浅色' : '深色';
+    try { localStorage.setItem('sparkle-arch-theme', theme); } catch (err) {}
+  }
+  let initialTheme = 'light';
+  try {
+    const saved = localStorage.getItem('sparkle-arch-theme');
+    if (saved === 'dark' || saved === 'light') {
+      initialTheme = saved;
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      initialTheme = 'dark';
+    }
+  } catch (err) {
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) initialTheme = 'dark';
+  }
+  setTheme(initialTheme);
+  const themeToggle = document.getElementById('themeToggle');
+  if (themeToggle) {
+    themeToggle.addEventListener('click', function () {
+      setTheme(html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+    });
+  }
+
+  // Tabs
+  function switchTab(tab) {
+    const target = document.getElementById('panel-' + tab);
+    if (!target) return;
+    document.querySelectorAll('.tab[data-tab]').forEach(function (btn) {
+      btn.classList.toggle('active', btn.getAttribute('data-tab') === tab);
+    });
+    document.querySelectorAll('.tab-panel').forEach(function (panel) {
+      const active = panel.id === 'panel-' + tab;
+      panel.hidden = !active;
+      panel.classList.toggle('active', active);
+    });
+    try { history.replaceState(null, '', '#' + tab); } catch (err) {}
+  }
+
+  // Layer focus
+  function updateLayerHide() {
+    if (!layerSvg) return;
+    const hide = !!(hideOtherLayers && hideOtherLayers.checked && focusedLayer !== 'all');
+    layerSvg.classList.toggle('hide-others', hide);
+  }
+  function setLayerFocus(layer) {
+    const valid = ['all', 'user', 'kernel', 'crates', 'ostd', 'hal', 'hw'];
+    if (valid.indexOf(layer) === -1) layer = 'all';
+    focusedLayer = layer;
+    document.querySelectorAll('[data-focus-layer]').forEach(function (btn) {
+      btn.classList.toggle('active', btn.getAttribute('data-focus-layer') === layer);
+    });
+    if (layerSvg) {
+      layerSvg.classList.toggle('focus-mode', layer !== 'all');
+      layerSvg.querySelectorAll('.layer-group').forEach(function (group) {
+        group.classList.toggle('focused', group.getAttribute('data-layer') === layer);
+      });
+      updateLayerHide();
+    }
+  }
+  if (hideOtherLayers) hideOtherLayers.addEventListener('change', updateLayerHide);
+
+  // Drawer
+  function openDrawer(id) {
+    const n = NODES[id];
+    if (!n) return;
+    if (!drawer.classList.contains('open')) lastFocus = document.activeElement;
+    drawerTitle.textContent = n.title;
+    drawerMeta.innerHTML = badgeHtml(n.status, n.statusKind) +
+      '<span class="badge neutral">' + esc(n.kind) + '</span>' +
+      '<span class="badge neutral">' + esc(n.layerLabel) + '</span>';
+    let body = '<p class="drawer-summary">' + esc(n.summary) + '</p>';
+    if (n.duties && n.duties.length) {
+      body += '<section><h3>职责与行为</h3><ul>' + n.duties.map(function (d) { return '<li>' + esc(d) + '</li>'; }).join('') + '</ul></section>';
+    }
+    if (n.files && n.files.length) {
+      body += '<section><h3>关键文件</h3><div class="file-list">' + n.files.map(function (f) { return '<code>' + esc(f) + '</code>'; }).join('') + '</div></section>';
+    }
+    if (n.interfaces && n.interfaces.length) {
+      body += '<section><h3>接口与边界</h3><ul>' + n.interfaces.map(function (d) { return '<li>' + esc(d) + '</li>'; }).join('') + '</ul></section>';
+    }
+    if (n.limits && n.limits.length) {
+      body += '<div class="drawer-note limit"><h3>限制与状态</h3><ul>' + n.limits.map(function (d) { return '<li>' + esc(d) + '</li>'; }).join('') + '</ul></div>';
+    }
+    if (n.notes && n.notes.length) {
+      body += '<div class="drawer-note"><h3>补充</h3><ul>' + n.notes.map(function (d) { return '<li>' + esc(d) + '</li>'; }).join('') + '</ul></div>';
+    }
+    drawerBody.innerHTML = body;
+    drawerBody.scrollTop = 0;
+    drawer.classList.add('open');
+    drawer.setAttribute('aria-hidden', 'false');
+    drawerBackdrop.classList.add('open');
+    document.body.style.overflow = 'hidden';
+    window.setTimeout(function () { try { drawerClose.focus(); } catch (err) {} }, 30);
+  }
+  function closeDrawer() {
+    if (!drawer.classList.contains('open')) return;
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden', 'true');
+    drawerBackdrop.classList.remove('open');
+    document.body.style.overflow = '';
+    if (lastFocus && lastFocus.isConnected && typeof lastFocus.focus === 'function') {
+      try { lastFocus.focus(); } catch (err) {}
+    }
+    lastFocus = null;
+  }
+  if (drawerClose) drawerClose.addEventListener('click', closeDrawer);
+  if (drawerBackdrop) drawerBackdrop.addEventListener('click', closeDrawer);
+  if (drawer) {
+    drawer.addEventListener('keydown', function (e) {
+      if (e.key !== 'Tab') return;
+      const focusables = drawer.querySelectorAll('button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])');
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+  }
+
+  // Syscall filter
+  function setSysGroup(group) {
+    sysGroup = (group === 'all' || group === sysGroup) ? 'all' : group;
+    applySysFilter();
+  }
+  function applySysFilter() {
+    const raw = sysFilterInput ? sysFilterInput.value : '';
+    const tokens = raw.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    let matchedTotal = 0;
+    SYSCALL_GROUPS.forEach(function (g) {
+      const panel = document.querySelector('[data-sys-panel="' + g.id + '"]');
+      if (!panel) return;
+      const groupOk = sysGroup === 'all' || sysGroup === g.id;
+      let matched = 0;
+      panel.querySelectorAll('.sys-chip').forEach(function (chip) {
+        const hay = chip.getAttribute('data-sys-text') || '';
+        const ok = groupOk && tokens.every(function (t) { return hay.indexOf(t) !== -1; });
+        chip.hidden = !ok;
+        if (ok) matched += 1;
+      });
+      const visible = groupOk && (tokens.length === 0 || matched > 0);
+      panel.hidden = !visible;
+      if (visible) matchedTotal += matched;
+      const countEl = panel.querySelector('.sg-count');
+      if (countEl) {
+        countEl.textContent = (tokens.length > 0 || sysGroup !== 'all') && g.items.length > 0
+          ? matched + ' / ' + g.items.length
+          : g.items.length + ' 个';
+      }
+      if (visible && tokens.length > 0 && matched > 0) panel.open = true;
+    });
+    if (sysCount) sysCount.textContent = '显示 ' + matchedTotal + ' / ' + TOTAL_SYSCALLS;
+    const empty = document.getElementById('syscallEmpty');
+    if (empty) empty.hidden = !(tokens.length > 0 && matchedTotal === 0);
+    document.querySelectorAll('.sys-chain [data-sys-group]').forEach(function (btn) {
+      btn.classList.toggle('active', sysGroup !== 'all' && btn.getAttribute('data-sys-group') === sysGroup);
+    });
+  }
+  if (sysFilterInput) sysFilterInput.addEventListener('input', applySysFilter);
+
+  // Flows
+  function selectFlow(id) {
+    const flow = FLOWS.find(function (f) { return f.id === id; });
+    if (!flow) return;
+    document.querySelectorAll('[data-flow-chip]').forEach(function (btn) {
+      const active = btn.getAttribute('data-flow-chip') === id;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-flow-panel]').forEach(function (panel) {
+      panel.hidden = panel.getAttribute('data-flow-panel') !== id;
+    });
+    const idx = Math.min(flowState[id] || 0, flow.steps.length - 1);
+    selectFlowStep(id, idx);
+  }
+  function selectFlowStep(id, idx) {
+    const flow = FLOWS.find(function (f) { return f.id === id; });
+    if (!flow) return;
+    idx = Math.max(0, Math.min(idx, flow.steps.length - 1));
+    flowState[id] = idx;
+    const panel = document.querySelector('[data-flow-panel="' + id + '"]');
+    if (!panel) return;
+    panel.querySelectorAll('.flow-step').forEach(function (btn) {
+      const parts = btn.getAttribute('data-flow-step').split(':');
+      const active = Number(parts[1]) === idx;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const step = flow.steps[idx];
+    const detail = panel.querySelector('[data-flow-detail]');
+    if (!detail) return;
+    const files = (step.files || []).map(function (f) { return '<code>' + esc(f) + '</code>'; }).join('');
+    const linked = step.node && NODES[step.node]
+      ? '<button class="mini-btn accent" type="button" data-node="' + esc(step.node) + '">查看关联节点：' + esc(NODES[step.node].title) + '</button>'
+      : '';
+    detail.innerHTML =
+      '<div class="fd-head"><span class="badge ok">步骤 ' + (idx + 1) + ' / ' + flow.steps.length + '</span><h4>' + esc(step.title) + '</h4></div>' +
+      '<p class="fd-text">' + esc(step.text) + '</p>' +
+      (files ? '<div class="fd-files">' + files + '</div>' : '') +
+      (step.note ? '<div class="fd-note">' + esc(step.note) + '</div>' : '') +
+      '<div class="fd-actions">' +
+      '<button class="mini-btn" type="button" data-flow-nav="prev" data-flow="' + esc(id) + '"' + (idx === 0 ? ' disabled' : '') + '>上一步</button>' +
+      '<button class="mini-btn" type="button" data-flow-nav="next" data-flow="' + esc(id) + '"' + (idx === flow.steps.length - 1 ? ' disabled' : '') + '>下一步</button>' +
+      linked + '</div>';
+  }
+
+  // Search
+  function buildSearchIndex() {
+    SEARCH_INDEX = [];
+    Object.keys(NODES).forEach(function (id) {
+      const n = NODES[id];
+      const hay = [
+        id, n.title, n.kind, n.layerLabel, n.short, n.summary,
+        (n.files || []).join(' '), (n.duties || []).join(' '),
+        (n.interfaces || []).join(' '), (n.limits || []).join(' '), (n.notes || []).join(' ')
+      ].join(' ').toLowerCase();
+      SEARCH_INDEX.push({ type: 'node', id: id, title: n.title, sub: n.kind + ' · ' + n.layerLabel, tab: n.tab || 'overview', hay: hay });
+    });
+    SYSCALL_GROUPS.forEach(function (g) {
+      g.items.forEach(function (item) {
+        SEARCH_INDEX.push({
+          type: 'syscall', id: item[0], group: g.id, name: item[0], num: item[1],
+          title: item[0] + ' (' + item[1] + ')', sub: '系统调用 · ' + g.id, tab: 'syscalls',
+          hay: (item[0] + ' ' + item[1] + ' ' + g.id + ' 系统调用 syscall').toLowerCase()
+        });
+      });
+    });
+  }
+  function closeSearch() {
+    if (!searchResults) return;
+    searchResults.hidden = true;
+    if (searchInput) searchInput.setAttribute('aria-expanded', 'false');
+    searchActive = -1;
+  }
+  function renderSearch() {
+    if (!searchInput || !searchResults) return;
+    const q = searchInput.value.trim().toLowerCase();
+    if (!q) {
+      closeSearch();
+      searchResults.innerHTML = '';
+      currentResults = [];
+      return;
+    }
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const scored = [];
+    SEARCH_INDEX.forEach(function (item) {
+      if (!tokens.every(function (t) { return item.hay.indexOf(t) !== -1; })) return;
+      const id = (item.type === 'syscall' ? item.name : item.id).toLowerCase();
+      const title = item.title.toLowerCase();
+      let score = 0;
+      if (id === q || title === q) score += 100;
+      else if (id.indexOf(q) === 0) score += 60;
+      else if (title.indexOf(q) === 0) score += 50;
+      else if (id.indexOf(q) !== -1) score += 35;
+      else if (title.indexOf(q) !== -1) score += 25;
+      if (item.type === 'syscall') score += 2;
+      scored.push({ item: item, score: score, order: scored.length });
+    });
+    currentResults = scored.sort(function (a, b) {
+      return b.score - a.score || a.order - b.order;
+    }).map(function (entry) { return entry.item; });
+    if (!currentResults.length) {
+      searchResults.innerHTML = '<div class="search-empty">没有匹配的模块或系统调用</div>';
+      searchActive = -1;
+    } else {
+      const shown = currentResults.slice(0, 14);
+      searchResults.innerHTML = shown.map(function (item, index) {
+        return '<button class="search-result' + (index === searchActive ? ' active' : '') + '" type="button" role="option" data-result-index="' + index + '">' +
+          '<span><span class="sr-title">' + esc(item.title) + '</span><br><span class="sr-sub">' + esc(item.sub) + '</span></span>' +
+          '<span class="sr-type">' + (item.type === 'node' ? '节点' : '系统调用') + '</span></button>';
+      }).join('') + (currentResults.length > shown.length
+        ? '<div class="search-empty">共 ' + currentResults.length + ' 项，显示前 ' + shown.length + ' 项；继续输入以缩小范围</div>'
+        : '');
+      if (searchActive >= shown.length) searchActive = 0;
+    }
+    searchResults.hidden = false;
+    searchInput.setAttribute('aria-expanded', 'true');
+  }
+  function updateSearchActive() {
+    if (!searchResults) return;
+    const buttons = searchResults.querySelectorAll('.search-result');
+    buttons.forEach(function (btn, index) { btn.classList.toggle('active', index === searchActive); });
+    const active = searchResults.querySelector('.search-result.active');
+    if (active) active.scrollIntoView({ block: 'nearest' });
+  }
+  function openSearchResult(index) {
+    const item = currentResults[index];
+    if (!item) return;
+    closeSearch();
+    if (searchInput) searchInput.blur();
+    if (item.type === 'node') {
+      switchTab(item.tab || 'overview');
+      openDrawer(item.id);
+    } else if (item.type === 'syscall') {
+      switchTab('syscalls');
+      sysGroup = 'all';
+      if (sysFilterInput) sysFilterInput.value = item.name;
+      applySysFilter();
+      const panel = document.querySelector('[data-sys-panel="' + item.group + '"]');
+      if (panel) {
+        panel.open = true;
+        window.setTimeout(function () { panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 30);
+      }
+    }
+  }
+  if (searchInput) {
+    searchInput.addEventListener('input', function () { searchActive = -1; renderSearch(); });
+    searchInput.addEventListener('focus', function () { if (searchInput.value.trim()) renderSearch(); });
+    searchInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { closeSearch(); return; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!currentResults.length) return;
+        e.preventDefault();
+        const shownCount = Math.min(currentResults.length, 14);
+        if (e.key === 'ArrowDown') searchActive = (searchActive + 1) % shownCount;
+        else searchActive = searchActive <= 0 ? shownCount - 1 : searchActive - 1;
+        updateSearchActive();
+      } else if (e.key === 'Enter') {
+        if (!currentResults.length) return;
+        e.preventDefault();
+        openSearchResult(searchActive >= 0 ? searchActive : 0);
+      }
+    });
+  }
+  if (searchResults) {
+    searchResults.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    searchResults.addEventListener('click', function (e) {
+      const btn = e.target.closest('[data-result-index]');
+      if (!btn) return;
+      openSearchResult(Number(btn.getAttribute('data-result-index')));
+    });
+  }
+  document.addEventListener('click', function (e) {
+    if (searchWrap && searchInput && searchResults && !searchWrap.contains(e.target)) closeSearch();
+  });
+
+  // Zoom and pan
+  function initZoom(card) {
+    const viewport = card.querySelector('.zoom-viewport');
+    const content = card.querySelector('.zoom-content');
+    if (!viewport || !content) return;
+    const readout = card.querySelector('[data-zoom-readout]');
+    const state = { scale: 1, tx: 0, ty: 0 };
+    function apply() {
+      content.style.transform = 'translate(' + state.tx + 'px, ' + state.ty + 'px) scale(' + state.scale + ')';
+      if (readout) readout.textContent = Math.round(state.scale * 100) + '%';
+    }
+    function clamp(value) { return Math.max(0.6, Math.min(4, value)); }
+    function zoomBy(factor) {
+      const rect = viewport.getBoundingClientRect();
+      const cx = (rect.width || viewport.clientWidth) / 2;
+      const cy = Math.min((rect.height || viewport.clientHeight) / 2, 260);
+      const next = clamp(state.scale * factor);
+      if (next === state.scale) return;
+      const k = next / state.scale;
+      state.tx = cx - (cx - state.tx) * k;
+      state.ty = cy - (cy - state.ty) * k;
+      state.scale = next;
+      apply();
+    }
+    function reset() { state.scale = 1; state.tx = 0; state.ty = 0; apply(); }
+    card.querySelectorAll('[data-zoom]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const action = btn.getAttribute('data-zoom');
+        if (action === 'in') zoomBy(1.18);
+        else if (action === 'out') zoomBy(1 / 1.18);
+        else reset();
+      });
+    });
+    viewport.addEventListener('wheel', function (e) {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      zoomBy(e.deltaY < 0 ? 1.1 : 1 / 1.1);
+    }, { passive: false });
+    let drag = null;
+    let suppressClick = false;
+    viewport.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest('.zoom-controls')) return;
+      drag = { x: e.clientX, y: e.clientY, tx: state.tx, ty: state.ty, moved: false, id: e.pointerId };
+    });
+    viewport.addEventListener('pointermove', function (e) {
+      if (!drag || drag.id !== e.pointerId) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+      if (!drag.moved) {
+        drag.moved = true;
+        viewport.classList.add('dragging');
+        try { viewport.setPointerCapture(e.pointerId); } catch (err) {}
+      }
+      state.tx = drag.tx + dx;
+      state.ty = drag.ty + dy;
+      apply();
+    });
+    function finish(e) {
+      if (!drag || (e && drag.id !== e.pointerId)) return;
+      if (drag.moved) {
+        suppressClick = true;
+        window.setTimeout(function () { suppressClick = false; }, 0);
+      }
+      drag = null;
+      viewport.classList.remove('dragging');
+    }
+    viewport.addEventListener('pointerup', finish);
+    viewport.addEventListener('pointercancel', finish);
+    viewport.addEventListener('click', function (e) {
+      if (suppressClick) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressClick = false;
+      }
+    }, true);
+  }
+
+  // Global click delegation
+  document.addEventListener('click', function (e) {
+    const target = e.target;
+    if (!target || !target.closest) return;
+    const nodeEl = target.closest('[data-node]');
+    if (nodeEl) {
+      e.preventDefault();
+      if (nodeEl.closest('summary')) e.stopPropagation();
+      const id = nodeEl.getAttribute('data-node');
+      if (id) openDrawer(id);
+      return;
+    }
+    const tabBtn = target.closest('.tab[data-tab]');
+    if (tabBtn) { switchTab(tabBtn.getAttribute('data-tab')); return; }
+    const gotoEl = target.closest('[data-goto]');
+    if (gotoEl) {
+      switchTab(gotoEl.getAttribute('data-goto'));
+      const focus = gotoEl.getAttribute('data-goto-focus');
+      if (focus) setLayerFocus(focus);
+      return;
+    }
+    const focusBtn = target.closest('[data-focus-layer]');
+    if (focusBtn) { setLayerFocus(focusBtn.getAttribute('data-focus-layer')); return; }
+    const flowChip = target.closest('[data-flow-chip]');
+    if (flowChip) { selectFlow(flowChip.getAttribute('data-flow-chip')); return; }
+    const flowStep = target.closest('[data-flow-step]');
+    if (flowStep) {
+      const parts = flowStep.getAttribute('data-flow-step').split(':');
+      selectFlowStep(parts[0], Number(parts[1]));
+      return;
+    }
+    const flowNav = target.closest('[data-flow-nav]');
+    if (flowNav) {
+      const fid = flowNav.getAttribute('data-flow');
+      const cur = flowState[fid] || 0;
+      selectFlowStep(fid, flowNav.getAttribute('data-flow-nav') === 'prev' ? cur - 1 : cur + 1);
+      return;
+    }
+    const chainBtn = target.closest('.sys-chain [data-sys-group]');
+    if (chainBtn) { setSysGroup(chainBtn.getAttribute('data-sys-group')); return; }
+  });
+
+  // Keyboard support
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      if (drawer.classList.contains('open')) { closeDrawer(); return; }
+      if (searchResults && !searchResults.hidden) { closeSearch(); return; }
+      return;
+    }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.closest) {
+      const svgNode = e.target.closest('.dia-node[data-node]');
+      if (svgNode) {
+        e.preventDefault();
+        const id = svgNode.getAttribute('data-node');
+        if (id) openDrawer(id);
+      }
+    }
+  });
+
+  window.addEventListener('hashchange', function () {
+    const tab = (location.hash || '').replace('#', '');
+    if (tab && document.getElementById('panel-' + tab)) switchTab(tab);
+  });
+
+  // Initial render
+  renderCardGrids();
+  renderSyscalls();
+  renderFlows();
+  buildSearchIndex();
+  document.querySelectorAll('[data-zoomable]').forEach(initZoom);
+  setLayerFocus('all');
+  applySysFilter();
+  selectFlow(FLOWS[0].id);
+  const initialTab = (location.hash || '').replace('#', '');
+  if (initialTab && document.getElementById('panel-' + initialTab)) switchTab(initialTab);
+})();
+</script>
+</body>
+</html>

@@ -11,7 +11,7 @@
 - “不变量”指必须由类型、构造或调用者保证的性质；“信任边界”指硬件、MMIO、DMA、设备或汇编 ABI 等无法由 Rust 类型系统证明的前提。
 - 锁规则：`ostd::sync` 为忙等自旋锁，持有期间不得执行阻塞操作、可能缺页的用户拷贝或重 CPU 计算；页表页锁与内容页帧锁粒度不同，见 `ostd/mm/address_space.md`；页表编码契约见 `ostd/hal/paging.md`。
 - 零成本说明标注机制在热路径上的运行时开销；注解式 syscall 分派与静态 `cfg` 平台选择不做运行时查找或额外堆分配。
-- `doc/interface/kernel/**` 描述内核 crate，由内核接口文档单独维护。
+- `doc/interface/kernel/**` 描述内核 crate，由内核接口文档单独维护，入口见 [kernel/README.md](kernel/README.md)。
 
 ## 索引
 
@@ -48,3 +48,11 @@
 - [syscall-macros/lib.md](syscall-macros/lib.md)：`#[syscall_api]` / `#[syscall]` 过程宏。
 - [tests/lib.md](tests/lib.md)：`sparkle-tests` 测试库、测试内核入口与回归测试。
 - [tests/user.md](tests/user.md)：内嵌用户态 `/init` 与 `hello.S` 夹具。
+
+### `kernel/`
+
+- [kernel/README.md](kernel/README.md)：内核 crate 接口索引、系统调用映射表、分派顺序、锁规则与当前限制。
+- [kernel/task/process.md](kernel/task/process.md)：`TaskManager`、`Process`、`SharedSpace`/`MmState`、`FdKind`、调度与阻塞等待。
+- [kernel/fs/vfs.md](kernel/fs/vfs.md)：VFS trait、`PipePoll` 与文件系统适配器契约。
+- [kernel/net/api.md](kernel/net/api.md)：socket syscall、`pselect6` 与 fd 拦截语义。
+- [kernel/syscall.md](kernel/syscall.md)：`SyscallArgs`、`Errno`、过程宏分派与 ABI 约定。

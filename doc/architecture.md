@@ -1,5 +1,7 @@
 # 架构
 
+交互式模块与流程可视化见 [architecture.html](architecture.html)。
+
 ## 设计原则
 
 - 使用 Rust 编写，内核为 `no_std`、`no_main`。
@@ -186,7 +188,7 @@
 
 - `clone` 按 Linux clone 标志处理：`CLONE_VM`（共享地址空间）、`CLONE_THREAD`（共享 tgid）、`CLONE_SETTLS`（写入 trap frame TLS 寄存器）、`CLONE_PARENT_SETTID`/`CLONE_CHILD_SETTID`/`CLONE_CHILD_CLEARTID`（用户 tid 写入与退出清零）、`new_sp` 设置子任务栈；ABI 参数位置由 HAL 的 `CLONE_TLS_ARG`/`CLONE_CHILD_TID_ARG` 决定，两架构不同。未带 `CLONE_VM` 时子进程通过 `AddressSpace::fork()` 获得 COW 地址空间。内部标志 `CLONE_REPLACE` 用于让 `execve` 复用 clone 路径。
 - `execve`：读取并规范化路径，支持最多 4 层 `#!` shebang（解析解释器与可选参数，重写 argv），从 VFS 读取 ELF 并加载新地址空间，重置用户寄存器/trap 上下文，替换当前 `space` 后 `jump_to_user` 直接进入新程序入口；失败返回对应错误而不破坏旧地址空间（在新空间加载成功后才替换）。
-- ELF 加载器 `task/elf.rs`：校验 ELF64 小端、`ELF_MACHINE`、`ET_EXEC`/`ET_DYN`；映射 `PT_LOAD` 段（按页先以可写映射写入文件数据，再设置最终 `PF_R/W/X` 权限），处理 `PT_PHDR`/`PT_INTERP`；对 `ET_DYN` 使用固定装载基址（主程序 `0x0010_0000`，解释器 `0x2000_0000`），只有一个 `PT_INTERP` 解释器时将其 ELF 一并加载并把入口设为解释器入口，在 auxv 中提供 `AT_PHDR/AT_PHENT/AT_PHNUM/AT_PAGESZ/AT_BASE/AT_ENTRY/AT_EXECFN` 等；用户栈固定为 `USER_STACK_TOP = 0x7fff_f000` 起 64 页（256 KiB），初始栈帧包含 `argc/argv/envp/auxv` 与 `AT_RANDOM` 数据。`read_user_cstring` 路径/字符串上限 256 字节，argv 最多 32 项。
+- ELF 加载器 `task/elf.rs`：校验 ELF64 小端、`ELF_MACHINE`、`ET_EXEC`/`ET_DYN`；映射 `PT_LOAD` 段（按页先以可写映射写入文件数据，再设置最终 `PF_R/W/X` 权限），处理 `PT_PHDR`/`PT_INTERP`；对 `ET_DYN` 使用固定装载基址（主程序 `0x0010_0000`，解释器 `0x2000_0000`），只有一个 `PT_INTERP` 解释器时将其 ELF 一并加载并把入口设为解释器入口，在 auxv 中提供 `AT_PHDR/AT_PHENT/AT_PHNUM/AT_PAGESZ/AT_BASE/AT_ENTRY/AT_EXECFN` 等；用户栈固定为 `USER_STACK_TOP = 0x7fff_f000` 起 256 页（1 MiB），初始栈帧包含 `argc/argv/envp/auxv` 与 `AT_RANDOM` 数据。`read_user_cstring` 路径/字符串上限 256 字节，argv 最多 32 项。
 - `start_init` 通过 VFS 读取 `/init` 并加载为用户态 PID 1；`init.c` 发现测试组后通过 `clone` + `execve`（或直接 `execve` busybox sh 脚本）+ `wait4` 串行运行测例。
 
 ### 等待、退出、信号、定时与 futex
