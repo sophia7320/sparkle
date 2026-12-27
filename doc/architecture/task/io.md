@@ -10,7 +10,7 @@
   - 读空管道且有写端时阻塞等待；socketpair 置 `O_NONBLOCK` 时返回 `EAGAIN`。
   - 写满且有读端时阻塞等待；同样支持 `EAGAIN`。
   - 读到无写端返回 EOF（0）；写端无读端返回 `EPIPE`。
-  - 关闭或退出管道/socketpair 端时唤醒对向等待者；`net::wake_net()` 经 `wake_net_waiters()` 在单次任务表锁内同时唤醒网络重试 futex 与 `WaitingPoll` 等待者，管道写等待者在单次任务锁内查找并唤醒，避免重复全表扫描。
+  - 关闭或退出管道/socketpair 端时唤醒对向等待者；`wake_pipe_*` 通过 TaskManager 的 `pipe_waiters` 端点索引直接取等待者，`has_pipe_writer`/`has_pipe_reader` 查 fd 层全局端点引用计数；无网络/poll 等待者时 `wake_net_waiters()` 直接返回，避免管道事件触发全表扫描。
 - `pipe2` 返回读写两端，并按 `O_CLOEXEC` 设槽标志。
 - `socketpair`：
   - 支持 `AF_UNIX`（domain 1）、`SOCK_STREAM`（type 低字节 1）、protocol 0。
