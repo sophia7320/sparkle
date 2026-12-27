@@ -1,8 +1,9 @@
 //! 帧内容锁索引安全性的 Verus 证明模型。
 //!
 //! 对应源码：`ostd/src/mm/frame_lock.rs`
-//! - 常量 `PAGE_SIZE`、`FRAME_POOL_BYTES / PAGE_SIZE` 对应 `ostd/src/hal/mod.rs`
-//!   默认配置（`SPARKLE_FRAME_POOL_MB = 128`）。
+//! - 常量 `PAGE_SIZE`、`FRAME_POOL_BYTES / PAGE_SIZE` 对应默认构建配置
+//!   （Makefile 导出 `SPARKLE_FRAME_POOL_MB ?= 256`；`ostd/src/hal/mod.rs`
+//!   在未设置环境变量时回退 128 MiB）。
 //! - `init` 的计数上界断言对应 `init`。
 //! - `lock_index` 对应 `lock_for` 中 `raw < base` 拒绝与 `index < limit` 判断。
 //! - `checked_pool_end` / `checked_below` 对应 `self_check` 中的
@@ -19,7 +20,7 @@ use vstd::prelude::*;
 verus! {
 
 const PAGE_SIZE: usize = 4096;
-const FRAME_POOL_MB: usize = 128;
+const FRAME_POOL_MB: usize = 256;
 const FRAME_POOL_BYTES: usize = FRAME_POOL_MB * 1024 * 1024;
 const FRAME_LOCK_COUNT: usize = FRAME_POOL_BYTES / PAGE_SIZE;
 

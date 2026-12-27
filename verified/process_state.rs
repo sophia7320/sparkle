@@ -16,7 +16,15 @@
 //! - `complete_sigwait_locked`：等待匹配后按 `sig_codes`/`sig_pids` 填 siginfo，
 //!   `write_siginfo` 写 signo@[0..4]、code@[8..12]、pid@[16..20]。
 //! - `finish_syscall`：`suppress_resched` 清除 resched 并抑制下一次排队；
-//!   `deliver_pending_locked` 在非 suppress 且（woke 或存在其他 runnable）时入队。
+//!   `deliver_pending_locked` 在非 suppress 且（woke 或存在其他 runnable）时入队；
+//!   `wake_grace` 在非 suppress 且无 `resched` 时逐次递减并抑制下一次排队。
+//! - `dequeue_runnable`：无可运行项时返回 `usize::MAX` 哨兵；`handle_timer_interrupt`
+//!   的兜底调度在当前进程仍为 `Runnable` 时先重新入队再出队，保证不丢失当前进程。
+//! - `sigsuspend_current`/`deliver_pending_locked`/`complete_sigwait_locked`：
+//!   `rt_sigsuspend` 安装清除 KILL/STOP 的临时掩码并记录旧掩码，投递信号时恢复旧掩码；
+//!   `complete_sigwait_locked` 清 `sigsuspend_active`。
+//! - `wait4_current`/子进程退出/强杀唤醒：`pid <= 0` 表示任意子进程。
+//! - `clone_process`：父进程先于子进程入队。
 //! - `default_rlimits`/`prlimit_current`：16 个资源，stack(3)=8MiB/INF,
 //!   nofile(7)=1024/1024；非法 resource/新 cur>max 返回 EINVAL，非法 pid 返回 ESRCH。
 //! - `handle_robust_futex`/`wake_robust_list`：owner-died 位写回并唤醒 waiter，
@@ -332,6 +340,7 @@ struct SigWaitState {
     sigwait_info_set: bool,
     sigwait_deadline_ms: u64,
     write_siginfo_ok: bool,
+    sigsuspend_active: bool,
 }
 
 /// 对应 `complete_sigwait_locked`：选择 `matched` 中由 `signo` 指定的信号
@@ -347,7 +356,8 @@ fn complete_sigwait_model(w: SigWaitState, signo: i32) -> (res: (bool, SigWaitSt
         res.0 && res.1.state == ProcState::Runnable && res.1.sigwait_set == 0
             && !res.1.sigwait_info_set && res.1.sigwait_deadline_ms == 0 && res.1.sig_pending
             == (w.sig_pending & !(1u64 << ((signo - 1) as u64))) && (res.1.sig_pending & (
-        1u64 << ((signo - 1) as u64))) == 0 && res.1.write_siginfo_ok == w.write_siginfo_ok),
+        1u64 << ((signo - 1) as u64))) == 0 && res.1.write_siginfo_ok == w.write_siginfo_ok
+            && !res.1.sigsuspend_active),
 {
     match w.state {
         ProcState::WaitingSignal => {}
@@ -387,6 +397,7 @@ fn complete_sigwait_model(w: SigWaitState, signo: i32) -> (res: (bool, SigWaitSt
         sigwait_info_set: false,
         sigwait_deadline_ms: 0,
         write_siginfo_ok: w.write_siginfo_ok,
+        sigsuspend_active: false,
     };
     (true, out)
 }
@@ -398,16 +409,27 @@ struct FinishPreDecision {
     need_schedule: bool,
     suppress_next: bool,
     deliver_now: bool,
+    wake_grace: u32,
 }
 
-fn finish_pre_decision(suppress_resched: bool, resched: bool) -> (decision: FinishPreDecision)
+fn finish_pre_decision(
+    suppress_resched: bool,
+    resched: bool,
+    wake_grace: u32,
+) -> (decision: FinishPreDecision)
     ensures
         suppress_resched ==> (decision.suppress_next && decision.deliver_now
-            && !decision.enqueue_current && !decision.need_schedule),
+            && !decision.enqueue_current && !decision.need_schedule
+            && decision.wake_grace == wake_grace),
         (!suppress_resched && resched) ==> (!decision.suppress_next
-            && decision.enqueue_current && decision.need_schedule && !decision.deliver_now),
-        (!suppress_resched && !resched) ==> (!decision.suppress_next && decision.deliver_now
-            && !decision.enqueue_current && !decision.need_schedule),
+            && decision.enqueue_current && decision.need_schedule && !decision.deliver_now
+            && decision.wake_grace == wake_grace),
+        (!suppress_resched && !resched && wake_grace > 0) ==> (decision.suppress_next
+            && decision.deliver_now && !decision.enqueue_current && !decision.need_schedule
+            && decision.wake_grace == wake_grace - 1),
+        (!suppress_resched && !resched && wake_grace == 0) ==> (!decision.suppress_next
+            && decision.deliver_now && !decision.enqueue_current && !decision.need_schedule
+            && decision.wake_grace == 0),
 {
     if suppress_resched {
         FinishPreDecision {
@@ -415,6 +437,7 @@ fn finish_pre_decision(suppress_resched: bool, resched: bool) -> (decision: Fini
             need_schedule: false,
             suppress_next: true,
             deliver_now: true,
+            wake_grace,
         }
     } else if resched {
         FinishPreDecision {
@@ -422,6 +445,15 @@ fn finish_pre_decision(suppress_resched: bool, resched: bool) -> (decision: Fini
             need_schedule: true,
             suppress_next: false,
             deliver_now: false,
+            wake_grace,
+        }
+    } else if wake_grace > 0 {
+        FinishPreDecision {
+            enqueue_current: false,
+            need_schedule: false,
+            suppress_next: true,
+            deliver_now: true,
+            wake_grace: wake_grace - 1,
         }
     } else {
         FinishPreDecision {
@@ -429,6 +461,7 @@ fn finish_pre_decision(suppress_resched: bool, resched: bool) -> (decision: Fini
             need_schedule: false,
             suppress_next: false,
             deliver_now: true,
+            wake_grace: 0,
         }
     }
 }
@@ -770,6 +803,7 @@ struct WaitState {
     sigwait_info_set: bool,
     sigwait_deadline_ms: u64,
     wait_pid: i32,
+    sigsuspend_active: bool,
 }
 
 /// 对应 `interrupt_blocked_proc` 的状态/等待字段清理。
@@ -781,6 +815,7 @@ fn interrupt_blocked_proc_model(w: WaitState) -> (res: (bool, WaitState))
             },
             ProcState::WaitingFutex => {
                 res.0 && res.1.state == ProcState::Runnable && res.1.futex_deadline_ms == 0
+                    && res.1.sigsuspend_active == w.sigsuspend_active
             },
             ProcState::WaitingPipe => {
                 res.0 && res.1.state == ProcState::Runnable && !res.1.has_pending_pipe
@@ -841,6 +876,324 @@ fn interrupt_blocked_proc_model(w: WaitState) -> (res: (bool, WaitState))
         }
         _ => (false, w),
     }
+}
+
+/// `rt_sigsuspend` 的掩码与阻塞状态抽象。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SigsuspendState {
+    sig_mask: u64,
+    sigsuspend_saved: u64,
+    sigsuspend_active: bool,
+    sig_pending: u64,
+}
+
+spec fn sigsuspend_new_mask(mask: u64) -> u64 {
+    mask & !262400u64
+}
+
+spec fn sigsuspend_deliverable(s: SigsuspendState, mask: u64) -> bool {
+    (s.sig_pending & !sigsuspend_new_mask(mask)) != 0 || (s.sig_pending & (1u64 << 8)) != 0
+}
+
+/// 对应 `sigsuspend_current`：安装清除 KILL/STOP 的新掩码、保存旧掩码并置
+/// `sigsuspend_active`；存在可投递信号时返回 EINTR（`res.1 == false`），否则阻塞。
+fn sigsuspend_model(s: SigsuspendState, mask: u64) -> (res: (SigsuspendState, bool))
+    ensures
+        res.0.sig_mask == sigsuspend_new_mask(mask),
+        res.0.sigsuspend_saved == s.sig_mask,
+        res.0.sigsuspend_active,
+        res.0.sig_pending == s.sig_pending,
+        (sigsuspend_new_mask(mask) & 262400u64) == 0,
+        res.1 == !sigsuspend_deliverable(s, mask),
+        res.1 ==> (s.sig_pending & !sigsuspend_new_mask(mask)) == 0,
+        res.1 ==> (s.sig_pending & (1u64 << 8)) == 0,
+{
+    let new_mask = mask & !262400u64;
+    let saved = s.sig_mask;
+    let deliverable = (s.sig_pending & !new_mask) != 0 || (s.sig_pending & (1u64 << 8)) != 0;
+    proof {
+        assert((new_mask & 262400u64) == 0) by(bit_vector)
+            requires
+                new_mask == mask & !262400u64;
+    }
+    let out = SigsuspendState {
+        sig_mask: new_mask,
+        sigsuspend_saved: saved,
+        sigsuspend_active: true,
+        sig_pending: s.sig_pending,
+    };
+    (out, !deliverable)
+}
+
+/// 对应 `deliver_pending_locked` 在投递信号时恢复/保持信号掩码。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DeliveryMaskRestore {
+    sig_mask: u64,
+    sigsuspend_active: bool,
+    delivered_with_mask: u64,
+}
+
+fn delivery_mask_restore(
+    sig_mask: u64,
+    sigsuspend_saved: u64,
+    sigsuspend_active: bool,
+) -> (res: DeliveryMaskRestore)
+    ensures
+        sigsuspend_active ==> (res.sig_mask == sigsuspend_saved && !res.sigsuspend_active
+            && res.delivered_with_mask == sigsuspend_saved),
+        !sigsuspend_active ==> (res.sig_mask == sig_mask && !res.sigsuspend_active
+            && res.delivered_with_mask == sig_mask),
+{
+    if sigsuspend_active {
+        DeliveryMaskRestore {
+            sig_mask: sigsuspend_saved,
+            sigsuspend_active: false,
+            delivered_with_mask: sigsuspend_saved,
+        }
+    } else {
+        DeliveryMaskRestore {
+            sig_mask,
+            sigsuspend_active: false,
+            delivered_with_mask: sig_mask,
+        }
+    }
+}
+
+/// `dequeue_runnable` 的哨兵结果：无候选时返回 `usize::MAX`。
+const PID_SENTINEL: usize = usize::MAX;
+
+fn dequeue_model(has_runnable: bool, pid: usize) -> (res: usize)
+    requires
+        pid < PID_SENTINEL,
+    ensures
+        has_runnable ==> (res == pid && res != PID_SENTINEL),
+        !has_runnable ==> res == PID_SENTINEL,
+{
+    if has_runnable {
+        pid
+    } else {
+        PID_SENTINEL
+    }
+}
+
+/// 对应 `handle_timer_interrupt` 的兜底调度：当前进程仍为 `Runnable` 时先重新入队，
+/// 再出队；返回 `(是否重新入队, 出队结果)`。
+fn handle_timer_fallback_model(
+    current_pid: usize,
+    current_runnable: bool,
+    other_pid: Option<usize>,
+) -> (res: (bool, usize))
+    requires
+        current_pid < PID_SENTINEL,
+        match other_pid {
+            Some(pid) => pid < PID_SENTINEL,
+            None => true,
+        },
+    ensures
+        res.0 == current_runnable,
+        match other_pid {
+            Some(pid) => res.1 == pid && res.1 != PID_SENTINEL,
+            None => res.1 == if current_runnable {
+                current_pid
+            } else {
+                PID_SENTINEL
+            },
+        },
+        (current_runnable || other_pid.is_some()) ==> res.1 != PID_SENTINEL,
+        !current_runnable && other_pid.is_none() ==> res.1 == PID_SENTINEL,
+{
+    match other_pid {
+        Some(pid) => (current_runnable, pid),
+        None => (current_runnable, if current_runnable {
+            current_pid
+        } else {
+            PID_SENTINEL
+        }),
+    }
+}
+
+/// 对应 `rearm_timer` 中的调度 tick：仅当存在可投递信号时臂化，
+/// 与 `tgid != pid` 线程组状态无关。
+fn rearm_tick_deadline(
+    deliverable: bool,
+    now_us: u64,
+    timeslice_us: u64,
+) -> (res: Option<u64>)
+    ensures
+        deliverable ==> match res {
+            Some(t) => t == if (now_us as int) + (timeslice_us as int) <= u64::MAX as int {
+                (now_us + timeslice_us) as u64
+            } else {
+                u64::MAX
+            },
+            None => false,
+        },
+        !deliverable ==> res.is_none(),
+{
+    if deliverable {
+        Some(now_us.saturating_add(timeslice_us))
+    } else {
+        None
+    }
+}
+
+/// 对应 `wait4_current` / 退出与强杀唤醒的子进程匹配：`pid <= 0` 匹配任意子进程。
+fn wait_target_matches(ppid: usize, current: usize, pid: i32, child_pid: usize) -> (matches: bool)
+    requires
+        child_pid <= i32::MAX as usize,
+    ensures
+        matches == (ppid == current && (pid <= 0 || pid == child_pid as i32)),
+{
+    ppid == current && (pid <= 0 || pid == child_pid as i32)
+}
+
+fn wait_wake_matches(wait_pid: i32, child_pid: i32) -> (matches: bool)
+    ensures
+        matches == (wait_pid <= 0 || wait_pid == child_pid),
+{
+    wait_pid <= 0 || wait_pid == child_pid
+}
+
+/// 对应 `clone_process` 的入队顺序：父进程先入队，子进程后入队。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EnqueueOrder {
+    first: usize,
+    second: usize,
+}
+
+fn clone_enqueue_order(parent_pid: usize, child_pid: usize) -> (order: EnqueueOrder)
+    requires
+        parent_pid != child_pid,
+    ensures
+        order.first == parent_pid && order.second == child_pid,
+{
+    EnqueueOrder {
+        first: parent_pid,
+        second: child_pid,
+    }
+}
+
+/// 定理：sigsuspend 掩码保存/恢复、dequeue 哨兵与定时兜底调度、wait pid<=0 匹配、
+/// clone 父先入队以及仅可投递信号才臂化 tick。
+fn verify_scheduler_and_sigsuspend() -> (ok: bool)
+    ensures
+        ok,
+{
+    let mask = 0xffff_ffff_ffff_ffffu64;
+    let blocked = SigsuspendState {
+        sig_mask: 0x1,
+        sigsuspend_saved: 0,
+        sigsuspend_active: false,
+        sig_pending: 0,
+    };
+    let res = sigsuspend_model(blocked, mask);
+    let restored = delivery_mask_restore(res.0.sig_mask, res.0.sigsuspend_saved, true);
+    let kept = delivery_mask_restore(0x2, 0x1, false);
+    proof {
+        let p = blocked.sig_pending;
+        let nmask = sigsuspend_new_mask(mask);
+        assert(p == 0);
+        assert((p & !nmask) == 0) by(bit_vector)
+            requires
+                p == 0;
+        assert((p & (1u64 << 8)) == 0) by(bit_vector)
+            requires
+                p == 0;
+        assert(!sigsuspend_deliverable(blocked, mask));
+        assert(res.1);
+        assert(res.0.sig_mask == (mask & !262400u64));
+        assert((res.0.sig_mask & 262400u64) == 0);
+        assert(res.0.sigsuspend_saved == 1);
+        assert(res.0.sigsuspend_active);
+        assert(restored.sig_mask == 1);
+        assert(!restored.sigsuspend_active);
+        assert(restored.delivered_with_mask == 1);
+        assert(kept.sig_mask == 0x2 && kept.delivered_with_mask == 0x2);
+    }
+    let pending_masked = SigsuspendState {
+        sig_mask: 0x1,
+        sigsuspend_saved: 0,
+        sigsuspend_active: false,
+        sig_pending: 1u64 << 9,
+    };
+    let res_pending = sigsuspend_model(pending_masked, 0x1 << 9);
+    proof {
+        let p = pending_masked.sig_pending;
+        let nmask = sigsuspend_new_mask(0x1u64 << 9);
+        assert(p == 1u64 << 9);
+        assert(nmask == p) by(bit_vector)
+            requires
+                p == 1u64 << 9,
+                nmask == (0x1u64 << 9) & !262400u64;
+        assert((p & !nmask) == 0) by(bit_vector)
+            requires
+                p == nmask;
+        assert((p & (1u64 << 8)) == 0) by(bit_vector)
+            requires
+                p == 1u64 << 9;
+        assert(!sigsuspend_deliverable(pending_masked, 0x1u64 << 9));
+        assert(res_pending.1);
+        assert(res_pending.0.sigsuspend_active);
+    }
+    let pending_unmasked = SigsuspendState {
+        sig_mask: 0x1,
+        sigsuspend_saved: 0,
+        sigsuspend_active: false,
+        sig_pending: 1u64 << 10,
+    };
+    let res_unmasked = sigsuspend_model(pending_unmasked, 0x1 << 9);
+    proof {
+        let p = pending_unmasked.sig_pending;
+        let nmask = sigsuspend_new_mask(0x1u64 << 9);
+        assert(p == 1u64 << 10);
+        assert(nmask == 1u64 << 9) by(bit_vector)
+            requires
+                nmask == (0x1u64 << 9) & !262400u64;
+        assert((p & !nmask) != 0) by(bit_vector)
+            requires
+                p == 1u64 << 10,
+                nmask == 1u64 << 9;
+        assert(sigsuspend_deliverable(pending_unmasked, 0x1u64 << 9));
+        assert(!res_unmasked.1);
+    }
+    let sentinel = dequeue_model(false, 7);
+    let found = dequeue_model(true, 7);
+    proof {
+        assert(sentinel == PID_SENTINEL);
+        assert(found == 7 && found != PID_SENTINEL);
+    }
+    let fallback_self = handle_timer_fallback_model(7, true, None);
+    let fallback_other = handle_timer_fallback_model(7, true, Some(9));
+    let fallback_none = handle_timer_fallback_model(7, false, None);
+    proof {
+        assert(fallback_self == (true, 7));
+        assert(fallback_other == (true, 9));
+        assert(fallback_none == (false, PID_SENTINEL));
+    }
+    let wait_any = wait_target_matches(5, 5, 0, 11);
+    let wait_neg = wait_wake_matches(-1, 11);
+    let wait_zero = wait_wake_matches(0, 11);
+    let wait_equal = wait_wake_matches(11, 11);
+    let wait_mismatch = wait_target_matches(5, 5, 12, 11);
+    let order = clone_enqueue_order(20, 21);
+    let armed = rearm_tick_deadline(true, 100, 500);
+    let idle = rearm_tick_deadline(false, 100, 500);
+    proof {
+        assert(wait_any);
+        assert(wait_neg && wait_zero && wait_equal);
+        assert(!wait_mismatch);
+        assert(order.first == 20 && order.second == 21);
+        assert(armed == Some(600));
+        assert(idle.is_none());
+    }
+    // 当前可运行且没有其他候选时，兜底调度必须选回当前进程而不是哨兵。
+    let current_pid = 7usize;
+    let r = handle_timer_fallback_model(current_pid, true, None);
+    proof {
+        assert(r.1 == current_pid);
+        assert(r.1 != PID_SENTINEL);
+    }
+    true
 }
 
 /// 定理：不可屏蔽位在设置掩码后始终为 0（有 `set` 时），以及 SIG_IGN 清除 pending 位。
@@ -952,6 +1305,7 @@ fn verify_interrupt_blocked_states() -> (ok: bool)
         sigwait_info_set: true,
         sigwait_deadline_ms: 6,
         wait_pid: 4,
+        sigsuspend_active: false,
     };
     let runnable = interrupt_blocked_proc_model(base);
     proof {
@@ -1013,6 +1367,7 @@ fn verify_wait_status_and_sigwait() -> (ok: bool)
         sigwait_info_set: true,
         sigwait_deadline_ms: 500,
         write_siginfo_ok: true,
+        sigsuspend_active: true,
     };
     proof {
         assert((0b1001u64 & 0b1011u64) != 0) by(bit_vector);
@@ -1028,6 +1383,7 @@ fn verify_wait_status_and_sigwait() -> (ok: bool)
         assert(complete.1.sigwait_set == 0);
         assert(!complete.1.sigwait_info_set);
         assert(complete.1.sigwait_deadline_ms == 0);
+        assert(!complete.1.sigsuspend_active);
     }
     let no_match = complete_sigwait_model(
         SigWaitState {
@@ -1037,22 +1393,26 @@ fn verify_wait_status_and_sigwait() -> (ok: bool)
             sigwait_info_set: true,
             sigwait_deadline_ms: 500,
             write_siginfo_ok: true,
+            sigsuspend_active: false,
         },
         1,
     );
     proof {
         assert(!no_match.0);
     }
-    let p1 = finish_pre_decision(true, true);
-    let p2 = finish_pre_decision(false, true);
-    let p3 = finish_pre_decision(false, false);
+    let p1 = finish_pre_decision(true, true, 3);
+    let p2 = finish_pre_decision(false, true, 3);
+    let p3 = finish_pre_decision(false, false, 0);
+    let p4 = finish_pre_decision(false, false, 3);
     proof {
         assert(p1.suppress_next && p1.deliver_now && !p1.enqueue_current
-            && !p1.need_schedule);
+            && !p1.need_schedule && p1.wake_grace == 3);
         assert(!p2.suppress_next && p2.enqueue_current && p2.need_schedule
-            && !p2.deliver_now);
+            && !p2.deliver_now && p2.wake_grace == 3);
         assert(!p3.suppress_next && p3.deliver_now && !p3.enqueue_current
-            && !p3.need_schedule);
+            && !p3.need_schedule && p3.wake_grace == 0);
+        assert(p4.suppress_next && p4.deliver_now && !p4.enqueue_current
+            && !p4.need_schedule && p4.wake_grace == 2);
     }
     let d1 = wake_delivery_decision(false, true, true, false);
     let d2 = wake_delivery_decision(false, false, true, false);
