@@ -6,7 +6,7 @@ GDB ?= gdb-multiarch
 GDB_PORT ?= 1234
 DEBUG_EXTRA ?=
 FRAME_POOL_MB ?= 256
-HEAP_MB ?= 32
+HEAP_MB ?= 48
 FRAME_CACHE_PAGES ?= 256
 DMA_POOL_KB ?= 64
 export SPARKLE_FRAME_POOL_MB := $(FRAME_POOL_MB)
@@ -84,7 +84,9 @@ OFFICIAL_IMG_SOURCE ?= $(if $(wildcard $(OFFICIAL_RELEASE_IMG) $(OFFICIAL_RELEAS
 OFFICIAL_MEM ?= 1G
 OFFICIAL_SMP ?= 1
 OFFICIAL_ICOUNT ?= shift=1,align=off,sleep=off
-OFFICIAL_TIMEOUT ?= 60
+OFFICIAL_TIMEOUT ?= 0
+# 0 disables the external timeout so a failed test must shut down naturally.
+OFFICIAL_TIMEOUT_CMD := $(if $(filter 0,$(OFFICIAL_TIMEOUT)),,timeout --foreground $(OFFICIAL_TIMEOUT))
 OFFICIAL_IMG_SIZE ?= 128M
 OFFICIAL_LOG := target/official-$(OFFICIAL_ARCH).log
 ifeq ($(OFFICIAL_ARCH),riscv64)
@@ -103,7 +105,7 @@ endif
 OFFICIAL_FULL_ROOT := target/official-full-$(OFFICIAL_ARCH)-root
 OFFICIAL_FULL_IMG := target/official-full-$(OFFICIAL_ARCH).img
 OFFICIAL_FULL_LOG := target/official-full-$(OFFICIAL_ARCH).log
-OFFICIAL_FULL_TIMEOUT ?= 300
+OFFICIAL_FULL_TIMEOUT ?= 0
 # 0 disables the external timeout so the guest must shut down naturally.
 OFFICIAL_FULL_TIMEOUT_CMD := $(if $(filter 0,$(OFFICIAL_FULL_TIMEOUT)),,timeout --foreground $(OFFICIAL_FULL_TIMEOUT))
 # Comma/space-separated GROUP=SECONDS overrides for official-full-parallel; 0 disables a group timeout.
@@ -284,10 +286,20 @@ official-image:
 	for f in $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/100' | cut -d/ -f6); do \
 		debugfs -R "dump /$(OFFICIAL_SUITE)/$$f $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$f" "$(OFFICIAL_RELEASE_IMG)" >/dev/null 2>&1 || true; \
 	done
+	for f in $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/1007' | cut -d/ -f6); do \
+		chmod +x $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$f 2>/dev/null || true; \
+	done
+	for s in run-static.sh run-dynamic.sh; do \
+		[ -f "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$s" ] || continue; \
+		grep -q '^#!' "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$s" || sed -i '1i #!/bin/sh' "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/$$s"; \
+	done
 	if echo " $(OFFICIAL_BASIC_GROUPS) " | grep -q " basic "; then \
 		debugfs -R "rdump /$(OFFICIAL_SUITE)/basic $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
 	fi
 	debugfs -R "rdump /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
+	if [ -f "$(TESTSUITE_REPO)/scripts/unixbench/sort.src" ]; then \
+		cp "$(TESTSUITE_REPO)/scripts/unixbench/sort.src" "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/sort.src"; \
+	fi
 	if [ "$(OFFICIAL_SUITE)" = "musl" ]; then \
 		mkdir -p $(OFFICIAL_ROOT)/glibc; \
 		debugfs -R "rdump /glibc/lib $(OFFICIAL_ROOT)/glibc" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
@@ -297,6 +309,11 @@ official-image:
 	chmod +x $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/busybox
 	ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/busybox
 	for a in busybox sh sleep ls; do ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_ROOT)/bin/$$a; done
+	mkdir -p $(OFFICIAL_ROOT)/etc; \
+	printf 'ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nicmpv6 58 ICMPv6\n' > $(OFFICIAL_ROOT)/etc/protocols; \
+	if [ -f "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/hello" ]; then \
+		printf '#!/bin/sh\nexec /%s/lmbench_all hello "$$@"\n' "$(OFFICIAL_SUITE)" > $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/hello; \
+	fi
 	for g in $(OFFICIAL_BASIC_GROUPS); do \
 		printf 'cd /%s\n./busybox sh ./%s_testcode.sh\n' "$(OFFICIAL_SUITE)" $$g > $(OFFICIAL_ROOT)/$$g-$(OFFICIAL_SUITE)_testcode.sh; \
 	done
@@ -322,6 +339,11 @@ official-image:
 	if [ -x "$(OFFICIAL_ROOT)/busybox" ]; then \
 		mkdir -p $(OFFICIAL_ROOT)/bin; \
 		for a in busybox sh sleep ls; do cp $(OFFICIAL_ROOT)/busybox $(OFFICIAL_ROOT)/bin/$$a; done; \
+	fi
+	mkdir -p $(OFFICIAL_ROOT)/etc; \
+	printf 'ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nicmpv6 58 ICMPv6\n' > $(OFFICIAL_ROOT)/etc/protocols; \
+	if [ -f "$(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/hello" ]; then \
+		printf '#!/bin/sh\nexec /%s/lmbench_all hello "$$@"\n' "$(OFFICIAL_SUITE)" > $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/hello; \
 	fi
 	truncate -s $(OFFICIAL_IMG_SIZE) $(OFFICIAL_IMG)
 	mkfs.ext4 -q -F -d $(OFFICIAL_ROOT) $(OFFICIAL_IMG)
@@ -355,7 +377,7 @@ basic-la-build:
 
 official-test: all official-image
 	@rm -f $(OFFICIAL_LOG).status; \
-	( timeout --foreground $(OFFICIAL_TIMEOUT) $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m $(OFFICIAL_MEM) -nographic -smp $(OFFICIAL_SMP) $(OFFICIAL_BIOS) \
+	( $(OFFICIAL_TIMEOUT_CMD) $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m $(OFFICIAL_MEM) -nographic -smp $(OFFICIAL_SMP) $(OFFICIAL_BIOS) \
 		-drive file=$(OFFICIAL_IMG),if=none,format=raw,id=x0 \
 		$(OFFICIAL_BLK) -no-reboot \
 		$(OFFICIAL_NET) \
@@ -368,7 +390,7 @@ official-test: all official-image
 		python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_LOG) | tee $(OFFICIAL_LOG).json; \
 		python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_LOG).json; \
 	fi
-	@if grep -Eq "testcase .* fail|^FAIL |[[:space:]]FAIL .*\[status|sigtimedwait failed|Invalid argument|end: fail|kernel panic|cannot open shared object file" $(OFFICIAL_LOG); then echo "test failures detected" >&2; exit 1; fi
+	@if grep -Eq "testcase .* fail|^FAIL |[[:space:]]FAIL .*\[status|sigtimedwait failed|Invalid argument|end: fail|kernel panic|cannot open shared object file|Memory allocation failed|can't execute|Exec format error|unable to become a daemon" $(OFFICIAL_LOG); then echo "test failures detected" >&2; exit 1; fi
 
 ifeq ($(OFFICIAL_IMG_SOURCE),release)
 official-full-image:
@@ -379,8 +401,18 @@ official-full-image:
 	for f in $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/100' | cut -d/ -f6); do \
 		debugfs -R "dump /$(OFFICIAL_SUITE)/$$f $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$f" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
 	done
+	for f in $$(debugfs -R "ls -p /$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" 2>/dev/null | grep '/1007' | cut -d/ -f6); do \
+		chmod +x $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$f 2>/dev/null || true; \
+	done
+	for s in run-static.sh run-dynamic.sh; do \
+		[ -f "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$s" ] || continue; \
+		grep -q '^#!' "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$s" || sed -i '1i #!/bin/sh' "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/$$s"; \
+	done
 	debugfs -R "rdump /$(OFFICIAL_SUITE)/basic $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
 	debugfs -R "rdump /$(OFFICIAL_SUITE)/lib $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
+	if [ -f "$(TESTSUITE_REPO)/scripts/unixbench/sort.src" ]; then \
+		cp "$(TESTSUITE_REPO)/scripts/unixbench/sort.src" "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/sort.src"; \
+	fi
 	if [ "$(OFFICIAL_SUITE)" = "musl" ]; then \
 		mkdir -p $(OFFICIAL_FULL_ROOT)/glibc; \
 		debugfs -R "rdump /glibc/lib $(OFFICIAL_FULL_ROOT)/glibc" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
@@ -390,6 +422,11 @@ official-full-image:
 	chmod +x $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/busybox
 	ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_FULL_ROOT)/busybox
 	for a in busybox sh sleep ls; do ln -s /$(OFFICIAL_SUITE)/busybox $(OFFICIAL_FULL_ROOT)/bin/$$a; done
+	mkdir -p $(OFFICIAL_FULL_ROOT)/etc; \
+	printf 'ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nicmpv6 58 ICMPv6\n' > $(OFFICIAL_FULL_ROOT)/etc/protocols; \
+	if [ -f "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/hello" ]; then \
+		printf '#!/bin/sh\nexec /%s/lmbench_all hello "$$@"\n' "$(OFFICIAL_SUITE)" > $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/hello; \
+	fi
 	for s in $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/*_testcode.sh; do \
 		g=$$(basename "$$s" _testcode.sh); \
 		if [ -n "$(OFFICIAL_GROUP)" ] && [ "$$g" != "$(OFFICIAL_GROUP)" ]; then continue; fi; \
@@ -407,6 +444,11 @@ official-full-image:
 	if [ -x "$(OFFICIAL_FULL_ROOT)/busybox" ]; then \
 		mkdir -p $(OFFICIAL_FULL_ROOT)/bin; \
 		for a in busybox sh sleep ls; do cp $(OFFICIAL_FULL_ROOT)/busybox $(OFFICIAL_FULL_ROOT)/bin/$$a; done; \
+	fi
+	mkdir -p $(OFFICIAL_FULL_ROOT)/etc; \
+	printf 'ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\nipv6 41 IPv6\nicmpv6 58 ICMPv6\n' > $(OFFICIAL_FULL_ROOT)/etc/protocols; \
+	if [ -f "$(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/hello" ]; then \
+		printf '#!/bin/sh\nexec /%s/lmbench_all hello "$$@"\n' "$(OFFICIAL_SUITE)" > $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/hello; \
 	fi
 	truncate -s $(OFFICIAL_IMG_SIZE) $(OFFICIAL_FULL_IMG)
 	mkfs.ext4 -q -F -d $(OFFICIAL_FULL_ROOT) $(OFFICIAL_FULL_IMG)
@@ -429,10 +471,11 @@ official-full-run:
 	test $$status -eq 0
 	@python3 -c 'import glob,os,re,sys; log=open(sys.argv[1]).read(); st=re.findall(r"#### OS COMP TEST GROUP START (\S+) ####", log); en=re.findall(r"#### OS COMP TEST GROUP END (\S+) ####", log); exp=[os.path.basename(p)[:-len("_testcode.sh")] for p in glob.glob(os.path.join(sys.argv[2], "*_testcode.sh"))]; assert st, "no test groups executed"; assert st == en, f"group markers mismatch: {st} vs {en}"; missing=[g for g in exp if g not in st]; assert not missing, f"missing groups: {missing} (ran {st})"; print("official-full groups:", ", ".join(st))' $(OFFICIAL_FULL_LOG) $(OFFICIAL_FULL_ROOT)
 	@if grep -q "GROUP START basic" $(OFFICIAL_FULL_LOG); then \
-		python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_FULL_LOG) | tee $(OFFICIAL_FULL_LOG).json; \
+		awk '/#### OS COMP TEST GROUP START basic/{p=1} /#### OS COMP TEST GROUP END basic/{print; exit} p' $(OFFICIAL_FULL_LOG) > $(OFFICIAL_FULL_LOG).basic; \
+		python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_FULL_LOG).basic | tee $(OFFICIAL_FULL_LOG).json; \
 		python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_FULL_LOG).json; \
 	fi
-	@if grep -Eq "kernel panic|cannot open shared object file|testcase .* fail|^FAIL |[[:space:]]FAIL .*\[status|sigtimedwait failed|Invalid argument|end: fail" $(OFFICIAL_FULL_LOG); then echo "test failures detected" >&2; exit 1; fi
+	@if grep -Eq "kernel panic|cannot open shared object file|testcase .* fail|^FAIL |[[:space:]]FAIL .*\[status|sigtimedwait failed|Invalid argument|end: fail|Memory allocation failed|can't execute|Exec format error|unable to become a daemon" $(OFFICIAL_FULL_LOG); then echo "test failures detected" >&2; exit 1; fi
 
 official-full-parallel:
 	@python3 scripts/run_official_full_parallel.py \

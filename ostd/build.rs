@@ -3,7 +3,7 @@ use std::env;
 fn main() {
     let vars = [
         ("SPARKLE_FRAME_POOL_MB", "128"),
-        ("SPARKLE_HEAP_MB", "32"),
+        ("SPARKLE_HEAP_MB", "48"),
         ("SPARKLE_FRAME_CACHE_PAGES", "256"),
         ("SPARKLE_DMA_POOL_KB", "64"),
     ];

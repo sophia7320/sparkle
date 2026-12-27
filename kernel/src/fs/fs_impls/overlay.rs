@@ -293,19 +293,25 @@ impl Vfs for Ext4Overlay {
         self.mem.mkdir(path)
     }
 
-    fn unlink(&mut self, path: &str) -> bool {
+    fn unlink(&mut self, path: &str) -> Option<(Vec<u8>, FileMeta)> {
         let base = self.base_exists(path);
-        if self.mem.exists(path) {
-            if self.mem.is_dir(path) || !self.mem.unlink(path) {
-                return false;
+        let (data, meta) = if self.mem.exists(path) {
+            if self.mem.is_dir(path) {
+                return None;
             }
-        } else if !base {
-            return false;
-        }
+            self.mem.unlink(path)?
+        } else if base {
+            let mapped = self.map_base_path(path);
+            let meta = self.metadata(path)?;
+            let data = self.ext4.get().read(&mapped).ok()?;
+            (data, meta)
+        } else {
+            return None;
+        };
         if base {
             self.whiteouts.insert(path.to_string());
         }
-        true
+        Some((data, meta))
     }
 
     fn remove_dir(&mut self, path: &str) -> bool {

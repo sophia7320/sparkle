@@ -35,7 +35,7 @@
 | 68 | `Pwrite64` / `sys_pwrite64` | `pwrite64_impl` |
 | 72 | `Pselect6` / `sys_pselect6` | `pselect6_impl` |
 | 73 | `Ppoll` / `sys_ppoll` | `ppoll_impl` |
-| 78 | `Readlinkat` / `sys_readlinkat` | 恒 `Err(Errno::EINVAL)` |
+| 78 | `Readlinkat` / `sys_readlinkat` | `readlinkat_impl` |
 | 79 | `NewFstatat` / `sys_newfstatat` | `newfstatat_impl` |
 | 80 | `Fstat` / `sys_fstat` | `fstat_impl` |
 | 82 | `Fsync` / `sys_fsync` | `fsync_impl` |
@@ -62,7 +62,7 @@
 
 - **`sys_openat`**（`args[0]=dirfd,args[1]=path,args[2]=flags`）：
   - 读取用户路径（`read_user_cstring`，失败 `EFAULT`）；`flags = OpenFlags::from_bits_retain(args[2])`。
-  - `TMPFILE` 且 `DIRECTORY` 均置位：忽略 `dirfd/path`，取当前 pid（无进程 `EBADF`），`seq = TMPFILE_SEQ.fetch_add(1)`，路径 `format!("/tmp/.tmpfile-{pid}-{seq}")`；`with_vfs(|vfs| vfs.create_file(&path))` 失败返回 `EEXIST`；构造 `FileDescription::new_file(path, true, true)`，`NONBLOCK` 时对其 `set_flags(O_NONBLOCK)`，`fd::alloc_current` 分配 fd，若 `CLOEXEC` 则 `set_cloexec_current(fd, true)`，返回 fd。
+  - `TMPFILE` 且 `DIRECTORY` 均置位：忽略 `dirfd/path`，取当前 pid（无进程 `EBADF`），`seq = TMPFILE_SEQ.fetch_add(1)`，路径 `format!("/tmp/.tmpfile-{pid}-{seq}")`；`with_vfs(|vfs| vfs.create_file(&path))` 失败返回 `EEXIST`；随后 `vfs.unlink(&path)` 删除该路径并把移交的 `(data, meta)` 交给 `FileDescription::new_file(path, true, true)` 与 `fd::detach_path` 形成匿名脱链快照，使 `/tmp` 不残留临时文件；`NONBLOCK` 时对其 `set_flags(O_NONBLOCK)`，`fd::alloc_current` 分配 fd，若 `CLOEXEC` 则 `set_cloexec_current(fd, true)`，返回 fd。
   - 否则 `canonical = resolve_at(dirfd, path)?`；`readable = (flags & ACCMODE) != WRONLY`，`writable = !(flags & ACCMODE).is_empty()`。
   - 在 `with_vfs` 闭包中（未安装返回 `ENOENT`）：`DIRECTORY` 要求 `is_dir`，否则存在则 `ENOTDIR`、不存在 `ENOENT`；非 `DIRECTORY` 时若 `is_dir` 返回目录，若存在则 `TRUNC` 置位时调用 `truncate(canonical,0)`（失败 `ENOENT`），返回文件；若不存在且 `CREATE` 则 `create_file`（失败 `ENOENT`），否则 `ENOENT`。
   - 创建 `FileDescription::new_file(path, readable, writable)`（`NONBLOCK` 时调用 `set_flags(O_NONBLOCK)`）包装为 `FileObject::File`，或创建 `FileObject::Dir(FileDescription::new_dir(path))`；调用 `fd::alloc_current`（无当前进程 `EBADF`，受 `RLIMIT_NOFILE` 约束，达到上限/内存错误透传）；`CLOEXEC` 置位时调用 `fd::set_cloexec_current(fd, true)`；返回 fd。
@@ -90,15 +90,15 @@
 - **`sys_getcwd`**（`buf,size`）：取当前进程 `cwd`（无进程 `EINVAL`）；`size <= cwd.len()` 返回 `ERANGE`；拷贝路径字节并写结尾 NUL（地址溢出/拷贝失败 `EFAULT`），返回 `cwd.len()+1`。
 - **`sys_chdir`**（`path`）：读路径、`resolve_at(AT_FDCWD,path)`；`with_vfs(is_dir)`（未安装 `ENOENT`）为假 `ENOENT`；设置当前进程 `cwd = canonical`，返回 `0`。
 - **`sys_mkdirat`**（`dirfd,path`）：读路径、`resolve_at`；`with_vfs` 中已存在且为目录返回 `0`，存在但非目录 `EEXIST`，不存在则 `mkdir` 成功 `0` 否则 `ENOENT`；VFS 未安装 `EINVAL`。
-- **`sys_unlinkat`**（`dirfd,path,flags`）：读路径、`resolve_at`；`open = fd::has_open_path(&canonical)`；`with_vfs` 中：若 `open` 且 `vfs.metadata(&canonical)` 为 `Some(meta)`，则在删除前读取 `read_file(&canonical)`（`None` 时用空 `Vec`）形成 `(data, meta)` 快照，否则无快照；按 `flags & 0x200`（`AT_REMOVEDIR`）调用 `vfs.remove_dir` 否则 `vfs.unlink`（未安装 `ENOENT`）；`!removed → ENOENT`；成功且存在快照时调用 `fd::detach_path(&canonical, data, meta)` 使该路径所有 live 打开描述切换到共享脱链快照（`meta.nlink.saturating_sub(1)`），返回 `0`。未打开路径或删除前元数据缺失不保留数据。
+- **`sys_unlinkat`**（`dirfd,path,flags`）：读路径、`resolve_at`；`open = fd::has_open_path(&canonical)`；`with_vfs` 中按 `flags & 0x200`（`AT_REMOVEDIR`）调用 `vfs.remove_dir` 否则 `vfs.unlink`（未安装或删除失败 `ENOENT`）；`vfs.unlink` 直接返回移交所有权的 `(data, meta)`，仅当 `open` 为真时交给 `fd::detach_path(&canonical, data, meta)` 使该路径所有 live 打开描述切换到共享脱链快照（`meta.nlink.saturating_sub(1)`），返回 `0`；未打开路径丢弃移交数据。快照不复制文件内容。
 - **`sys_renameat`**（`olddirfd,oldpath,newdirfd,newpath`）：读两条路径、分别 `resolve_at`；`with_vfs(|vfs| vfs.rename(&old,&new))`（未安装 `ENOENT`）；失败 `ENOENT`；成功调用 `fd::rename_path(&old,&new)` 更新 live 文件/目录打开描述的路径与登记表（含旧路径子项前缀），返回 `0`。`sys_renameat2` 若 `args[4] != 0` 返回 `EINVAL`，否则转发 `renameat`。
 - **`sys_fstat`**（`fd,buf`）：调用 `fd::stat_current(fd)?`，以 `stat.source_path` 经 `rdev_for_path` 求 `rdev`，按 `write_stat` 写 128 字节；返回值 `0`。
 - **`sys_newfstatat`**（`dirfd,path,buf,flags`）：读路径（`EFAULT`）；路径为空时要求 `flags & 0x1000`（`AT_EMPTY_PATH`）非零否则 `EINVAL`，调用 `fd::stat_current(dirfd as usize)?` 并以返回的 `source_path` 计算 `rdev`；非空路径 `resolve_at(dirfd,path)??` 后 `with_vfs(metadata)`（未安装/缺失 `ENOENT`），以 `canonical` 计算 `rdev`；写 stat 缓冲。
-- **`sys_statx`**（`fd,path,flags,mask,buf`）：读路径（`EFAULT`）；`flags & AT_EMPTY_PATH` 且路径为空时用 `fd::stat_current(fd)` 的 `(mode,nlink,size,inode,atime,mtime,ctime)`；否则 `resolve_at(fd as isize,path)` 并取 VFS `metadata`（缺失 `ENOENT`）；写 256 字节 statx 缓冲（含 `atime`/`ctime`/`mtime`）。`mask` 未用；不写 rdev。
+- **`sys_statx`**（`fd,path,flags,mask,buf`）：读路径（`EFAULT`）；`flags & AT_EMPTY_PATH` 且路径为空时用 `fd::stat_current(fd)`；否则 `resolve_at(fd as isize,path)` 并取 VFS `metadata`（缺失 `ENOENT`）；写 256 字节 statx 缓冲，含 `atime`/`ctime`/`mtime` 与 `stx_rdev_major/minor`（由源路径或规范化路径经 `rdev_for_path` 计算）；`stx_dev_major/minor` 写 0。`mask` 未用。
 - **`sys_utimensat`**（`dirfd,path,times,flags`）：`times == 0` 视为 `(Some(now), Some(now))`；否则读取两个 16 字节 `timespec`（`sec: i64 LE, nsec: i64 LE`，地址溢出/拷贝失败 `EFAULT`）；每项 `nsec == UTIME_NOW`（`(1<<30)-1`）表示当前时间，`nsec == UTIME_OMIT`（`(1<<30)-2`）表示保持不变（`None`），其他 `0..1_000_000_000` 为显式时间，其余 `EINVAL`。`path` 指针为 0 时对 `dirfd` 对应的当前进程 fd 调用 `fd::set_times_current`；路径为空串时要求 `flags & AT_EMPTY_PATH != 0`，否则 `ENOENT`，随后同样按 fd 设置时间；否则读路径、`resolve_at(dirfd, path)`，`with_vfs(exists)` 为假时若路径存在非目录祖先返回 `ENOTDIR`，否则 `ENOENT`；存在时调用 `with_vfs(|vfs| vfs.set_times(&canonical, atime, mtime))`，返回 `0`。时间更新语义由 `Vfs::set_times`/`FileDescription::set_times` 定义（任一 `Some` 时 `ctime` 更新为当前时间）。
 - **`sys_faccessat` / `sys_faccessat2`**：读路径、`resolve_at`；`with_vfs(exists)`（未安装/失败 `ENOENT`）；存在 `0`，否则 `ENOENT`；`mode`/`flags` 未用，无权限检查。
 - **`sys_getdents64`**（`fd,buf,len`）：`fd::current_object(fd)?` 必须为 `FileObject::Dir(desc)` 否则 `EBADF`；取 `desc.path().ok_or(EBADF)?`（脱链目录无路径）与 `desc.offset()`；`with_vfs(list_dir(path))`（未安装/失败 `ENOENT`）；拼接 `[(".",true),("..",true)] + entries`；按每条记录长度 `record_len = (19 + name.len() + 1 + 7) & !7` 从 `offset` 起计算可放入 `len` 的 `consumed` 条记录与 `write_len`；`consumed==0` 返回 `0`；在当前进程地址空间用 `space.with_user_write(buf, write_len, ...)` 写记录：整条先清零，偏移 0 写 `ino = all_index + 1`（`u64 LE`，`all_index` 为拼接列表下标）、偏移 8 写 `0i64 LE`、偏移 16 写 `reclen u16 LE`、偏移 18 写 `d_type`（目录 `4`，其他 `8`）、偏移 19 写名称字节（不含 NUL，尾部保留零）；写失败 `EFAULT`；成功后 `desc.advance(consumed)`，返回写入字节数。无地址空间/进程 `EFAULT`。
-- **`sys_readlinkat`**：直接返回 `Err(Errno::EINVAL)`，不读取参数。
+- **`sys_readlinkat`**（`dirfd,path,buf,bufsiz`）：读取用户路径（`EFAULT`），`resolve_at(dirfd,path)` 并检查 VFS `metadata`：路径不存在返回 `ENOENT`，存在返回 `EINVAL`（未实现符号链接读取，不写用户缓冲）。
 - **`sys_msync`**：忽略参数返回 `Ok(0)`（无写回/同步实现）。
 
 ### stat/statfs 缓冲区
@@ -140,6 +140,10 @@
 | 104 | u32 | `ctime.nsec` |
 | 112 | u64 | `mtime.sec` |
 | 120 | u32 | `mtime.nsec` |
+| 128 | u32 | `rdev >> 8`（`stx_rdev_major`） |
+| 132 | u32 | `rdev & 0xff`（`stx_rdev_minor`） |
+| 136 | u32 | `0`（`stx_dev_major`） |
+| 140 | u32 | `0`（`stx_dev_minor`） |
 
 `write_statfs` 写 120 字节零缓冲（失败 `EFAULT`，`u64` 字段）：
 

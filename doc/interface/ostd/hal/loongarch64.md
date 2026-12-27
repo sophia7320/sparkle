@@ -120,8 +120,8 @@ pub fn pci_mmio_window() -> Option<(PhysAddr, usize)>;
 - `fence`：`dbar 0` + `compiler_fence(SeqCst)`。
 - `flush_tlb`：`dbar 0; invtlb 0x0, $r0, $r0; dbar 0`（刷新全部本地 TLB）。
 - `virtio_mmio_slots`：返回空切片（LoongArch 使用 PCI virtio 设备）。
-- `ram_range`：`(0x0400_0000, 0x0400_0000 + FRAME_POOL_BYTES)`。
-- `kernel_identity_range`：`(0x0020_0000, max(0x0600_0000, 0x0400_0000 + FRAME_POOL_BYTES))`；内核通过启动 DMW0 直接映射，`Arch` 使用默认 `map_kernel` 不建立页表项。
+- `ram_range`：`(0x0400_0000, min(0x0400_0000 + FRAME_POOL_BYTES, 0x1000_0000))`；低端 RAM 到 `0x1000_0000` 为止，后续为 MMIO，因此 256 MiB 配置下可用页池为 192 MiB。
+- `kernel_identity_range`：`(0x0020_0000, max(0x0600_0000, min(0x0400_0000 + FRAME_POOL_BYTES, 0x1000_0000)))`；内核通过启动 DMW0 直接映射，`Arch` 使用默认 `map_kernel` 不建立页表项。
 - `mmio_identity_range`：`(0x1000_0000, 0x8000_0000)`。
 - `pci_ecam`：`Some((0x2000_0000, 0x0800_0000))`；`pci_mmio_window`：`Some((0x4000_0000, 0x4000_0000))`。
 

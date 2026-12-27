@@ -72,6 +72,30 @@ mod handlers {
             args.args[2],
         )
     }
+
+    #[syscall(Shmget, 194)]
+    pub fn sys_shmget(args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::shmget(args.args[0] as i32, args.args[1], args.args[2])
+    }
+
+    #[syscall(Shmctl, 195)]
+    pub fn sys_shmctl(args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::shmctl(args.args[0] as i32, args.args[1])
+    }
+
+    #[syscall(Shmat, 196)]
+    pub fn sys_shmat(args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::shmat(
+            args.args[0] as i32,
+            ostd::mm::UserAddr::from_usize(args.args[1]),
+            args.args[2],
+        )
+    }
+
+    #[syscall(Shmdt, 197)]
+    pub fn sys_shmdt(args: &SyscallArgs) -> SyscallResult {
+        crate::task::process::shmdt(ostd::mm::UserAddr::from_usize(args.args[0]))
+    }
 }
 
 pub use handlers::*;

@@ -213,11 +213,14 @@ pub fn ram_range() -> (PhysAddr, PhysAddr) {
 }
 
 /// Kernel RAM range mapped identity with 2 MiB pages.
+///
+/// Covers the kernel image and the entire configured frame pool, including when
+/// `SPARKLE_FRAME_POOL_MB` grows beyond the default 128 MiB pool.
 pub fn kernel_identity_range() -> (PhysAddr, PhysAddr) {
-    (
-        PhysAddr::from_usize(0x8000_0000),
-        PhysAddr::from_usize(0x9000_0000),
-    )
+    let pool_end = 0x8400_0000 + super::FRAME_POOL_BYTES;
+    let end = pool_end.max(0x9000_0000);
+    let end = end.div_ceil(2 * 1024 * 1024) * 2 * 1024 * 1024;
+    (PhysAddr::from_usize(0x8000_0000), PhysAddr::from_usize(end))
 }
 
 /// MMIO range mapped identity with 4 KiB pages.

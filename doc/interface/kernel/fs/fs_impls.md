@@ -26,7 +26,7 @@ pub fn install_from_ext4(ext4: ext4_view::Ext4);
   - `is_dir`: `"/"` 恒真；按路由委托（`Shm` 使用 `shm_path`，Root 使用 `root_path`）。
   - `metadata`/`read_file`: 按路由委托（`Shm` 使用 `shm_path`，Root 使用 `root_path`）。
   - `create_file`/`mkdir`: `Proc`/`Dev` 返回 `false`；`Shm` 委托 `shm`（`shm_path`）；`Root` 委托 `root`（`root_path`）。
-  - `unlink`/`remove_dir`: `Proc`/`Dev` 返回 `false`；`Shm` 委托 `shm`（`shm_path`）；`Root` 委托 `root`（参数为 `root.resolve_parent_path(path)`）。
+  - `unlink`/`remove_dir`: `unlink` 在 `Proc`/`Dev` 返回 `None`，否则委托 `shm.unlink`（`shm_path`）或 `root.unlink`（参数为 `root.resolve_parent_path(path)`）；`remove_dir` 在 `Proc`/`Dev` 返回 `false`，否则委托 `shm`/`root`。
   - `rename`: 若 old/new 路由为 `Proc`/`Dev` 返回 `false`；若任一为 `Shm` 则仅当两者均为 `Shm` 时委托 `shm.rename(shm_path(old), shm_path(new))`，跨路由返回 `false`；否则对两路径分别 `root.resolve_parent_path` 后委托 `root.rename`。
   - `write_at`: 按路由委托（`Shm` 使用 `shm_path`，Root 使用 `root_path`）。
   - `truncate`: `Proc` 返回 `false`；`Dev` 委托 `devfs`；`Shm` 委托 `shm`（`shm_path`）；`Root` 委托 `root`（`root_path`）。
@@ -73,7 +73,7 @@ impl Ext4Overlay {
 - `read_file`: whiteout `None`；覆盖层存在返回 `mem.read_file`；否则底层 `ext4.read(mapped)`。
 - `create_file`: 已存在时返回 `!is_dir`（目录返回 false）；否则 `ensure_parent_dirs` 后 `mem.create_file`。
 - `mkdir`: 已存在返回 false；否则 `ensure_parent_dirs` 后 `mem.mkdir`。
-- `unlink`: `base = base_exists(path)`；覆盖层存在时要求非目录且 `mem.unlink` 成功，否则若 `!base` 返回 false；若 `base` 则插入 whiteout；返回 true。删除覆盖层下的目录返回 false。
+- `unlink`: `base = base_exists(path)`；覆盖层存在时要求非目录并取得 `mem.unlink` 移交的数据，否则若 `!base` 返回 `None`；覆盖层不存在且底层存在时读取映射后底层文件内容与当前元数据形成 `(data, meta)`；若 `base` 则插入 whiteout；返回 `Some((data, meta))`。删除覆盖层下的目录返回 `None`。
 - `remove_dir`: 根 `/` 返回 false；`base` 与覆盖层均不存在返回 false；要求 `combined_is_dir` 且 `list_dir(path)` 为 `Some(空列表)`（合并后无条目）；若覆盖层存在则 `mem.remove_dir` 必须成功；若 `base` 插入 whiteout；返回 true。
 - `rename`: `old == new` 返回 `exists(old)`；`exists(new) || !exists(old)` 返回 false；`ensure_parent_dirs(new)` 失败 false；若覆盖层存在 `old` 直接 `mem.rename(old,new)`；否则底层存在 `old` 时先 `materialize_base_file(old)` 再 `mem.rename`；成功后若 `old_base` 插入 whiteout(old)；返回 true。若 `old` 是底层目录，`materialize_base_file` 仅读取文件失败（目录不受支持）；覆盖层目录子树由 `mem.rename` 移动。
 - `write_at`: whiteout 返回 `None`；覆盖层不存在时要求底层存在且非目录并 `materialize_base_file`；然后 `mem.write_at`。
@@ -123,7 +123,7 @@ const PIPE_CAPACITY: usize = 16 * 1024; // 私有
 - 私有 `parent_is_dir(path)`：`/` 为真；否则父节点存在且 `is_dir`。
 - `Vfs for MemVfs`：
   - 文件创建：已存在则 `!is_dir`；父目录必须为目录；新节点 `mode=0o100644, nlink=1, inode=next_inode`；`next_inode` 递增；`atime`/`mtime`/`ctime` 初始化为 `TimeSpec::now()`。目录创建：不存在且父目录为目录；`mode=0o040755, nlink=1`，时间戳初始化为 `TimeSpec::now()`。
-  - `unlink`: 仅非目录节点删除；`remove_dir`: 拒绝 `/`、非目录、仍有任意键以 `path + "/"` 开头（子树非空）的情况。
+  - `unlink`: 仅非目录节点删除，移除节点并将其 `data: Vec<u8>` 与元数据按值移交为 `Some((data, FileMeta))`（不发生数据复制）；`remove_dir`: 拒绝 `/`、非目录、仍有任意键以 `path + "/"` 开头（子树非空）的情况。
   - `rename(old,new)`: `old==new` 返回是否存在；要求 `new` 父目录存在为目录且 `new` 不存在；移除 `old` 节点；把覆盖层中所有以 `old + "/"` 开头的键收集并移除，替换前缀为 `new + "/"` 后重新插入；最后插入 `new` 节点。子树节点被 `clone` 后移动（`VNode: Clone`）。
   - `write_at`: 非目录；`end = offset.checked_add(data.len())?`；超过现有长度时 `resize(end, 0)` 零填充；`data[offset..end].copy_from_slice(data)`；将 `mtime` 与 `ctime` 更新为 `TimeSpec::now()`；返回 `data.len()`。
   - `truncate`: 非目录节点 `data.resize(len, 0)`（扩展补零，缩短截断）；将 `mtime` 与 `ctime` 更新为 `TimeSpec::now()`；返回 true。
@@ -152,7 +152,7 @@ pub struct ProcFs; // 单元结构体
 - `exists`: `/proc` 或固定文件、进程目录或 `content(path).is_some()`；`is_dir`: `/proc` 或 `is_pid_dir`。
 - `metadata`: 目录返回 `mode=0o040555,nlink=2,size=0`；文件要求 `content` 成功，`mode=0o100444,nlink=1,size=数据长度`；inode 由 `inode_for` 计算；`atime`/`mtime`/`ctime` 均为 `TimeSpec::default()`。
 - `read_file`: `content(path)`（每次重新生成，进程元数据为实时快照）。
-- `write_at`/`create_file`/`mkdir`/`unlink` 均失败（`None`/false）；`truncate` 未覆盖（trait 默认 false）。
+- `write_at`/`unlink` 返回 `None`，`create_file`/`mkdir` 返回 `false`；`truncate` 未覆盖（trait 默认 false）。
 - `read_at`: 取 `content` 后私有 `slice_at(data, offset, out)`：偏移越界返回空（0），否则复制 `min(data.len()-offset,out.len())` 字节。
 - `list_dir`: `/proc` 返回 `mounts`、`meminfo`、`uptime` 及所有 `process_snapshot()` 的 pid 目录项（按名称排序去重）；`/proc/<pid>` 若存在该进程且无文件分量则返回 `stat`、`status`、`cmdline`；其他 `None`。
 - 管道：`create_pipe` 返回 `0`；`pipe_write`/`pipe_read`/`pipe_poll` 返回 `None`。
@@ -171,7 +171,7 @@ pub struct DevFs; // 单元结构体
 - `exists`: `DEV_DIRS` 或设备路径；`is_dir`: 仅 `DEV_DIRS`。
 - `metadata`: 目录 `mode=0o040555,nlink=2,size=0`；设备 `mode=0o020666,nlink=1,size=0`（含字符/块设备类型位）；`atime`/`mtime`/`ctime` 均为 `TimeSpec::default()`。
 - `read_file`: 设备路径返回 `Some(Vec::new())`，其他 `None`。
-- `create_file`/`mkdir`/`unlink`: 均返回 `false`；`truncate`: `is_device(path)`。
+- `create_file`/`mkdir` 返回 `false`，`unlink` 返回 `None`；`truncate`: `is_device(path)`。
 - `write_at`: 设备路径返回 `Some(data.len())`（丢弃数据），其他 `None`。
 - `read_at`: `/dev/null`、`/dev/tty`、`/dev/console`、`/dev/cpu_dma_latency` 返回 `Some(0)`；`/dev/zero` 把 `out.fill(0)` 并返回 `Some(out.len())`；`/dev/random`、`/dev/urandom` 调用 `fill_random(out)` 并返回 `Some(out.len())`；RTC 路径返回 `Some(0)`；其他 `None`。
 - `list_dir`: `/dev` 返回 `null/zero/random/urandom/tty/console/rtc/rtc0/cpu_dma_latency`（文件）与 `misc`、`shm`（目录）；`/dev/misc` 返回 `rtc`；其他 `None`。

@@ -10,24 +10,27 @@ use core::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use ostd::hal::{
     RT_SIGFRAME_SIZE, RT_SIGFRAME_UC_OFFSET, SIGRETURN_TRAMPOLINE_VA, SignalAltStack, SignalInfo,
-    TrapFrame, decode_rt_sigframe, encode_rt_sigframe,
+    TrapFrame, USER_STACK_PAGES, USER_STACK_TOP, decode_rt_sigframe, encode_rt_sigframe,
 };
-use ostd::mm::{AddressSpace, MemoryAddr, PAGE_SIZE, PhysAddr, UserAddr, UserPerm};
+use ostd::mm::{AddressSpace, FrameTracker, MemoryAddr, PAGE_SIZE, PhysAddr, UserAddr, UserPerm};
 use ostd::sync::Mutex;
 use ostd::task::enter_user_root_phys;
 
 use crate::fs::fd::{CloseEvents, FdTable, FileObject};
 use crate::fs::vfs::{normalize, with_vfs};
 use crate::syscall::{Errno, SyscallResult};
-use crate::task::elf::{LoadedElf, is_elf, load_elf, setup_user_stack};
+use crate::task::elf::{LoadedElf, USER_STACK_EAGER_PAGES, is_elf, load_elf, setup_user_stack};
 
 const MMAP_BASE: UserAddr = UserAddr::from_usize(0x0000_0000_4000_0000);
 const MAP_FIXED: usize = 0x10;
 const MAP_ANONYMOUS: usize = 0x20;
 const MAP_NORESERVE: usize = 0x4000;
-// A single committed demand allocation stays well below the shared frame pool
-// so oversized allocations fail with ENOMEM instead of exhausting the pool.
-const MAX_SINGLE_ALLOC_BYTES: usize = ostd::hal::FRAME_POOL_BYTES / 8;
+// A single committed demand allocation stays bounded so oversized allocations
+// fail with ENOMEM instead of exhausting the shared frame pool.
+const MAX_SINGLE_ALLOC_BYTES: usize = 20 * 1024 * 1024;
+const SHM_IPC_CREAT: usize = 0o1000;
+const SHM_IPC_RMID: usize = 0;
+const SHM_RDONLY: usize = 0o10000;
 
 const RLIMIT_COUNT: usize = 16;
 const RLIMIT_STACK: usize = 3;
@@ -75,6 +78,18 @@ fn next_mmap_addr(base: UserAddr, total: usize) -> Option<UserAddr> {
     Some(UserAddr::from_usize(start))
 }
 
+fn allocate_mmap_addr(mm: &MmState, total: usize) -> Option<UserAddr> {
+    let mut candidate = mm.mmap_next;
+    loop {
+        let start = next_mmap_addr(candidate, total)?;
+        let end = start.checked_add(total)?;
+        if !mm.overlaps(start.as_usize(), end.as_usize()) {
+            return Some(start);
+        }
+        candidate = UserAddr::from_usize(end.as_usize());
+    }
+}
+
 fn overlaps_kernel_identity(start: usize, end: usize) -> bool {
     let (kernel_start, kernel_end) = ostd::hal::kernel_identity_range();
     start < kernel_end.as_usize() && end > kernel_start.as_usize()
@@ -93,6 +108,7 @@ struct MmState {
     mmap_next: UserAddr,
     vmas: BTreeMap<usize, LazyVma>,
     resident: BTreeSet<usize>,
+    shm_regions: BTreeMap<usize, usize>,
 }
 
 impl MmState {
@@ -103,6 +119,7 @@ impl MmState {
             mmap_next: MMAP_BASE,
             vmas: BTreeMap::new(),
             resident: BTreeSet::new(),
+            shm_regions: BTreeMap::new(),
         }
     }
 
@@ -248,6 +265,16 @@ impl MmState {
         if start >= end {
             return;
         }
+        let shm: Vec<(usize, usize)> = self
+            .shm_regions
+            .range(..end)
+            .filter_map(|(&rstart, &rend)| {
+                (rend > start).then_some((rstart.max(start), rend.min(end)))
+            })
+            .collect();
+        for (shm_start, shm_end) in shm {
+            unmap_mapped_pages(space, shm_start, shm_end);
+        }
         let resident: Vec<usize> = self.resident.range(start..end).copied().collect();
         for page in resident {
             space.unmap_user_page(UserAddr::from_usize(page));
@@ -330,9 +357,23 @@ pub struct SharedSpace(Arc<SharedSpaceInner>);
 
 impl SharedSpace {
     pub fn new(space: AddressSpace, brk_start: UserAddr) -> Self {
+        let mut mm = MmState::new(brk_start);
+        let stack_top = USER_STACK_TOP.as_usize();
+        let stack_start = stack_top.saturating_sub(USER_STACK_PAGES * PAGE_SIZE);
+        let eager_pages = core::cmp::min(USER_STACK_EAGER_PAGES, USER_STACK_PAGES);
+        let eager_start = stack_top.saturating_sub(eager_pages * PAGE_SIZE);
+        if stack_start < eager_start {
+            mm.vmas.insert(stack_start, LazyVma {
+                end: eager_start,
+                perm: UserPerm::READ | UserPerm::WRITE,
+            });
+        }
+        for page in (eager_start..stack_top).step_by(PAGE_SIZE) {
+            mm.resident.insert(page);
+        }
         Self(Arc::new(SharedSpaceInner {
             space: Mutex::new(space),
-            mm: Mutex::new(MmState::new(brk_start)),
+            mm: Mutex::new(mm),
         }))
     }
 
@@ -491,15 +532,18 @@ impl SharedSpace {
         let perm = UserPerm::from_bits_truncate(prot as u8);
 
         let mut mm = self.0.mm.lock();
-        let target = if addr.as_usize() == 0 {
-            next_mmap_addr(mm.mmap_next, total).ok_or(Errno::ENOMEM)?
-        } else {
+        let fixed = flags & MAP_FIXED != 0 && addr.as_usize() != 0;
+        let target = if fixed {
+            addr
+        } else if addr.as_usize() != 0 {
             let end = addr.checked_add(total).ok_or(Errno::ENOMEM)?;
-            if flags & MAP_FIXED == 0 && mm.overlaps(addr.as_usize(), end.as_usize()) {
-                next_mmap_addr(mm.mmap_next, total).ok_or(Errno::ENOMEM)?
+            if mm.overlaps(addr.as_usize(), end.as_usize()) {
+                allocate_mmap_addr(&mm, total).ok_or(Errno::ENOMEM)?
             } else {
                 addr
             }
+        } else {
+            allocate_mmap_addr(&mm, total).ok_or(Errno::ENOMEM)?
         };
         let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
         if end.as_usize() > ostd::hal::USER_VA_LIMIT
@@ -540,8 +584,86 @@ impl SharedSpace {
                 perm,
             });
         }
+        if addr.as_usize() == 0 {
+            mm.mmap_next = core::cmp::max(mm.mmap_next, end);
+        }
+        Ok(target.as_usize() as isize)
+    }
+
+    fn attach_shared(
+        &self,
+        frames: &[Arc<FrameTracker>],
+        perm: UserPerm,
+        addr_hint: UserAddr,
+    ) -> SyscallResult {
+        if frames.is_empty() {
+            return Err(Errno::EINVAL);
+        }
+        let total = frames.len().checked_mul(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
+        let mut mm = self.0.mm.lock();
+        if addr_hint.as_usize() != 0 {
+            let start = addr_hint.as_usize() & !(PAGE_SIZE - 1);
+            let end = start.checked_add(total).ok_or(Errno::EINVAL)?;
+            if end > ostd::hal::USER_VA_LIMIT
+                || overlaps_kernel_identity(start, end)
+                || mm.overlaps(start, end)
+            {
+                return Err(Errno::EINVAL);
+            }
+        }
+        let target = if addr_hint.as_usize() == 0 {
+            allocate_mmap_addr(&mm, total).ok_or(Errno::ENOMEM)?
+        } else {
+            UserAddr::from_usize(addr_hint.as_usize() & !(PAGE_SIZE - 1))
+        };
+        let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
+        if end.as_usize() > ostd::hal::USER_VA_LIMIT
+            || overlaps_kernel_identity(target.as_usize(), end.as_usize())
+        {
+            return Err(Errno::ENOMEM);
+        }
+        let mut space = self.0.space.lock();
+        let mut mapped_end = target.as_usize();
+        for (index, frame) in frames.iter().enumerate() {
+            let Some(page) = target
+                .as_usize()
+                .checked_add(index * PAGE_SIZE)
+                .map(UserAddr::from_usize)
+            else {
+                unmap_mapped_pages(&mut space, target.as_usize(), mapped_end);
+                return Err(Errno::ENOMEM);
+            };
+            if !space.map_shared_frame(page, perm, Arc::clone(frame)) {
+                unmap_mapped_pages(&mut space, target.as_usize(), mapped_end);
+                return Err(Errno::ENOMEM);
+            }
+            mapped_end += PAGE_SIZE;
+        }
+        mm.vmas.insert(target.as_usize(), LazyVma {
+            end: end.as_usize(),
+            perm,
+        });
+        mm.shm_regions.insert(target.as_usize(), end.as_usize());
         mm.mmap_next = core::cmp::max(mm.mmap_next, end);
         Ok(target.as_usize() as isize)
+    }
+
+    fn detach_shared(&self, addr: UserAddr) -> SyscallResult {
+        if !addr.is_aligned_4k() {
+            return Err(Errno::EINVAL);
+        }
+        let mut mm = self.0.mm.lock();
+        let Some(end) = mm.shm_regions.remove(&addr.as_usize()) else {
+            return Err(Errno::EINVAL);
+        };
+        let mut space = self.0.space.lock();
+        unmap_mapped_pages(&mut space, addr.as_usize(), end);
+        let resident: Vec<usize> = mm.resident.range(addr.as_usize()..end).copied().collect();
+        for page in resident {
+            mm.resident.remove(&page);
+        }
+        mm.remove_vmas_range(addr.as_usize(), end);
+        Ok(0)
     }
 
     fn munmap(&self, addr: UserAddr, len: usize) -> SyscallResult {
@@ -647,7 +769,7 @@ pub struct Process {
     pub state: ProcState,
     pub exit_code: i32,
     pub space: Option<SharedSpace>,
-    pub ctx: Option<TrapFrame>,
+    pub ctx: Option<Box<TrapFrame>>,
     pub cwd: String,
     pub comm: String,
     pub exe_path: String,
@@ -686,7 +808,15 @@ pub struct Process {
 }
 
 impl Process {
-    fn new(pid: usize, ppid: usize, space: SharedSpace, ctx: Option<TrapFrame>, cwd: &str) -> Self {
+    fn set_ctx(&mut self, frame: &TrapFrame) {
+        if let Some(ctx) = self.ctx.as_mut() {
+            **ctx = *frame;
+        } else {
+            self.ctx = Some(Box::new(*frame));
+        }
+    }
+
+    fn new(pid: usize, ppid: usize, space: SharedSpace, cwd: &str) -> Self {
         Self {
             pid,
             tgid: pid,
@@ -694,7 +824,7 @@ impl Process {
             state: ProcState::Runnable,
             exit_code: 0,
             space: Some(space),
-            ctx,
+            ctx: None,
             cwd: cwd.to_string(),
             comm: String::from("init"),
             exe_path: String::from("/init"),
@@ -764,6 +894,20 @@ pub struct TaskManager {
     deferred_space: Option<SharedSpace>,
 }
 
+fn find_proc(state: &TaskManager, pid: usize) -> Option<&Process> {
+    state
+        .procs
+        .iter()
+        .find_map(|(&key, proc)| (key == pid).then_some(proc.as_ref()))
+}
+
+fn find_proc_mut(state: &mut TaskManager, pid: usize) -> Option<&mut Process> {
+    state
+        .procs
+        .iter_mut()
+        .find_map(|(&key, proc)| (key == pid).then_some(proc.as_mut()))
+}
+
 static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>> = spin::Lazy::new(|| Mutex::new(None));
 
 fn load_init() -> Option<(LoadedElf, UserAddr)> {
@@ -802,7 +946,6 @@ pub fn start_init() -> ! {
             pid,
             0,
             SharedSpace::new(loaded.space, loaded.brk_start),
-            None,
             "/",
         ));
         let root = match proc.space.as_ref() {
@@ -825,7 +968,7 @@ pub fn start_init() -> ! {
 
 impl TaskManager {
     fn enqueue(&mut self, pid: usize) {
-        let Some(proc) = self.procs.get_mut(&pid) else {
+        let Some(proc) = find_proc_mut(self, pid) else {
             return;
         };
         if proc.state != ProcState::Runnable || proc.in_queue {
@@ -844,16 +987,14 @@ impl TaskManager {
     fn has_other_runnable(&self, pid: usize) -> bool {
         self.queue.iter().any(|entry| {
             entry.pid != pid
-                && self
-                    .procs
-                    .get(&entry.pid)
+                && find_proc(self, entry.pid)
                     .is_some_and(|proc| proc.state == ProcState::Runnable && proc.in_queue)
         })
     }
 
     fn dequeue_runnable(&mut self) -> usize {
         while let Some(entry) = self.queue.pop() {
-            let Some(proc) = self.procs.get_mut(&entry.pid) else {
+            let Some(proc) = find_proc_mut(self, entry.pid) else {
                 continue;
             };
             proc.in_queue = false;
@@ -899,7 +1040,7 @@ pub fn rearm_timer() {
         let guard = TASK_MANAGER.lock();
         guard.as_ref().and_then(|state| {
             let deadline = earliest_deadline_us(state);
-            let tick = state.procs.get(&state.current).and_then(|proc| {
+            let tick = find_proc(state, state.current).and_then(|proc| {
                 if proc.state != ProcState::Runnable {
                     return None;
                 }
@@ -935,7 +1076,7 @@ fn interrupt_blocked_proc(proc: &mut Process) -> bool {
     match proc.state {
         ProcState::Sleeping => {
             proc.sleep_until_ms = 0;
-            if let Some(ctx) = proc.ctx.as_mut() {
+            if let Some(ctx) = proc.ctx.as_deref_mut() {
                 ctx.set_syscall_return(Errno::EINTR.as_isize());
             }
             proc.state = ProcState::Runnable;
@@ -943,17 +1084,17 @@ fn interrupt_blocked_proc(proc: &mut Process) -> bool {
         }
         ProcState::WaitingFutex => {
             if proc.sigsuspend_active {
-                if let Some(ctx) = proc.ctx.as_mut() {
+                if let Some(ctx) = proc.ctx.as_deref_mut() {
                     ctx.set_syscall_return(Errno::EINTR.as_isize());
                 }
             } else if proc.futex_addr == crate::net::WAKE_ID {
-                if let Some(ctx) = proc.ctx.as_mut() {
+                if let Some(ctx) = proc.ctx.as_deref_mut() {
                     ctx.advance_sepc(4);
                     ctx.set_syscall_return(Errno::EINTR.as_isize());
                 }
                 proc.poll_active = false;
                 proc.poll_deadline_ms = 0;
-            } else if let Some(ctx) = proc.ctx.as_mut() {
+            } else if let Some(ctx) = proc.ctx.as_deref_mut() {
                 ctx.set_syscall_return(Errno::EINTR.as_isize());
             }
             proc.futex_addr = 0;
@@ -963,7 +1104,7 @@ fn interrupt_blocked_proc(proc: &mut Process) -> bool {
         }
         ProcState::WaitingPipe => {
             let rewound = proc.pending_pipe.as_ref().is_some_and(|wait| wait.write);
-            if let Some(ctx) = proc.ctx.as_mut() {
+            if let Some(ctx) = proc.ctx.as_deref_mut() {
                 if rewound {
                     ctx.advance_sepc(4);
                 }
@@ -974,7 +1115,7 @@ fn interrupt_blocked_proc(proc: &mut Process) -> bool {
             true
         }
         ProcState::WaitingPoll => {
-            if let Some(ctx) = proc.ctx.as_mut() {
+            if let Some(ctx) = proc.ctx.as_deref_mut() {
                 ctx.advance_sepc(4);
                 ctx.set_syscall_return(Errno::EINTR.as_isize());
             }
@@ -984,7 +1125,7 @@ fn interrupt_blocked_proc(proc: &mut Process) -> bool {
             true
         }
         ProcState::WaitingSignal => {
-            if let Some(ctx) = proc.ctx.as_mut() {
+            if let Some(ctx) = proc.ctx.as_deref_mut() {
                 ctx.set_syscall_return(Errno::EINTR.as_isize());
             }
             proc.sigwait_set = 0;
@@ -994,7 +1135,7 @@ fn interrupt_blocked_proc(proc: &mut Process) -> bool {
             true
         }
         ProcState::WaitingChild => {
-            if let Some(ctx) = proc.ctx.as_mut() {
+            if let Some(ctx) = proc.ctx.as_deref_mut() {
                 ctx.set_syscall_return(Errno::EINTR.as_isize());
             }
             proc.wait_pid = 0;
@@ -1012,7 +1153,7 @@ fn expire_timers_locked(state: &mut TaskManager, now_us: u64) -> bool {
     let pids: Vec<usize> = state.procs.keys().copied().collect();
     for pid in pids {
         let runnable = {
-            let Some(proc) = state.procs.get_mut(&pid) else {
+            let Some(proc) = find_proc_mut(state, pid) else {
                 continue;
             };
             if proc.state == ProcState::Zombie {
@@ -1040,7 +1181,7 @@ fn expire_timers_locked(state: &mut TaskManager, now_us: u64) -> bool {
                     if proc.futex_deadline_ms != 0 && proc.futex_deadline_ms <= now_ms =>
                 {
                     if proc.futex_addr != crate::net::WAKE_ID {
-                        if let Some(ctx) = proc.ctx.as_mut() {
+                        if let Some(ctx) = proc.ctx.as_deref_mut() {
                             ctx.set_syscall_return(Errno::ETIMEDOUT.as_isize());
                         }
                     }
@@ -1060,7 +1201,7 @@ fn expire_timers_locked(state: &mut TaskManager, now_us: u64) -> bool {
                 && proc.sigwait_deadline_ms != 0
                 && proc.sigwait_deadline_ms <= now_ms
             {
-                if let Some(ctx) = proc.ctx.as_mut() {
+                if let Some(ctx) = proc.ctx.as_deref_mut() {
                     ctx.set_syscall_return(Errno::EAGAIN.as_isize());
                 }
                 proc.sigwait_set = 0;
@@ -1090,11 +1231,11 @@ pub fn prepare_syscall(frame: &mut TrapFrame) {
         return;
     };
     let current = state.current;
-    if let Some(proc) = state.procs.get_mut(&current) {
+    if let Some(proc) = find_proc_mut(state, current) {
         if let Some(space) = proc.space.as_ref() {
             space.activate();
         }
-        proc.ctx = Some(*frame);
+        proc.set_ctx(frame);
     }
 }
 
@@ -1105,14 +1246,11 @@ fn deliver_pending_locked(
     closed: &mut CloseEvents,
 ) -> bool {
     if RT_SIGFRAME_SIZE == 0 {
-        return state
-            .procs
-            .get(&pid)
-            .is_some_and(|proc| proc.state != ProcState::Zombie);
+        return find_proc(state, pid).is_some_and(|proc| proc.state != ProcState::Zombie);
     }
     loop {
         let (signo, action, mask, altstack, space, code, sender_pid) = {
-            let Some(proc) = state.procs.get_mut(&pid) else {
+            let Some(proc) = find_proc_mut(state, pid) else {
                 return false;
             };
             if proc.state == ProcState::Zombie {
@@ -1187,7 +1325,7 @@ fn deliver_pending_locked(
             pid: sender_pid,
         };
         let Some(bytes) = encode_rt_sigframe(frame, info, mask, altstack) else {
-            if let Some(proc) = state.procs.get_mut(&pid) {
+            if let Some(proc) = find_proc_mut(state, pid) {
                 proc.sig_pending &= !sig_bit(signo);
             }
             continue;
@@ -1197,7 +1335,7 @@ fn deliver_pending_locked(
             closed.append(events);
             return false;
         }
-        let Some(proc) = state.procs.get_mut(&pid) else {
+        let Some(proc) = find_proc_mut(state, pid) else {
             return false;
         };
         proc.sig_pending &= !sig_bit(signo);
@@ -1223,15 +1361,15 @@ fn resume_process_locked(
     frame: &mut TrapFrame,
     closed: &mut CloseEvents,
 ) -> bool {
-    let Some(proc) = state.procs.get_mut(&pid) else {
+    let Some(proc) = find_proc_mut(state, pid) else {
         log::error!("scheduler: selected process {pid} missing");
         crate::hal::exit(1)
     };
-    let Some(ctx) = proc.ctx else {
+    let Some(ctx) = proc.ctx.as_deref() else {
         log::error!("scheduler: process {pid} missing trap context");
         crate::hal::exit(1)
     };
-    *frame = ctx;
+    *frame = *ctx;
     if let Some(space) = proc.space.as_ref() {
         space.activate();
     }
@@ -1240,8 +1378,8 @@ fn resume_process_locked(
     }
     let alive = deliver_pending_locked(state, pid, frame, closed);
     if alive {
-        if let Some(proc) = state.procs.get_mut(&pid) {
-            proc.ctx = Some(*frame);
+        if let Some(proc) = find_proc_mut(state, pid) {
+            proc.set_ctx(frame);
         }
     }
     alive
@@ -1266,17 +1404,15 @@ pub fn handle_timer_interrupt(frame: &mut TrapFrame) {
             };
             expire_timers_locked(state, ostd::hal::current_time_us());
             let current = state.current;
-            let runnable = state
-                .procs
-                .get(&current)
-                .is_some_and(|proc| proc.state == ProcState::Runnable);
+            let runnable =
+                find_proc(state, current).is_some_and(|proc| proc.state == ProcState::Runnable);
             if runnable {
-                if let Some(proc) = state.procs.get_mut(&current) {
-                    proc.ctx = Some(*frame);
+                if let Some(proc) = find_proc_mut(state, current) {
+                    proc.set_ctx(frame);
                 }
                 if deliver_pending_locked(state, current, frame, &mut closed) {
-                    if let Some(proc) = state.procs.get_mut(&current) {
-                        proc.ctx = Some(*frame);
+                    if let Some(proc) = find_proc_mut(state, current) {
+                        proc.set_ctx(frame);
                     }
                     state.enqueue(current);
                     let next = state.dequeue_runnable();
@@ -1289,11 +1425,7 @@ pub fn handle_timer_interrupt(frame: &mut TrapFrame) {
                 }
             }
             if !returned && next_pid.is_none() {
-                if state
-                    .procs
-                    .get(&current)
-                    .is_some_and(|proc| proc.state == ProcState::Runnable)
-                {
+                if find_proc(state, current).is_some_and(|proc| proc.state == ProcState::Runnable) {
                     state.enqueue(current);
                 }
                 let pid = state.dequeue_runnable();
@@ -1358,13 +1490,13 @@ pub fn handle_user_fault(frame: &mut TrapFrame) {
         let mut guard = TASK_MANAGER.lock();
         if let Some(state) = guard.as_mut() {
             let current = state.current;
-            if let Some(proc) = state.procs.get_mut(&current) {
+            if let Some(proc) = find_proc_mut(state, current) {
                 proc.sig_pending |= sig_bit(SIGSEGV);
-                proc.ctx = Some(*frame);
+                proc.set_ctx(frame);
             }
             if deliver_pending_locked(state, current, frame, &mut closed) {
-                if let Some(proc) = state.procs.get_mut(&current) {
-                    proc.ctx = Some(*frame);
+                if let Some(proc) = find_proc_mut(state, current) {
+                    proc.set_ctx(frame);
                 }
             } else {
                 terminated = true;
@@ -1400,14 +1532,13 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
             };
             let current = state.current;
             let mut need_schedule = false;
-            let mut enqueue_current = false;
             let mut deliver_now = false;
             let mut suppress_next = false;
-            if let Some(proc) = state.procs.get_mut(&current) {
+            if let Some(proc) = find_proc_mut(state, current) {
                 if proc.jump_to_user {
                     proc.jump_to_user = false;
-                    if let Some(ctx) = proc.ctx {
-                        *frame = ctx;
+                    if let Some(ctx) = proc.ctx.as_deref() {
+                        *frame = *ctx;
                     }
                     if let Some(space) = proc.space.as_ref() {
                         space.activate();
@@ -1418,7 +1549,7 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                     if let Some(r) = pending_result.take() {
                         frame.set_syscall_return(r);
                     }
-                    proc.ctx = Some(*frame);
+                    proc.set_ctx(frame);
                     if proc.suppress_resched {
                         proc.suppress_resched = false;
                         proc.resched = false;
@@ -1426,7 +1557,6 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                         deliver_now = true;
                     } else if proc.resched {
                         proc.resched = false;
-                        enqueue_current = true;
                         need_schedule = true;
                     } else if proc.wake_grace > 0 {
                         proc.wake_grace -= 1;
@@ -1446,24 +1576,20 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
             if deliver_now {
                 let woke = expire_timers_locked(state, ostd::hal::current_time_us());
                 if deliver_pending_locked(state, current, frame, &mut closed) {
-                    if let Some(proc) = state.procs.get_mut(&current) {
-                        proc.ctx = Some(*frame);
+                    if let Some(proc) = find_proc_mut(state, current) {
+                        proc.set_ctx(frame);
                     }
                     if !suppress_next && (woke || state.has_other_runnable(current)) {
-                        enqueue_current = true;
                         need_schedule = true;
                     } else {
                         returned = true;
                     }
                 } else {
                     need_schedule = true;
-                    enqueue_current = false;
                 }
             }
             if need_schedule && !returned {
-                if enqueue_current {
-                    state.enqueue(current);
-                }
+                state.enqueue(current);
                 expire_timers_locked(state, ostd::hal::current_time_us());
                 let pid = state.dequeue_runnable();
                 if pid != usize::MAX {
@@ -1527,8 +1653,8 @@ pub fn with_current_process<R>(f: impl FnOnce(&mut Process) -> R) -> Option<R> {
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut()?;
     let pid = state.current;
-    let proc = state.procs.get_mut(&pid)?;
-    Some(f(proc.as_mut()))
+    let proc = find_proc_mut(state, pid)?;
+    Some(f(proc))
 }
 
 pub fn current_pid() -> SyscallResult {
@@ -1545,7 +1671,7 @@ pub fn set_tid_address(addr: UserAddr) -> SyscallResult {
         return Err(Errno::EINVAL);
     };
     let current = state.current;
-    let Some(proc) = state.procs.get_mut(&current) else {
+    let Some(proc) = find_proc_mut(state, current) else {
         return Err(Errno::EINVAL);
     };
     proc.clear_child_tid = addr;
@@ -1598,7 +1724,7 @@ pub fn process_exists(pid: usize) -> bool {
     let guard = TASK_MANAGER.lock();
     guard
         .as_ref()
-        .is_some_and(|state| state.procs.contains_key(&pid))
+        .is_some_and(|state| find_proc(state, pid).is_some())
 }
 
 const CLONE_FILES: usize = 0x400;
@@ -1655,8 +1781,8 @@ fn clone_process(
         parent_altstack,
         parent_rlimits,
     ) = {
-        let parent = state.procs.get(&current).ok_or(Errno::EINVAL)?;
-        let parent_ctx = parent.ctx.ok_or(Errno::EINVAL)?;
+        let parent = find_proc(state, current).ok_or(Errno::EINVAL)?;
+        let parent_ctx = parent.ctx.as_deref().ok_or(Errno::EINVAL)?;
         let parent_space = parent.space.as_ref().ok_or(Errno::EINVAL)?;
         let child_space = if flags & CLONE_VM != 0 {
             parent_space.share()
@@ -1705,7 +1831,7 @@ fn clone_process(
         state: ProcState::Runnable,
         exit_code: 0,
         space: Some(child_space),
-        ctx: Some(child_ctx),
+        ctx: Some(Box::new(child_ctx)),
         cwd,
         comm,
         exe_path,
@@ -1748,7 +1874,7 @@ fn clone_process(
     state.procs.insert(child_pid, Box::new(child));
     state.enqueue(current);
     state.enqueue(child_pid);
-    if let Some(parent) = state.procs.get_mut(&current) {
+    if let Some(parent) = find_proc_mut(state, current) {
         parent.resched = true;
     }
     Ok(child_pid as isize)
@@ -1799,7 +1925,7 @@ fn complete_sigwait_locked(proc: &mut Process) -> bool {
     } else {
         Errno::EFAULT.as_isize()
     };
-    if let Some(ctx) = proc.ctx.as_mut() {
+    if let Some(ctx) = proc.ctx.as_deref_mut() {
         ctx.set_syscall_return(result);
     }
     proc.sigwait_set = 0;
@@ -1831,7 +1957,7 @@ pub fn wait_pipe_read(id: usize, addr: UserAddr, len: usize) -> bool {
         return false;
     };
     let current = state.current;
-    let Some(proc) = state.procs.get_mut(&current) else {
+    let Some(proc) = find_proc_mut(state, current) else {
         return false;
     };
     proc.state = ProcState::WaitingPipe;
@@ -1864,7 +1990,7 @@ pub fn wait_pipe_write(id: usize) -> bool {
         return false;
     };
     let current = state.current;
-    let Some(proc) = state.procs.get_mut(&current) else {
+    let Some(proc) = find_proc_mut(state, current) else {
         return false;
     };
     proc.state = ProcState::WaitingPipe;
@@ -1874,7 +2000,7 @@ pub fn wait_pipe_write(id: usize) -> bool {
         len: 0,
         write: true,
     });
-    if let Some(ctx) = proc.ctx.as_mut() {
+    if let Some(ctx) = proc.ctx.as_deref_mut() {
         ctx.rewind_sepc(4);
     }
     true
@@ -1892,7 +2018,7 @@ pub fn wake_poll_waiters() {
         .map(|(&pid, _)| pid)
         .collect();
     for pid in pids {
-        if let Some(proc) = state.procs.get_mut(&pid) {
+        if let Some(proc) = find_proc_mut(state, pid) {
             proc.state = ProcState::Runnable;
         }
         state.enqueue(pid);
@@ -1930,7 +2056,7 @@ fn wake_pipe_writers_inner(id: usize) {
     let Some(state) = guard.as_mut() else {
         return;
     };
-    if let Some(proc) = state.procs.get_mut(&pid) {
+    if let Some(proc) = find_proc_mut(state, pid) {
         proc.state = ProcState::Runnable;
         proc.pending_pipe = None;
     }
@@ -1985,7 +2111,7 @@ fn wake_pipe_readers_inner(id: usize) {
         let Some(state) = guard.as_mut() else {
             return;
         };
-        let Some(proc) = state.procs.get_mut(&pid) else {
+        let Some(proc) = find_proc_mut(state, pid) else {
             return;
         };
         if !eof {
@@ -1993,14 +2119,14 @@ fn wake_pipe_readers_inner(id: usize) {
                 .space
                 .as_ref()
                 .is_some_and(|space| space.write_user(addr, &data));
-            if let Some(ctx) = proc.ctx.as_mut() {
+            if let Some(ctx) = proc.ctx.as_deref_mut() {
                 ctx.set_syscall_return(if written {
                     data.len() as isize
                 } else {
                     Errno::EFAULT.as_isize()
                 });
             }
-        } else if let Some(ctx) = proc.ctx.as_mut() {
+        } else if let Some(ctx) = proc.ctx.as_deref_mut() {
             ctx.set_syscall_return(0);
         }
         proc.state = ProcState::Runnable;
@@ -2014,7 +2140,7 @@ fn wake_pipe_readers_inner(id: usize) {
 }
 
 fn shares_fd_table(state: &TaskManager, pid: usize) -> bool {
-    let Some(proc) = state.procs.get(&pid) else {
+    let Some(proc) = find_proc(state, pid) else {
         return false;
     };
     state.procs.iter().any(|(&other, candidate)| {
@@ -2081,6 +2207,35 @@ pub fn set_robust_list(head: UserAddr, len: usize) -> SyscallResult {
     Ok(0)
 }
 
+/// Returns the current task's robust-list head address and ABI size.
+pub fn get_robust_list(pid: i32, head_ptr: UserAddr, len_ptr: UserAddr) -> SyscallResult {
+    let (head, space) = {
+        let guard = TASK_MANAGER.lock();
+        let state = guard.as_ref().ok_or(Errno::ESRCH)?;
+        let current = state.current;
+        if pid != 0 && pid as usize != current {
+            return Err(Errno::ESRCH);
+        }
+        let proc = find_proc(state, current).ok_or(Errno::ESRCH)?;
+        let space = proc
+            .space
+            .as_ref()
+            .map(SharedSpace::share)
+            .ok_or(Errno::EFAULT)?;
+        (proc.robust_list, space)
+    };
+    if head_ptr.as_usize() == 0 || len_ptr.as_usize() == 0 {
+        return Err(Errno::EFAULT);
+    }
+    if !space.write_user(head_ptr, &(head.as_usize() as u64).to_le_bytes()) {
+        return Err(Errno::EFAULT);
+    }
+    if !space.write_user(len_ptr, &(ROBUST_LIST_HEAD_SIZE as u64).to_le_bytes()) {
+        return Err(Errno::EFAULT);
+    }
+    Ok(0)
+}
+
 pub fn prlimit_current(
     pid: i32,
     resource: usize,
@@ -2095,7 +2250,7 @@ pub fn prlimit_current(
     if pid != 0 && pid != current as i32 {
         return Err(Errno::ESRCH);
     }
-    let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
+    let proc = find_proc_mut(state, current).ok_or(Errno::EINVAL)?;
     let old = proc.rlimits[resource];
     if let Some((cur, max)) = new {
         if cur > max {
@@ -2119,7 +2274,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
     let mut robust_wakes = Vec::new();
     let shared = shares_fd_table(state, current);
     let mut retired = None;
-    if let Some(proc) = state.procs.get_mut(&current) {
+    if let Some(proc) = find_proc_mut(state, current) {
         is_thread = proc.tgid != proc.pid;
         if proc.clear_child_tid.as_usize() != 0 {
             clear_tid = proc
@@ -2156,7 +2311,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
     if parent_pid != 0 && !is_thread {
         let status = exit_wait_status(code).to_le_bytes();
         let mut woke_parent = false;
-        if let Some(parent) = state.procs.get_mut(&parent_pid) {
+        if let Some(parent) = find_proc_mut(state, parent_pid) {
             if parent.state == ProcState::WaitingChild
                 && (parent.wait_pid <= 0 || parent.wait_pid == current as i32)
             {
@@ -2165,7 +2320,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
                         let _ = space.write_user(parent.wait_addr, &status);
                     }
                 }
-                if let Some(ctx) = parent.ctx.as_mut() {
+                if let Some(ctx) = parent.ctx.as_deref_mut() {
                     ctx.set_syscall_return(current as isize);
                 }
                 parent.state = ProcState::Runnable;
@@ -2228,7 +2383,7 @@ pub fn kill_pid(pid: i32, sig: i32, code: i32) -> SyscallResult {
             }
             _ => return Err(Errno::ESRCH),
         };
-        if !state.procs.contains_key(&target) {
+        if find_proc(state, target).is_none() {
             return Err(Errno::ESRCH);
         }
         if sig == 0 {
@@ -2242,7 +2397,7 @@ pub fn kill_pid(pid: i32, sig: i32, code: i32) -> SyscallResult {
 
 fn notify_parent_sigchld(state: &mut TaskManager, parent_pid: usize) {
     let mut wake = false;
-    if let Some(parent) = state.procs.get_mut(&parent_pid) {
+    if let Some(parent) = find_proc_mut(state, parent_pid) {
         let action = parent.sig_actions[SIGCHLD as usize];
         if action.handler != SIG_IGN {
             parent.sig_pending |= sig_bit(SIGCHLD);
@@ -2266,8 +2421,8 @@ fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32, code: i32) -> 
     if sig == 0 {
         return CloseEvents::default();
     }
-    let sender = state.procs.get(&state.current).map_or(0, |proc| proc.tgid);
-    let Some(proc) = state.procs.get_mut(&pid) else {
+    let sender = find_proc(state, state.current).map_or(0, |proc| proc.tgid);
+    let Some(proc) = find_proc_mut(state, pid) else {
         return CloseEvents::default();
     };
     if proc.state == ProcState::Zombie {
@@ -2298,7 +2453,7 @@ fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32, code: i32) -> 
 }
 
 fn force_kill_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents {
-    let Some((tgid, state_now)) = state.procs.get(&pid).map(|proc| (proc.tgid, proc.state)) else {
+    let Some((tgid, state_now)) = find_proc(state, pid).map(|proc| (proc.tgid, proc.state)) else {
         return CloseEvents::default();
     };
     if state_now == ProcState::Zombie {
@@ -2322,7 +2477,7 @@ fn force_kill_one_locked(state: &mut TaskManager, pid: usize, sig: i32) -> Close
     let mut closed = CloseEvents::default();
     let shared = shares_fd_table(state, pid);
     let (is_thread, parent_pid, exit_code, retired) = {
-        let Some(proc) = state.procs.get_mut(&pid) else {
+        let Some(proc) = find_proc_mut(state, pid) else {
             return closed;
         };
         if proc.state == ProcState::Zombie {
@@ -2356,7 +2511,7 @@ fn force_kill_one_locked(state: &mut TaskManager, pid: usize, sig: i32) -> Close
     if parent_pid != 0 {
         let status = exit_code.to_le_bytes();
         let mut woke_parent = false;
-        if let Some(parent) = state.procs.get_mut(&parent_pid) {
+        if let Some(parent) = find_proc_mut(state, parent_pid) {
             if parent.state == ProcState::WaitingChild
                 && (parent.wait_pid <= 0 || parent.wait_pid == pid as i32)
             {
@@ -2365,7 +2520,7 @@ fn force_kill_one_locked(state: &mut TaskManager, pid: usize, sig: i32) -> Close
                         let _ = space.write_user(parent.wait_addr, &status);
                     }
                 }
-                if let Some(ctx) = parent.ctx.as_mut() {
+                if let Some(ctx) = parent.ctx.as_deref_mut() {
                     ctx.set_syscall_return(pid as isize);
                 }
                 parent.state = ProcState::Runnable;
@@ -2394,10 +2549,10 @@ pub fn sleep_current(ms: u64) {
         return;
     };
     let current = state.current;
-    if let Some(proc) = state.procs.get_mut(&current) {
+    if let Some(proc) = find_proc_mut(state, current) {
         proc.state = ProcState::Sleeping;
         proc.sleep_until_ms = wake_at;
-        if let Some(ctx) = proc.ctx.as_mut() {
+        if let Some(ctx) = proc.ctx.as_deref_mut() {
             ctx.set_syscall_return(0);
         }
     }
@@ -2428,13 +2583,13 @@ pub fn futex_wait(addr: UserAddr, expected: u32, timeout_ms: Option<u64>) -> Sys
         return Err(Errno::EINVAL);
     };
     let current = state.current;
-    let Some(proc) = state.procs.get_mut(&current) else {
+    let Some(proc) = find_proc_mut(state, current) else {
         return Err(Errno::EINVAL);
     };
     proc.state = ProcState::WaitingFutex;
     proc.futex_addr = addr.as_usize();
     proc.futex_deadline_ms = deadline;
-    if let Some(ctx) = proc.ctx.as_mut() {
+    if let Some(ctx) = proc.ctx.as_deref_mut() {
         ctx.set_syscall_return(0);
     }
     Ok(0)
@@ -2454,14 +2609,14 @@ fn futex_wake_addr(addr: usize, count: usize) -> SyscallResult {
         .collect();
     let woken = pids.len();
     for pid in pids {
-        if let Some(proc) = state.procs.get_mut(&pid) {
+        if let Some(proc) = find_proc_mut(state, pid) {
             let net_wait = proc.futex_addr == crate::net::WAKE_ID;
             proc.state = ProcState::Runnable;
             proc.futex_addr = 0;
             proc.futex_deadline_ms = 0;
             proc.wake_grace = 4;
             if !net_wait {
-                if let Some(ctx) = proc.ctx.as_mut() {
+                if let Some(ctx) = proc.ctx.as_deref_mut() {
                     ctx.set_syscall_return(0);
                 }
             }
@@ -2495,12 +2650,12 @@ pub fn futex_requeue(
         .collect();
     let wake_n = core::cmp::min(wake_count, pids.len());
     for pid in pids.drain(..wake_n) {
-        if let Some(proc) = state.procs.get_mut(&pid) {
+        if let Some(proc) = find_proc_mut(state, pid) {
             proc.state = ProcState::Runnable;
             proc.futex_addr = 0;
             proc.futex_deadline_ms = 0;
             proc.wake_grace = 4;
-            if let Some(ctx) = proc.ctx.as_mut() {
+            if let Some(ctx) = proc.ctx.as_deref_mut() {
                 ctx.set_syscall_return(0);
             }
         }
@@ -2508,7 +2663,7 @@ pub fn futex_requeue(
     }
     let mute_n = core::cmp::min(requeue_count, pids.len());
     for pid in pids.into_iter().take(mute_n) {
-        if let Some(proc) = state.procs.get_mut(&pid) {
+        if let Some(proc) = find_proc_mut(state, pid) {
             proc.futex_addr = new;
         }
     }
@@ -2524,7 +2679,7 @@ pub fn block_retry_until(deadline_ms: u64) -> SyscallResult {
         proc.state = ProcState::WaitingFutex;
         proc.futex_addr = crate::net::WAKE_ID;
         proc.futex_deadline_ms = deadline_ms;
-        if let Some(ctx) = proc.ctx.as_mut() {
+        if let Some(ctx) = proc.ctx.as_deref_mut() {
             ctx.rewind_sepc(4);
         }
     });
@@ -2569,17 +2724,12 @@ pub fn wait4_current(pid: i32, status_addr: UserAddr, options: i32) -> SyscallRe
         }
     }
     if let Some(child_pid) = zombie {
-        let code = state
-            .procs
-            .get(&child_pid)
+        let code = find_proc(state, child_pid)
             .map(|proc| proc.exit_code)
             .unwrap_or(0);
         let status = code.to_le_bytes();
         if status_addr.as_usize() != 0 {
-            let space = state
-                .procs
-                .get(&current)
-                .and_then(|proc| proc.space.as_ref());
+            let space = find_proc(state, current).and_then(|proc| proc.space.as_ref());
             let space = space.ok_or(Errno::EFAULT)?;
             if !space.write_user(status_addr, &status) {
                 return Err(Errno::EFAULT);
@@ -2594,7 +2744,7 @@ pub fn wait4_current(pid: i32, status_addr: UserAddr, options: i32) -> SyscallRe
     if options & 1 != 0 {
         return Ok(0);
     }
-    if let Some(proc) = state.procs.get_mut(&current) {
+    if let Some(proc) = find_proc_mut(state, current) {
         proc.state = ProcState::WaitingChild;
         proc.wait_pid = pid;
         proc.wait_addr = status_addr;
@@ -2609,7 +2759,7 @@ pub fn sigtimedwait_current(set: u64, info: UserAddr, timeout_ms: Option<u64>) -
         return Err(Errno::EINVAL);
     };
     let current = state.current;
-    let Some(proc) = state.procs.get_mut(&current) else {
+    let Some(proc) = find_proc_mut(state, current) else {
         return Err(Errno::EINVAL);
     };
     let set = set & !(sig_bit(SIGKILL) | sig_bit(SIGSTOP));
@@ -2643,7 +2793,7 @@ pub fn sigsuspend_current(mask: u64) -> SyscallResult {
         return Err(Errno::EINVAL);
     };
     let current = state.current;
-    let Some(proc) = state.procs.get_mut(&current) else {
+    let Some(proc) = find_proc_mut(state, current) else {
         return Err(Errno::EINVAL);
     };
     let old = proc.sig_mask;
@@ -2670,6 +2820,100 @@ pub fn brk_current(addr: UserAddr) -> SyscallResult {
     .unwrap_or(Err(Errno::EINVAL))
 }
 
+struct ShmSegment {
+    key: i32,
+    size: usize,
+    frames: Vec<Arc<FrameTracker>>,
+}
+
+struct ShmTable {
+    next_id: i32,
+    segments: BTreeMap<i32, ShmSegment>,
+}
+
+static SHM_TABLE: spin::Lazy<Mutex<ShmTable>> = spin::Lazy::new(|| {
+    Mutex::new(ShmTable {
+        next_id: 1,
+        segments: BTreeMap::new(),
+    })
+});
+
+pub fn shmget(key: i32, size: usize, flags: usize) -> SyscallResult {
+    let size = size
+        .checked_add(PAGE_SIZE - 1)
+        .map(|value| value & !(PAGE_SIZE - 1))
+        .ok_or(Errno::EINVAL)?;
+    if size == 0 {
+        return Err(Errno::EINVAL);
+    }
+    if size > MAX_SINGLE_ALLOC_BYTES {
+        return Err(Errno::ENOMEM);
+    }
+    let mut table = SHM_TABLE.lock();
+    if key != 0 {
+        if let Some((&id, segment)) = table.segments.iter().find(|(_, seg)| seg.key == key) {
+            if segment.size < size {
+                return Err(Errno::EINVAL);
+            }
+            return Ok(id as isize);
+        }
+        if flags & SHM_IPC_CREAT == 0 {
+            return Err(Errno::ENOENT);
+        }
+    }
+    let pages = size / PAGE_SIZE;
+    let mut frames = Vec::new();
+    frames.try_reserve(pages).map_err(|_| Errno::ENOMEM)?;
+    for _ in 0..pages {
+        let Some(frame) = FrameTracker::alloc_zeroed(1) else {
+            return Err(Errno::ENOMEM);
+        };
+        frames.push(Arc::new(frame));
+    }
+    let id = table.next_id;
+    table.next_id = table.next_id.wrapping_add(1).max(1);
+    table.segments.insert(id, ShmSegment { key, size, frames });
+    Ok(id as isize)
+}
+
+pub fn shmat(shmid: i32, shmaddr: UserAddr, flags: usize) -> SyscallResult {
+    let frames = {
+        let table = SHM_TABLE.lock();
+        let Some(segment) = table.segments.get(&shmid) else {
+            return Err(Errno::EINVAL);
+        };
+        segment.frames.clone()
+    };
+    let perm = if flags & SHM_RDONLY != 0 {
+        UserPerm::READ
+    } else {
+        UserPerm::READ | UserPerm::WRITE
+    };
+    let space = with_current_process(|proc| proc.space.as_ref().map(SharedSpace::share))
+        .flatten()
+        .ok_or(Errno::EFAULT)?;
+    space.attach_shared(&frames, perm, shmaddr)
+}
+
+pub fn shmdt(addr: UserAddr) -> SyscallResult {
+    let space = with_current_process(|proc| proc.space.as_ref().map(SharedSpace::share))
+        .flatten()
+        .ok_or(Errno::EINVAL)?;
+    space.detach_shared(addr)
+}
+
+pub fn shmctl(shmid: i32, cmd: usize) -> SyscallResult {
+    if cmd != SHM_IPC_RMID {
+        return Err(Errno::EINVAL);
+    }
+    let mut table = SHM_TABLE.lock();
+    if table.segments.remove(&shmid).is_some() {
+        Ok(0)
+    } else {
+        Err(Errno::EINVAL)
+    }
+}
+
 pub fn mmap_current(
     addr: UserAddr,
     len: usize,
@@ -2682,7 +2926,7 @@ pub fn mmap_current(
         let mut guard = TASK_MANAGER.lock();
         let state = guard.as_mut().ok_or(Errno::EINVAL)?;
         let current = state.current;
-        let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
+        let proc = find_proc_mut(state, current).ok_or(Errno::EINVAL)?;
         let space = proc.space.as_ref().ok_or(Errno::EFAULT)?.share();
         let file_desc = if flags & MAP_ANONYMOUS != 0 {
             None
@@ -2753,11 +2997,11 @@ pub fn block_waiting_poll() -> bool {
         return false;
     };
     let current = state.current;
-    let Some(proc) = state.procs.get_mut(&current) else {
+    let Some(proc) = find_proc_mut(state, current) else {
         return false;
     };
     proc.state = ProcState::WaitingPoll;
-    if let Some(ctx) = proc.ctx.as_mut() {
+    if let Some(ctx) = proc.ctx.as_deref_mut() {
         ctx.rewind_sepc(4);
     }
     true
@@ -2772,7 +3016,7 @@ pub fn set_sigaction(signo: i32, action: Option<SigAction>) -> Result<SigAction,
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
     let (tgid, old) = {
-        let proc = state.procs.get(&current).ok_or(Errno::EINVAL)?;
+        let proc = find_proc(state, current).ok_or(Errno::EINVAL)?;
         (proc.tgid, proc.sig_actions[signo as usize])
     };
     if let Some(act) = action {
@@ -2807,7 +3051,7 @@ pub fn set_sigprocmask(how: usize, set: Option<u64>) -> Result<u64, Errno> {
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
-    let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
+    let proc = find_proc_mut(state, current).ok_or(Errno::EINVAL)?;
     let old = proc.sig_mask;
     if let Some(bits) = set {
         let mut mask = match how {
@@ -2832,13 +3076,13 @@ pub fn sigreturn_current() -> SyscallResult {
     };
     let current = state.current;
     let (space, mut frame) = {
-        let proc = state.procs.get(&current).ok_or(Errno::EINVAL)?;
+        let proc = find_proc(state, current).ok_or(Errno::EINVAL)?;
         let space = proc
             .space
             .as_ref()
             .map(SharedSpace::share)
             .ok_or(Errno::EINVAL)?;
-        let frame = proc.ctx.ok_or(Errno::EINVAL)?;
+        let frame = *proc.ctx.as_deref().ok_or(Errno::EINVAL)?;
         (space, frame)
     };
     let mut bytes = [0u8; RT_SIGFRAME_SIZE];
@@ -2851,12 +3095,12 @@ pub fn sigreturn_current() -> SyscallResult {
         let _ = exit_current(139);
         return Ok(0);
     };
-    let Some(proc) = state.procs.get_mut(&current) else {
+    let Some(proc) = find_proc_mut(state, current) else {
         return Err(Errno::EINVAL);
     };
     proc.sig_mask = saved.mask & !(sig_bit(SIGKILL) | sig_bit(SIGSTOP));
     proc.altstack = saved.altstack;
-    proc.ctx = Some(frame);
+    proc.set_ctx(&frame);
     proc.jump_to_user = true;
     Ok(0)
 }
@@ -2869,7 +3113,7 @@ pub fn set_real_timer(which: i32, new: Option<(u64, u64)>) -> Result<(u64, u64),
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
-    let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
+    let proc = find_proc_mut(state, current).ok_or(Errno::EINVAL)?;
     let now = ostd::hal::current_time_us();
     let old_interval = proc.alarm_interval_us;
     let old_remaining = if proc.alarm_next_us != 0 {
@@ -2974,9 +3218,8 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
-    let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
-    let old_ctx = proc.ctx.ok_or(Errno::EINVAL)?;
-    let mut ctx = old_ctx;
+    let proc = find_proc_mut(state, current).ok_or(Errno::EINVAL)?;
+    let mut ctx = *proc.ctx.as_deref().ok_or(Errno::EINVAL)?;
     ctx.reset_user(loaded.entry, sp);
     let old_space = core::mem::replace(
         &mut proc.space,
@@ -2987,7 +3230,7 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
     };
     new_space.activate();
     drop(old_space);
-    proc.ctx = Some(ctx);
+    proc.set_ctx(&ctx);
     proc.jump_to_user = true;
     proc.sig_actions = [SigAction::default(); 65];
     proc.sig_pending = 0;

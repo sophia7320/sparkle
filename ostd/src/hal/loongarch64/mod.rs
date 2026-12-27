@@ -284,20 +284,17 @@ pub fn virtio_mmio_slots() -> &'static [(PhysAddr, usize)] {
 
 /// Physical RAM range reserved for page allocation as `(start, end)`.
 pub fn ram_range() -> (PhysAddr, PhysAddr) {
-    (
-        PhysAddr::from_usize(0x0400_0000),
-        PhysAddr::from_usize(0x0400_0000 + super::FRAME_POOL_BYTES),
-    )
+    // Low RAM ends at 0x1000_0000; the following addresses are MMIO.
+    let end = core::cmp::min(0x0400_0000 + super::FRAME_POOL_BYTES, 0x1000_0000);
+    (PhysAddr::from_usize(0x0400_0000), PhysAddr::from_usize(end))
 }
 
 /// Kernel physical identity range covered by the boot direct map.
 pub fn kernel_identity_range() -> (PhysAddr, PhysAddr) {
+    let pool_end = core::cmp::min(0x0400_0000 + super::FRAME_POOL_BYTES, 0x1000_0000);
     (
         PhysAddr::from_usize(0x0020_0000),
-        PhysAddr::from_usize(core::cmp::max(
-            0x0600_0000,
-            0x0400_0000 + super::FRAME_POOL_BYTES,
-        )),
+        PhysAddr::from_usize(core::cmp::max(0x0600_0000, pool_end)),
     )
 }
 

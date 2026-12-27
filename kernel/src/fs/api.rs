@@ -238,8 +238,8 @@ mod handlers {
     }
 
     #[syscall(Readlinkat, 78)]
-    pub fn sys_readlinkat(_args: &SyscallArgs) -> SyscallResult {
-        Err(Errno::EINVAL)
+    pub fn sys_readlinkat(args: &SyscallArgs) -> SyscallResult {
+        super::readlinkat_impl(args)
     }
 
     #[syscall(Pselect6, 72)]
@@ -338,7 +338,11 @@ mod sys_impl {
             if !created {
                 return Err(Errno::EEXIST);
             }
-            let desc = FileDescription::new_file(path, true, true);
+            let (data, meta) = with_vfs(|vfs| vfs.unlink(&path))
+                .flatten()
+                .ok_or(Errno::ENOENT)?;
+            let desc = FileDescription::new_file(path.clone(), true, true);
+            fd::detach_path(&path, data, meta);
             if flags.contains(OpenFlags::NONBLOCK) {
                 desc.set_flags(fd::O_NONBLOCK);
             }
@@ -634,6 +638,16 @@ mod sys_impl {
         fd::lseek_current(args.args[0], args.args[1] as isize, args.args[2])
     }
 
+    pub fn readlinkat_impl(args: &SyscallArgs) -> SyscallResult {
+        let dirfd = args.args[0] as isize;
+        let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
+        let canonical = resolve_at(dirfd, &path)?;
+        with_vfs(|vfs| vfs.metadata(&canonical))
+            .flatten()
+            .ok_or(Errno::ENOENT)?;
+        Err(Errno::EINVAL)
+    }
+
     pub fn newfstatat_impl(args: &SyscallArgs) -> SyscallResult {
         let dirfd = args.args[0] as isize;
         let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
@@ -672,22 +686,30 @@ mod sys_impl {
         let flags = args.args[2];
         let buf_addr = UserAddr::from_usize(args.args[4]);
         let path = read_user_cstring(path_addr).ok_or(Errno::EFAULT)?;
-        let (mode, nlink, size, inode, atime, mtime, ctime) = if flags & AT_EMPTY_PATH != 0
-            && path.is_empty()
-        {
-            let stat = fd::stat_current(fd)?;
-            (
-                stat.mode, stat.nlink, stat.size, stat.inode, stat.atime, stat.mtime, stat.ctime,
-            )
-        } else {
-            let canonical = resolve_at(fd as isize, &path)?;
-            let meta = with_vfs(|vfs| vfs.metadata(&canonical))
-                .flatten()
-                .ok_or(Errno::ENOENT)?;
-            (
-                meta.mode, meta.nlink, meta.size, meta.inode, meta.atime, meta.mtime, meta.ctime,
-            )
-        };
+        let (mode, nlink, size, inode, atime, mtime, ctime, rdev) =
+            if flags & AT_EMPTY_PATH != 0 && path.is_empty() {
+                let stat = fd::stat_current(fd)?;
+                let rdev = stat.source_path.as_deref().map_or(0, rdev_for_path);
+                (
+                    stat.mode, stat.nlink, stat.size, stat.inode, stat.atime, stat.mtime,
+                    stat.ctime, rdev,
+                )
+            } else {
+                let canonical = resolve_at(fd as isize, &path)?;
+                let meta = with_vfs(|vfs| vfs.metadata(&canonical))
+                    .flatten()
+                    .ok_or(Errno::ENOENT)?;
+                (
+                    meta.mode,
+                    meta.nlink,
+                    meta.size,
+                    meta.inode,
+                    meta.atime,
+                    meta.mtime,
+                    meta.ctime,
+                    rdev_for_path(&canonical),
+                )
+            };
         let mut buf = [0u8; 256];
         write_u32(&mut buf, 0, 0x7ff);
         write_u32(&mut buf, 4, 4096);
@@ -704,6 +726,10 @@ mod sys_impl {
         write_u32(&mut buf, 104, ctime.nsec as u32);
         write_u64(&mut buf, 112, mtime.sec as u64);
         write_u32(&mut buf, 120, mtime.nsec as u32);
+        write_u32(&mut buf, 128, (rdev >> 8) as u32);
+        write_u32(&mut buf, 132, (rdev & 0xff) as u32);
+        write_u32(&mut buf, 136, 0);
+        write_u32(&mut buf, 140, 0);
         copy_to_user(buf_addr, &buf)?;
         Ok(0)
     }
@@ -940,24 +966,16 @@ mod sys_impl {
         let canonical = resolve_at(args.args[0] as isize, &path)?;
         let flags = args.args[2];
         let open = fd::has_open_path(&canonical);
-        let (removed, snapshot) = with_vfs(|vfs| {
-            let snapshot = if open {
-                vfs.metadata(&canonical)
-                    .map(|meta| (vfs.read_file(&canonical).unwrap_or_default(), meta))
-            } else {
-                None
-            };
-            let removed = if flags & 0x200 != 0 {
-                vfs.remove_dir(&canonical)
+        let snapshot = with_vfs(|vfs| {
+            if flags & 0x200 != 0 {
+                vfs.remove_dir(&canonical).then_some(None)
             } else {
                 vfs.unlink(&canonical)
-            };
-            (removed, snapshot)
+                    .map(|(data, meta)| open.then_some((data, meta)))
+            }
         })
+        .flatten()
         .ok_or(Errno::ENOENT)?;
-        if !removed {
-            return Err(Errno::ENOENT);
-        }
         if let Some((data, meta)) = snapshot {
             fd::detach_path(&canonical, data, meta);
         }

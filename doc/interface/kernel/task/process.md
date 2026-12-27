@@ -4,9 +4,9 @@
 
 ## 全局状态与常量
 
-私有常量：`MMAP_BASE: UserAddr = 0x0000_0000_4000_0000`、`MAP_FIXED: usize = 0x10`、`MAP_ANONYMOUS: usize = 0x20`、`MAP_NORESERVE: usize = 0x4000`；`MAX_SINGLE_ALLOC_BYTES = ostd::hal::FRAME_POOL_BYTES / 8`（单次非保留 `mmap`/`brk` 增长上限）。fd 表上限 `MAX_FDS` 与描述结构位于 `fs::fd`（见 `../fs/fd.md`）。
+私有常量：`MMAP_BASE: UserAddr = 0x0000_0000_4000_0000`、`MAP_FIXED: usize = 0x10`、`MAP_ANONYMOUS: usize = 0x20`、`MAP_NORESERVE: usize = 0x4000`；`MAX_SINGLE_ALLOC_BYTES = 20 * 1024 * 1024`（固定 20 MiB，单次非保留 `mmap`/`brk` 增长上限与单段 `shmget` 大小上限）；SysV 共享内存常量 `SHM_IPC_CREAT: usize = 0o1000`、`SHM_IPC_RMID: usize = 0`、`SHM_RDONLY: usize = 0o10000`。fd 表上限 `MAX_FDS` 与描述结构位于 `fs::fd`（见 `../fs/fd.md`）。
 rlimit/robust/futex 常量：`RLIMIT_COUNT = 16`、`RLIMIT_STACK = 3`、`pub const RLIMIT_NOFILE = 7`、`RLIM_INFINITY = u64::MAX`、`DEFAULT_STACK_RLIMIT = 8 * 1024 * 1024`、`DEFAULT_NOFILE_RLIMIT = 1024`；`FUTEX_TID_MASK = 0x3fff_ffff`、`FUTEX_OWNER_DIED = 0x4000_0000`、`FUTEX_WAITERS = 0x8000_0000`、`ROBUST_LIST_HEAD_SIZE = 24`、`ROBUST_LIST_LIMIT = 128`；调度片 `SCHED_TIMESLICE_US = 5_000`。
-私有全局：`static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>>`；`static TIMER_ARMED_DEADLINE: AtomicU64`（已装载 HAL 定时器的绝对微秒截止时间，`0` 表示未装载）。
+私有全局：`static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>>`；`static TIMER_ARMED_DEADLINE: AtomicU64`（已装载 HAL 定时器的绝对微秒截止时间，`0` 表示未装载）；`static SHM_TABLE: spin::Lazy<Mutex<ShmTable>>`（`ShmTable { next_id: i32, segments: BTreeMap<i32, ShmSegment> }`，`ShmSegment { key: i32, size: usize, frames: Vec<Arc<FrameTracker>> }`，`next_id` 初值 1）保存全局 SysV 共享内存段。
 
 私有 clone 标志（crate 内常量）：
 
@@ -53,8 +53,9 @@ struct MmState {
     brk_start: UserAddr,
     brk: UserAddr,
     mmap_next: UserAddr,
-    vmas: BTreeMap<usize, LazyVma>, // 已登记匿名延迟映射范围（按起始地址）
+    vmas: BTreeMap<usize, LazyVma>, // 已登记映射范围（按起始地址；匿名延迟与 SysV 共享）
     resident: BTreeSet<usize>,      // 已通过 map_lazy_page 物化的页起始地址
+    shm_regions: BTreeMap<usize, usize>, // SysV 共享挂接范围（起始→结束，按挂接地址）
 }
 
 struct SharedSpaceInner {
@@ -63,11 +64,11 @@ struct SharedSpaceInner {
 }
 ```
 
-`MmState` 私有方法：`new(brk_start)`（`brk=brk_start`、`mmap_next=MMAP_BASE`、vmas/resident 空）、`vma_perm(page) -> Option<UserPerm>`（取覆盖 page 的最近 VMA 权限）、`remove_vmas_range(start,end)`（删除/裁剪相交 VMA，保留范围外左右片段）、`set_vma_perms(start,end,perm)`（按区间切分并为覆盖部分设置权限）、`overlaps(start,end) -> bool`、`map_lazy_page(space,page,need) -> bool`、`map_lazy_range(space,addr,len,need) -> bool`、`unmap_range(space,start,end)`、`mprotect_range(space,start,end,perm) -> bool`。私有自由函数 `gaps_in(vmas,start,end) -> Vec<(usize,usize)>` 计算 `[start,end)` 内未被任何 VMA 覆盖的区间；`align_up_page(UserAddr) -> Option<UserAddr>`；`unmap_mapped_pages(space,start,end)` 逐页解除映射（用于 `brk`/`mmap` 失败回滚）；`next_mmap_addr(base,total)` 页对齐分配起始并跳过与 `kernel_identity_range()` 相交的区间、校验 `USER_VA_LIMIT`；`overlaps_kernel_identity(start,end)` 判断范围与内核 identity 区间相交。
+`MmState` 私有方法：`new(brk_start)`（`brk=brk_start`、`mmap_next=MMAP_BASE`、vmas/resident/shm_regions 空）、`vma_perm(page) -> Option<UserPerm>`（取覆盖 page 的最近 VMA 权限）、`remove_vmas_range(start,end)`（删除/裁剪相交 VMA，保留范围外左右片段）、`set_vma_perms(start,end,perm)`（按区间切分并为覆盖部分设置权限）、`overlaps(start,end) -> bool`、`map_lazy_page(space,page,need) -> bool`、`map_lazy_range(space,addr,len,need) -> bool`、`unmap_range(space,start,end)`、`mprotect_range(space,start,end,perm) -> bool`。私有自由函数 `gaps_in(vmas,start,end) -> Vec<(usize,usize)>` 计算 `[start,end)` 内未被任何 VMA 覆盖的区间；`align_up_page(UserAddr) -> Option<UserAddr>`；`unmap_mapped_pages(space,start,end)` 逐页解除映射（用于 `brk`/`mmap`/`shmdt` 与挂接失败回滚）；`next_mmap_addr(base,total)` 页对齐分配起始并跳过与 `kernel_identity_range()` 相交的区间、校验 `USER_VA_LIMIT`；`overlaps_kernel_identity(start,end)` 判断范围与内核 identity 区间相交。
 
 `map_lazy_page`：页已 resident → `false`；无覆盖 VMA → `false`；VMA 权限为空 → `false`；`need=Some(perm)` 时：`need == READ` 允许 VMA 有 `READ` 或 `WRITE`，其他 need 要求 VMA 权限包含 need，不满足返回 `false`；调用 `space.map_user_page(UserAddr(page), perm)`（失败 `false`），成功后插入 `resident` 并返回 `true`。
 `map_lazy_range`：`len==0` 为 `true`；`end = start.checked_add(len)` 溢出 `false`；逐页（从 `start` 向下页对齐到 `end`）：未 resident 且存在 VMA 时调用 `map_lazy_page(page, Some(need))`，任一失败返回 `false`。覆盖 `PROT_NONE`（空权限）VMA 的范围会因 `map_lazy_page` 失败而使访问闭包失败。
-`unmap_range`：先对 `resident` 中位于 `[start,end)` 的页调用 `space.unmap_user_page` 并从 resident 移除；再对 `gaps_in(vmas,start,end)` 中每个 gap 的每页调用 `space.unmap_user_page`；最后 `remove_vmas_range`。
+`unmap_range`：先对与 `shm_regions` 相交的区间调用 `unmap_mapped_pages` 解除共享映射页（不移除 `shm_regions` 登记）；再对 `resident` 中位于 `[start,end)` 的页调用 `space.unmap_user_page` 并从 resident 移除；之后对 `gaps_in(vmas,start,end)` 中每个 gap 的每页调用 `space.unmap_user_page`；最后 `remove_vmas_range`。
 `mprotect_range`：计算 gaps；`set_vma_perms(start,end,perm)`；对 resident 页 `set_user_page_perm(perm)`，失败返回 `false`；对 gap 区间每页（按页）`set_user_page_perm(perm)`，失败返回 `false`；成功 `true`。
 
 ### `SharedSpace`
@@ -101,8 +102,8 @@ impl SharedSpace {
 }
 ```
 
-- `new`：将 `AddressSpace` 与 `MmState::new(brk_start)` 放入 `Arc<SharedSpaceInner>`。
-- `fork`：先锁 `mm` 再锁 `space`，调用 `space.fork()`（COW 子地址空间；失败 `None`），克隆 `MmState`，返回新的 `SharedSpace`（子任务独立页表与 mmap/brk 状态，底层帧 COW 共享）。
+- `new`：构造 `MmState::new(brk_start)`，为用户栈未预映射区间 `[USER_STACK_TOP - USER_STACK_PAGES*PAGE_SIZE, USER_STACK_TOP - USER_STACK_EAGER_PAGES*PAGE_SIZE)` 插入 `LazyVma`（`READ | WRITE`），并把顶部 16 个预映射栈页登记到 `resident`；随后将 `AddressSpace` 与该 `MmState` 放入 `Arc<SharedSpaceInner>`。每个进程只立即占用 64 KiB 栈帧，其余 960 KiB 在栈增长或内核用户拷贝时按需映射零页。
+- `fork`：先锁 `mm` 再锁 `space`，调用 `space.fork()`（COW 子地址空间；`shared=true` 的 SysV 共享映射在子空间以同一帧保持共享与权限；失败 `None`），克隆 `MmState`（含 `shm_regions` 与 VMA），返回新的 `SharedSpace`（子任务独立页表与 mmap/brk/挂接状态，普通页帧 COW 共享，共享映射帧保持真正共享）。
 - `activate`：锁 `space` 调用 `AddressSpace::activate()`（切换当前根页表并刷新 TLB）。
 - `root_phys_addr`：锁 `space` 返回 `root_phys_addr()`。
 - `with_user_read`：加锁顺序 `mm` → `space`；`mm.map_lazy_range(&mut space, addr, len, UserPerm::READ)` 失败返回 `None`；随后 `drop(mm)`，在仍持有 `space` 互斥锁时调用 `space.with_user_read(addr,len,f)`；`space.with_user_read` 的页帧锁在闭包期间持有，闭包不得阻塞/重入/获取其他全局锁。
@@ -111,9 +112,11 @@ impl SharedSpace {
 - `write_user`：基于 `with_user_write`，逐字节 `zip` 写入 `data`，闭包返回所有源字节恰好消费；`unwrap_or(false)`。
 - `handle_fault`：锁 `mm` 与 `space`；先 `space.resolve_cow(va)`，成功返回 `true`；否则 `page = va & !(PAGE_SIZE-1)`，`mm.map_lazy_page(&mut space, page, None)`。
 - `handle_lazy_fault`：锁 `mm` 与 `space`；只对页对齐地址调用 `mm.map_lazy_page(..., None)`，不先尝试 COW。
+- `attach_shared(&self, frames: &[Arc<FrameTracker>], perm: UserPerm, addr_hint: UserAddr) -> SyscallResult`（私有）：`frames` 为空返回 `EINVAL`；`total = frames.len() * PAGE_SIZE`（溢出 `ENOMEM`）。锁 `mm`：`addr_hint != 0` 时向下页对齐到 4 KiB，`end` 溢出返回 `EINVAL`，若 `end > USER_VA_LIMIT`、与内核 identity 区间相交或 `mm.overlaps(start,end)` 返回 `EINVAL`；`addr_hint == 0` 时经 `allocate_mmap_addr(&mm,total)` 从 `mm.mmap_next` 扫描空隙选择目标（失败 `ENOMEM`）。随后再次校验目标 `end <= USER_VA_LIMIT` 且不与内核 identity 相交（失败 `ENOMEM`）；锁 `space` 对每帧调用 `space.map_shared_frame(target + index*PAGE_SIZE, perm, Arc::clone(frame))`，任一失败则用 `unmap_mapped_pages` 回滚已映射前缀并返回 `ENOMEM`。成功后插入 `LazyVma { end, perm }`、登记 `shm_regions[target] = end`、把 `mm.mmap_next` 推进到 `max(mmap_next,end)`，返回挂接地址。
+- `detach_shared(&self, addr: UserAddr) -> SyscallResult`（私有）：要求 4 KiB 对齐否则 `EINVAL`；锁 `mm` 从 `shm_regions` 按精确起始地址取出结束地址（不存在返回 `EINVAL`）；锁 `space` 调 `unmap_mapped_pages(addr,end)` 解除范围页（释放对应 `Arc<FrameTracker>` 引用），移除 `resident` 中该范围的记录并 `remove_vmas_range(addr,end)`；返回 `Ok(0)`。不修改全局 `SHM_TABLE`。
 - 私有内存系统调用实现：
   - `brk(&self, addr: UserAddr) -> Result<UserAddr, Errno>`：`addr==0` 返回当前 `mm.brk`；`addr < mm.brk_start` 返回当前 `mm.brk`（钳制）；`addr > mm.brk` 时计算 `delta = addr - mm.brk`，若 `delta > MAX_SINGLE_ALLOC_BYTES` 或 `addr > USER_VA_LIMIT` 则保持原 `mm.brk` 返回成功；否则从 `align_up_page(mm.brk)` 到 `align_up_page(addr)` 逐页 `map_user_page(READ|WRITE)`，任一页失败时通过 `unmap_mapped_pages` 回滚本次已映射的前缀并返回 `Ok(mm.brk)`；全部成功则 `mm.brk = addr` 返回 `Ok(addr)`。缩小 brk 只更新 `mm.brk`，不解除映射。
-  - `mmap(&self, addr, len, prot, flags, file_data: Option<&[u8]>, offset) -> SyscallResult`：要求 `len != 0`、`addr.is_aligned_4k()`、`offset % PAGE_SIZE == 0`，否则 `EINVAL`；`page_count=len.div_ceil(PAGE_SIZE)`、`total=page_count*PAGE_SIZE`（`ENOMEM` 溢出）；`reserved = prot == 0 || flags & MAP_NORESERVE != 0`；`!reserved && total > MAX_SINGLE_ALLOC_BYTES` 返回 `ENOMEM`；`perm = UserPerm::from_bits_truncate(prot as u8)`。目标地址：`addr==0` 或非 `MAP_FIXED` 且与现有 VMA 重叠时，`next_mmap_addr(mm.mmap_next, total)` 页对齐跳过与 `kernel_identity_range()` 相交的区间，并要求 `end <= USER_VA_LIMIT`（失败 `ENOMEM`）；否则使用 `addr`；`end=target+total` 溢出或 `end > USER_VA_LIMIT` 或与内核 identity 区间相交返回 `ENOMEM`。若 `flags & MAP_FIXED != 0`：先 `mm.unmap_range(&mut space,target,end)`。若 `file_data=Some(data)`：对 target..end 每页 `map_user_page(perm|WRITE)`（失败 `ENOMEM` 并回滚已映射前缀）；若 `offset<data.len()`，拷贝 `min(data.len()-offset,total)` 字节到用户 `target`（`write_user` 失败 `EFAULT` 并回滚 `target..end`）；随后每页 `set_user_page_perm(perm)`（失败 `EFAULT` 并回滚 `target..end`）；不登记 VMA（文件映射立即驻留）。否则（匿名）：在 `mm.vmas` 插入 `LazyVma{end,perm}`（访问时才分配物理页）。最后 `mm.mmap_next = max(mm.mmap_next, end)`，返回 `target` 地址。匿名映射不校验 `prot` 全零；后续访问被 `map_lazy_page` 拒绝；`MAP_FIXED` 会先清除目标范围旧映射（resident + gaps）再安装。
+  - `mmap(&self, addr, len, prot, flags, file_data: Option<&[u8]>, offset) -> SyscallResult`：要求 `len != 0`、`addr.is_aligned_4k()`、`offset % PAGE_SIZE == 0`，否则 `EINVAL`；`page_count=len.div_ceil(PAGE_SIZE)`、`total=page_count*PAGE_SIZE`（`ENOMEM` 溢出）；`reserved = prot == 0 || flags & MAP_NORESERVE != 0`；`!reserved && total > MAX_SINGLE_ALLOC_BYTES`（20 MiB）返回 `ENOMEM`；`perm = UserPerm::from_bits_truncate(prot as u8)`。目标地址：`MAP_FIXED` 且 `addr != 0` 直接使用 `addr`；`addr != 0` 且非 `MAP_FIXED` 在其区间不与现有 VMA 重叠时使用 `addr`；`addr == 0` 或非 `MAP_FIXED` 与现有 VMA 重叠时经 `allocate_mmap_addr(&mm,total)` 从 `mm.mmap_next` 页对齐扫描空隙并跳过与 `kernel_identity_range()` 相交的区间。`end=target+total` 溢出或 `end > USER_VA_LIMIT` 或与内核 identity 区间相交返回 `ENOMEM`。若 `flags & MAP_FIXED != 0`：先 `mm.unmap_range(&mut space,target,end)`。若 `file_data=Some(data)`：对 target..end 每页 `map_user_page(perm|WRITE)`（失败 `ENOMEM` 并回滚已映射前缀）；若 `offset<data.len()`，拷贝 `min(data.len()-offset,total)` 字节到用户 `target`（`write_user` 失败 `EFAULT` 并回滚 `target..end`）；随后每页 `set_user_page_perm(perm)`（失败 `EFAULT` 并回滚 `target..end`）；不登记 VMA（文件映射立即驻留）。否则（匿名）：在 `mm.vmas` 插入 `LazyVma{end,perm}`（访问时才分配物理页）。仅当 `addr == 0` 时执行 `mm.mmap_next = max(mm.mmap_next, end)`，返回 `target` 地址。匿名映射不校验 `prot` 全零；后续访问被 `map_lazy_page` 拒绝；`MAP_FIXED` 会先清除目标范围旧映射（resident + gaps）再安装。
   - `munmap(&self, addr, len) -> SyscallResult`：要求 `addr.is_aligned_4k()` 且 `len != 0` 否则 `EINVAL`；`total` 向上页对齐（溢出 `EINVAL`）；`end=addr+total`（溢出 `EINVAL`）；锁 `mm`/`space` 调 `mm.unmap_range(&mut space, addr,end)`；`Ok(0)`。不要求范围内存在映射。
   - `mprotect(&self, addr, len, perm) -> SyscallResult`：要求 `addr.is_aligned_4k()` 否则 `EINVAL`；`len==0` 返回 `Ok(0)`；向上页对齐并将 `end` checked（溢出 `EINVAL`）；锁 `mm`/`space` 调 `mm.mprotect_range`，失败 `Err(EFAULT)`；`Ok(0)`。
 
@@ -155,7 +158,7 @@ pub struct Process {
     pub state: ProcState,
     pub exit_code: i32,
     pub space: Option<SharedSpace>,
-    pub ctx: Option<TrapFrame>,
+    pub ctx: Option<Box<TrapFrame>>,
     pub cwd: String,
     pub comm: String,
     pub exe_path: String,
@@ -361,6 +364,7 @@ pub fn kill_pid(pid: i32, sig: i32, code: i32) -> SyscallResult;
 pub fn sigtimedwait_current(set: u64, info: UserAddr, timeout_ms: Option<u64>) -> SyscallResult;
 pub fn sigsuspend_current(mask: u64) -> SyscallResult;
 pub fn set_robust_list(head: UserAddr, len: usize) -> SyscallResult;
+pub fn get_robust_list(pid: i32, head_ptr: UserAddr, len_ptr: UserAddr) -> SyscallResult;
 pub fn prlimit_current(
     pid: i32,
     resource: usize,
@@ -394,6 +398,7 @@ pub fn prlimit_current(
   - 信号当前无排队队列（每信号仅 1 pending 位）；无 `SA_RESTART`/自动重启、无 `sigaltstack` 系统调用、无停止/继续作业控制（`SIGSTOP` 默认动作按 `force_kill_locked` 处理，`SIGKILL` 强制）；`sig_mask` 与 pending 合并为 64 位（信号 1..=64）。
 - `sigtimedwait_current(set, info, timeout_ms)`：锁任务表取当前进程；`set &= !(sig_bit(SIGKILL) | sig_bit(SIGSTOP))`；若 `sig_pending & set != 0`，取最低信号号 `signo`，清除该 pending 位，读取 `sig_codes[signo]`/`sig_pids[signo]` 并通过 `write_siginfo(space, info, signo, code, pid)` 向 `info` 写 128 字节（`info == 0` 直接成功）：偏移 0 `signo`、8 `code`、16 `pid`，其余零；成功返回 `signo`，写失败返回 `EFAULT`；否则若 `timeout_ms == Some(0)` 返回 `EAGAIN`；否则置 `state=WaitingSignal`、`sigwait_set=set`、`sigwait_info=info`、`sigwait_deadline_ms = timeout_ms.map(|ms| now_ms + ms).unwrap_or(0)`，返回 `Ok(0)`。`complete_sigwait_locked` 在信号到达或到期前完成等待并写回 `siginfo_t`；超时由 `expire_timers_locked` 返回 `EAGAIN`；其他可投递信号打断返回 `EINTR`。
 - `set_robust_list(head, len)`：`len != ROBUST_LIST_HEAD_SIZE`（24）返回 `EINVAL`；`with_current_process(|proc| proc.robust_list = head)`，无当前进程 `EINVAL`，返回 `Ok(0)`。
+- `get_robust_list(pid, head_ptr, len_ptr)`：`pid` 非 0 且不等于当前 pid 返回 `ESRCH`；`head_ptr`/`len_ptr` 为 0 或用户写失败返回 `EFAULT`；向用户写当前 `robust_list` 地址与 `ROBUST_LIST_HEAD_SIZE`（24），返回 `Ok(0)`。
 - `prlimit_current(pid, resource, new)`：`resource >= RLIMIT_COUNT` → `EINVAL`；锁任务表，`pid != 0 && pid != current as i32` 返回 `ESRCH`；取当前进程 `proc.rlimits[resource]` 为旧值；若 `new = Some((cur, max))` 且 `cur > max` 返回 `EINVAL`，否则写入新值；返回旧 `(cur, max)`。默认表见 `default_rlimits()`。
 - 私有 `handle_robust_futex(space, addr, tid, wakes)`：读取用户地址 4 字节 `u32`；若低 30 位 `FUTEX_TID_MASK` 不等于退出线程 `tid` 或已置 `FUTEX_OWNER_DIED` 则返回；否则通过用户写操作置位 `FUTEX_OWNER_DIED` 并保留 `FUTEX_WAITERS`；若原值含 `FUTEX_WAITERS` 则把 `addr` 加入 `wakes`。
 - 私有 `wake_robust_list(space, head, tid, wakes)`：读取 `robust_list_head` 24 字节（`entry: u64`、`futex_offset: i64`、`pending: u64`）；从 `entry` 沿链表（最多 `ROBUST_LIST_LIMIT = 128` 项，遇到 `head`、无效读或自环停止）对每个节点项计算 `entry + futex_offset` 调用 `handle_robust_futex`；若 `pending != 0` 再处理 `pending as i64 + futex_offset` 的 futex。退出路径在释放任务锁后对 `wakes` 中每个地址调用 `futex_wake_addr(addr, 1)`。
@@ -487,10 +492,27 @@ pub fn mprotect_current(addr: UserAddr, len: usize, prot: usize) -> SyscallResul
 - `munmap_current(addr,len)`：`with_current_process(|proc| { let space = proc.space.as_ref().ok_or(EFAULT)?; space.munmap(addr,len) }).ok_or(EINVAL)?`；无当前进程 `EINVAL`；当前进程无 `space` `EFAULT`。
 - `mprotect_current(addr,len,prot)`：`perm = UserPerm::from_bits_truncate(prot as u8)`；`with_current_process(|proc| { let space = proc.space.as_ref().ok_or(EFAULT)?; space.mprotect(addr,len,perm) }).ok_or(EINVAL)?`；无当前进程 `EINVAL`；当前进程无 `space` `EFAULT`。
 
+## SysV 共享内存系统调用与段表
+
+```rust
+pub fn shmget(key: i32, size: usize, flags: usize) -> SyscallResult;
+pub fn shmctl(shmid: i32, cmd: usize) -> SyscallResult;
+pub fn shmat(shmid: i32, shmaddr: UserAddr, flags: usize) -> SyscallResult;
+pub fn shmdt(addr: UserAddr) -> SyscallResult;
+```
+
+- `shmget(key, size, flags)`：`size` 经 `checked_add(PAGE_SIZE-1)` 后向下页对齐到 `PAGE_SIZE` 的倍数（溢出 `EINVAL`）；对齐后为 0 返回 `EINVAL`，超过 `MAX_SINGLE_ALLOC_BYTES` 返回 `ENOMEM`。锁 `SHM_TABLE`：`key != 0` 时按 `key` 查找已有段，找到且 `segment.size >= size` 直接返回其 id（即使未置 `IPC_CREAT`），`segment.size < size` 返回 `EINVAL`；未找到且 `flags & SHM_IPC_CREAT == 0` 返回 `ENOENT`。`key == 0` 总是新建段（不查找）。新建时 `pages = size / PAGE_SIZE`，`try_reserve(pages)` 预留帧向量并逐页 `FrameTracker::alloc_zeroed(1)` 急切分配零页帧，任一失败返回 `ENOMEM`（已分配帧随局部向量释放）；id 取 `next_id` 后以 `wrapping_add(1).max(1)` 递增（初值 1），插入 `segments` 并返回 id。仅检查 `SHM_IPC_CREAT`，忽略 `IPC_EXCL` 与权限位。
+- `shmat(shmid, shmaddr, flags)`：锁 `SHM_TABLE` 按 `shmid` 查找段，不存在返回 `EINVAL`，克隆 `Vec<Arc<FrameTracker>>` 后释放段表锁。`flags & SHM_RDONLY != 0` 时权限为 `UserPerm::READ`，否则 `READ | WRITE`（其他标志忽略）。取当前进程 `SharedSpace`（缺失返回 `EFAULT`），调用 `attach_shared` 以 `map_shared_frame` 急切映射全部页帧并登记 `LazyVma`/`shm_regions`，返回挂接起始地址；挂接失败按 `attach_shared` 规则返回 `EINVAL`/`ENOMEM` 并回滚已映射页。
+- `shmdt(addr)`：取当前进程 `SharedSpace`（缺失返回 `EINVAL`），调用 `detach_shared(addr)`：仅接受 4 KiB 对齐且精确等于某次挂接起点的地址（否则 `EINVAL`），解除本进程该挂接的页表映射、驻留记录与 VMA 范围并返回 `Ok(0)`；不删除 `SHM_TABLE` 中的段，也不影响其他进程/线程的挂接。
+- `shmctl(shmid, cmd)`：仅接受 `cmd == SHM_IPC_RMID`（0），否则 `EINVAL`。锁 `SHM_TABLE` 从 `segments` 移除该 id：存在返回 `Ok(0)`，不存在返回 `EINVAL`。移除段后新 `shmat` 返回 `EINVAL`，但已有挂接因页表 `PteMeta` 持有 `Arc<FrameTracker>` 而继续有效，直到对应挂接解除或地址空间释放；段表没有 attach 计数，最后解除挂接不会自动删除段（仅 `IPC_RMID` 删除）。
+- 限制：仅实现上述最小 SysV 共享内存接口；不支持 `IPC_STAT`/`IPC_SET`/`IPC_INFO`、无权限/uid/gid/mode 检查、无 `IPC_EXCL` 语义、无 attach 计数与自动销毁、无段表容量或段数上限（单段大小受 `MAX_SINGLE_ALLOC_BYTES`（固定 20 MiB）约束）；`shmget` 新建时急切分配全部零页帧，`shmat` 时急切建立 PTE（不走需求分页）；进程退出随地址空间释放解除映射，段仍保留在全局段表直至 `IPC_RMID`；`fork` 后子进程复制 `shm_regions` 并与父进程共享同一物理帧（真正共享、非 COW）。
+- 与 `mmap`/`munmap`：挂接范围同时登记在 `vmas` 与 `shm_regions`，因此 `mmap` 分配/非 `MAP_FIXED` 重叠检查与 `shmat` 重叠检查共享 VMA 集合；`munmap`/`MAP_FIXED` 经 `unmap_range` 解除相交的共享映射页但不移除 `shm_regions` 登记，完整解除应使用 `shmdt`。
+
 ## 锁与所有权不变量汇总
 
 - 进程状态与 fd 槽表通过 `TASK_MANAGER` 互斥锁访问（`with_current_process` 内访问 `proc.fds` 时形成 `TASK_MANAGER -> FdTable.slots`）；`SharedSpace` 的 `mm` 与 `space` 互斥锁按 `mm -> space` 获取，且持有 `space` 时调用 `AddressSpace::with_user_*` 会在闭包期间额外持有 `ostd` 页帧锁。定时器中断路径 `handle_timer_interrupt`/`finish_syscall` 在释放 `TASK_MANAGER` 锁后调用 `CloseEvents::wake`、`busy_wait_ms` 与 `rearm_timer`（`rearm_timer` 自己短暂加锁读取最早截止）。
-- `SharedSpace` 以 `Arc` 在 `Process.space`、本地临时 `share()` 变量间共享；`fork` 生成独立 `AddressSpace` 与克隆的 `MmState`；`CLONE_VM` 线程共享同一 `SharedSpace` 及 `MmState`。
+- `SharedSpace` 以 `Arc` 在 `Process.space`、本地临时 `share()` 变量间共享；`fork` 生成独立 `AddressSpace` 与克隆的 `MmState`（含 `shm_regions`，共享映射帧在父子间保持真正共享，其余页 COW）；`CLONE_VM` 线程共享同一 `SharedSpace` 及 `MmState`。
+- `SHM_TABLE` 互斥锁独立于 `TASK_MANAGER`、`SharedSpace.mm`/`space`：`shmget`/`shmctl` 仅持 `SHM_TABLE`；`shmat` 在 `SHM_TABLE` 锁内克隆帧 `Arc` 后立即释放锁，再进入 `SharedSpace::attach_shared`（锁顺序 `mm -> space`）；`shmdt` 不访问 `SHM_TABLE`；`map_shared_frame` 的共享 `Arc<FrameTracker>` 引用由 `PteMeta::frame` 持有，解除映射只减少引用。
 - `Process.ctx` 保存最近一次 syscall/定时抢占时的完整 `TrapFrame`；阻塞路径通过修改 `ctx` 的寄存器返回值或回退 `sepc` 表达唤醒结果与 syscall 重试；信号投递通过修改当前 `frame` 并复制回 `proc.ctx` 保存处理函数现场；`finish_syscall`/`handle_timer_interrupt` 在切换时将其复制到 `*frame`。
 - `Process.fds: FdTable` 的槽表由 `Arc<Mutex<Vec<Option<FdSlot>>>>` 承载（`FdSlot { object, cloexec }`）：`fork_clone()` 复制槽位（含 `cloexec`）并共享槽内 `FileObject`（`File`/`Dir` 共享 `FileDescription`，管道/网络 id/token 共享，`SocketPair` 共享 `flags` 原子标志）；`CLONE_FILES` 使用 `share()` 共享同一槽表；`FdTable::same` 以 `Arc::ptr_eq` 判断共享。`shares_fd_table(state,pid)` 扫描其他非 `Zombie` 进程是否存在同一 `FdTable`；`exit_current`/`force_kill_one_locked` 仅在无共享表时排空槽表并把旧对象记录到 `CloseEvents`，随后在任务锁外 `wake()`；共享表中仍有存活使用者时退出/被杀进程不关闭其槽。管道/网络端存活由 `has_pipe_writer`/`has_pipe_reader` 经 `FdTable::has_writer`/`has_reader` 全表扫描判定。fd 分配（`alloc_current`/`dup_current`/`fcntl_current`/`alloc_in`）按 `RLIMIT_NOFILE` 与 `MAX_FDS` 较小值限制；`execve` 调用 `take_cloexec()` 关闭 `FD_CLOEXEC` 槽并在锁外唤醒。
-- 调度器可由 supervisor timer 中断抢占用户态（`handle_timer_interrupt`），也可由系统调用返回/阻塞路径切换；timer tick 只在当前 `Runnable` 进程有可投递 pending 信号时装载 5 ms 周期片，其余公平性由显式 `resched`（`sched_yield`/管道写）与 `has_other_runnable` 保证；控制台写经 `suppress_resched` 抑制单次切换；从 futex 唤醒的进程在 `wake_grace`（4 次系统调用）内延后自动公平重调度。无 SMP、无内核抢占；`CLONE_FILES` 已实现（共享 `FdTable`），无 `CLONE_FS`/`CLONE_SIGHAND`、无信号排队、无 `sigaltstack` syscall、无作业停止/继续状态；`sig_pending` 为单 64 位位图（每信号仅记一次，`sig_codes`/`sig_pids` 各记录最近一次 `si_code`/`si_pid`）；`SIGCHLD` 由子进程退出通知（父进程显式设置非默认/非忽略处理器或 `rt_sigtimedwait` 等待）；`SIGALRM` 由 `ITIMER_REAL` 驱动；致命信号/`SIGKILL` 终止整个线程组。
+- 调度器可由 supervisor timer 中断抢占用户态（`handle_timer_interrupt`），也可由系统调用返回/阻塞路径切换；timer tick 只在当前 `Runnable` 进程有可投递 pending 信号时装载 5 ms 周期片，其余公平性由显式 `resched`（`sched_yield`/管道写）与 `has_other_runnable` 保证；控制台写经 `suppress_resched` 抑制单次切换；从 futex 唤醒的进程在 `wake_grace`（4 次系统调用）内延后自动公平重调度。SysV 共享内存仅实现最小子集（无 `IPC_STAT`/`IPC_SET`/`IPC_INFO`、无权限/uid/gid/mode 检查、无 attach 计数）。无 SMP、无内核抢占；`CLONE_FILES` 已实现（共享 `FdTable`），无 `CLONE_FS`/`CLONE_SIGHAND`、无信号排队、无 `sigaltstack` syscall、无作业停止/继续状态；`sig_pending` 为单 64 位位图（每信号仅记一次，`sig_codes`/`sig_pids` 各记录最近一次 `si_code`/`si_pid`）；`SIGCHLD` 由子进程退出通知（父进程显式设置非默认/非忽略处理器或 `rt_sigtimedwait` 等待）；`SIGALRM` 由 `ITIMER_REAL` 驱动；致命信号/`SIGKILL` 终止整个线程组。

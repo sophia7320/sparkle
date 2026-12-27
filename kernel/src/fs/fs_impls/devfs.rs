@@ -114,8 +114,8 @@ impl Vfs for DevFs {
         false
     }
 
-    fn unlink(&mut self, _path: &str) -> bool {
-        false
+    fn unlink(&mut self, _path: &str) -> Option<(Vec<u8>, FileMeta)> {
+        None
     }
 
     fn write_at(&mut self, path: &str, _offset: usize, data: &[u8]) -> Option<usize> {
