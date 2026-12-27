@@ -424,6 +424,9 @@ impl SharedSpace {
         }
         let page_count = len.div_ceil(PAGE_SIZE);
         let total = page_count.checked_mul(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
+        if total > ostd::hal::FRAME_POOL_BYTES {
+            return Err(Errno::ENOMEM);
+        }
         let perm = UserPerm::from_bits_truncate(prot as u8);
 
         let mut mm = self.0.mm.lock();
@@ -600,6 +603,8 @@ pub struct Process {
     pub sig_actions: [SigAction; 65],
     pub sig_mask: u64,
     pub sig_pending: u64,
+    sig_codes: [i32; 65],
+    sig_pids: [usize; 65],
     pub altstack: SignalAltStack,
     pub alarm_next_us: u64,
     pub alarm_interval_us: u64,
@@ -639,6 +644,8 @@ impl Process {
             sig_actions: [SigAction::default(); 65],
             sig_mask: 0,
             sig_pending: 0,
+            sig_codes: [0; 65],
+            sig_pids: [0; 65],
             altstack: SignalAltStack::default(),
             alarm_next_us: 0,
             alarm_interval_us: 0,
@@ -680,6 +687,7 @@ pub struct TaskManager {
     pub current: usize,
     pub next_pid: usize,
     pub next_seq: u64,
+    deferred_space: Option<SharedSpace>,
 }
 
 static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>> = spin::Lazy::new(|| Mutex::new(None));
@@ -705,6 +713,7 @@ pub fn start_init() -> ! {
             current: 0,
             next_pid: 2,
             next_seq: 0,
+            deferred_space: None,
         });
     }
     let entry = loaded.entry;
@@ -1009,7 +1018,7 @@ fn deliver_pending_locked(
             .is_some_and(|proc| proc.state != ProcState::Zombie);
     }
     loop {
-        let (signo, action, mask, altstack, space) = {
+        let (signo, action, mask, altstack, space, code, sender_pid) = {
             let Some(proc) = state.procs.get_mut(&pid) else {
                 return false;
             };
@@ -1041,7 +1050,15 @@ fn deliver_pending_locked(
                 closed.append(events);
                 return false;
             };
-            (signo, action, proc.sig_mask, proc.altstack, space)
+            (
+                signo,
+                action,
+                proc.sig_mask,
+                proc.altstack,
+                space,
+                proc.sig_codes[signo as usize],
+                proc.sig_pids[signo as usize] as u32,
+            )
         };
         let use_alt = action.flags & SA_ONSTACK != 0 && altstack.flags == 0 && altstack.size != 0;
         let base_sp = if use_alt {
@@ -1065,7 +1082,8 @@ fn deliver_pending_locked(
         let info = SignalInfo {
             signo,
             errno: 0,
-            code: 0,
+            code,
+            pid: sender_pid,
         };
         let Some(bytes) = encode_rt_sigframe(frame, info, mask, altstack) else {
             if let Some(proc) = state.procs.get_mut(&pid) {
@@ -1115,6 +1133,9 @@ fn resume_process_locked(
     *frame = ctx;
     if let Some(space) = proc.space.as_ref() {
         space.activate();
+    }
+    if let Some(space) = state.deferred_space.take() {
+        drop(space);
     }
     let alive = deliver_pending_locked(state, pid, frame, closed);
     if alive {
@@ -1594,6 +1615,8 @@ fn clone_process(
         sig_actions: parent_sig_actions,
         sig_mask: parent_sig_mask,
         sig_pending: 0,
+        sig_codes: [0; 65],
+        sig_pids: [0; 65],
         altstack: parent_altstack,
         alarm_next_us: 0,
         alarm_interval_us: 0,
@@ -1624,7 +1647,13 @@ fn signal_wait_status(sig: i32) -> i32 {
     sig & 0x7f
 }
 
-fn write_siginfo(space: Option<&SharedSpace>, addr: UserAddr, signo: i32) -> bool {
+fn write_siginfo(
+    space: Option<&SharedSpace>,
+    addr: UserAddr,
+    signo: i32,
+    code: i32,
+    pid: usize,
+) -> bool {
     if addr.as_usize() == 0 {
         return true;
     }
@@ -1633,6 +1662,8 @@ fn write_siginfo(space: Option<&SharedSpace>, addr: UserAddr, signo: i32) -> boo
     };
     let mut buf = [0u8; 128];
     buf[0..4].copy_from_slice(&(signo as u32).to_le_bytes());
+    buf[8..12].copy_from_slice(&code.to_le_bytes());
+    buf[16..20].copy_from_slice(&(pid as u32).to_le_bytes());
     space.write_user(addr, &buf)
 }
 
@@ -1646,7 +1677,9 @@ fn complete_sigwait_locked(proc: &mut Process) -> bool {
     }
     let signo = (matched.trailing_zeros() + 1) as i32;
     proc.sig_pending &= !sig_bit(signo);
-    let result = if write_siginfo(proc.space.as_ref(), proc.sigwait_info, signo) {
+    let code = proc.sig_codes[signo as usize];
+    let pid = proc.sig_pids[signo as usize];
+    let result = if write_siginfo(proc.space.as_ref(), proc.sigwait_info, signo, code, pid) {
         signo as isize
     } else {
         Errno::EFAULT.as_isize()
@@ -1884,6 +1917,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
     let mut closed = CloseEvents::default();
     let mut clear_tid = None;
     let shared = shares_fd_table(state, current);
+    let mut retired = None;
     if let Some(proc) = state.procs.get_mut(&current) {
         is_thread = proc.tgid != proc.pid;
         if proc.clear_child_tid.as_usize() != 0 {
@@ -1893,6 +1927,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
                 .map(|space| (space.share(), proc.clear_child_tid));
             proc.clear_child_tid = UserAddr::default();
         }
+        retired = proc.space.take();
         proc.state = ProcState::Zombie;
         proc.exit_code = exit_wait_status(code);
         proc.in_queue = false;
@@ -1903,6 +1938,11 @@ pub fn exit_current(code: i32) -> SyscallResult {
             }
         }
         parent_pid = proc.ppid;
+    }
+    if let Some(space) = retired {
+        if let Some(old) = state.deferred_space.replace(space) {
+            drop(old);
+        }
     }
     if parent_pid != 0 && !is_thread {
         let status = exit_wait_status(code).to_le_bytes();
@@ -1946,7 +1986,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
     Ok(0)
 }
 
-pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult {
+pub fn kill_pid(pid: i32, sig: i32, code: i32) -> SyscallResult {
     if !(0..=64).contains(&sig) {
         return Err(Errno::EINVAL);
     }
@@ -1968,7 +2008,7 @@ pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult {
                     }
                 }
                 for id in candidates {
-                    closed.append(kill_pid_locked(state, id, sig));
+                    closed.append(kill_pid_locked(state, id, sig, code));
                 }
                 drop(guard);
                 closed.wake();
@@ -1982,7 +2022,7 @@ pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult {
         if sig == 0 {
             return Ok(0);
         }
-        closed.append(kill_pid_locked(state, target, sig));
+        closed.append(kill_pid_locked(state, target, sig, code));
     }
     closed.wake();
     Ok(0)
@@ -2010,10 +2050,11 @@ fn notify_parent_sigchld(state: &mut TaskManager, parent_pid: usize) {
     }
 }
 
-fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents {
+fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32, code: i32) -> CloseEvents {
     if sig == 0 {
         return CloseEvents::default();
     }
+    let sender = state.procs.get(&state.current).map_or(0, |proc| proc.tgid);
     let Some(proc) = state.procs.get_mut(&pid) else {
         return CloseEvents::default();
     };
@@ -2032,6 +2073,8 @@ fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents
         return CloseEvents::default();
     }
     proc.sig_pending |= sig_bit(sig);
+    proc.sig_codes[sig as usize] = code;
+    proc.sig_pids[sig as usize] = sender;
     let woke = complete_sigwait_locked(proc);
     let blocked = proc.sig_mask & sig_bit(sig) != 0;
     let interrupted =
@@ -2043,9 +2086,30 @@ fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents
 }
 
 fn force_kill_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents {
+    let Some((tgid, state_now)) = state.procs.get(&pid).map(|proc| (proc.tgid, proc.state)) else {
+        return CloseEvents::default();
+    };
+    if state_now == ProcState::Zombie {
+        return CloseEvents::default();
+    }
+    let mut peers: Vec<usize> = state
+        .procs
+        .iter()
+        .filter(|(_, proc)| proc.tgid == tgid && proc.state != ProcState::Zombie)
+        .map(|(&pid, _)| pid)
+        .collect();
+    peers.sort_by_key(|&pid| pid == tgid);
+    let mut closed = CloseEvents::default();
+    for pid in peers {
+        closed.append(force_kill_one_locked(state, pid, sig));
+    }
+    closed
+}
+
+fn force_kill_one_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents {
     let mut closed = CloseEvents::default();
     let shared = shares_fd_table(state, pid);
-    let (is_thread, parent_pid, exit_code) = {
+    let (is_thread, parent_pid, exit_code, retired) = {
         let Some(proc) = state.procs.get_mut(&pid) else {
             return closed;
         };
@@ -2062,8 +2126,17 @@ fn force_kill_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEven
                 closed.record(&object);
             }
         }
-        (is_thread, proc.ppid, proc.exit_code)
+        (is_thread, proc.ppid, proc.exit_code, proc.space.take())
     };
+    if let Some(space) = retired {
+        if pid == state.current {
+            if let Some(old) = state.deferred_space.replace(space) {
+                drop(old);
+            }
+        } else {
+            drop(space);
+        }
+    }
     if is_thread {
         state.procs.remove(&pid);
         return closed;
@@ -2330,7 +2403,9 @@ pub fn sigtimedwait_current(set: u64, info: UserAddr, timeout_ms: Option<u64>) -
     if matched != 0 {
         let signo = (matched.trailing_zeros() + 1) as i32;
         proc.sig_pending &= !sig_bit(signo);
-        if write_siginfo(proc.space.as_ref(), info, signo) {
+        let code = proc.sig_codes[signo as usize];
+        let pid = proc.sig_pids[signo as usize];
+        if write_siginfo(proc.space.as_ref(), info, signo, code, pid) {
             return Ok(signo as isize);
         }
         return Err(Errno::EFAULT);
@@ -2457,24 +2532,32 @@ pub fn set_sigaction(signo: i32, action: Option<SigAction>) -> Result<SigAction,
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
-    let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
+    let (tgid, old) = {
+        let proc = state.procs.get(&current).ok_or(Errno::EINVAL)?;
+        (proc.tgid, proc.sig_actions[signo as usize])
+    };
     if let Some(act) = action {
         if signo == SIGKILL || signo == SIGSTOP {
             if act.handler != SIG_DFL || act.flags != 0 || act.mask != 0 {
                 return Err(Errno::EINVAL);
             }
         }
-        proc.sig_actions[signo as usize] = SigAction {
+        let installed = SigAction {
             handler: act.handler,
             flags: act.flags,
             restorer: act.restorer,
             mask: act.mask,
         };
-        if act.handler == SIG_IGN {
-            proc.sig_pending &= !sig_bit(signo);
+        for proc in state.procs.values_mut() {
+            if proc.tgid == tgid {
+                proc.sig_actions[signo as usize] = installed;
+                if act.handler == SIG_IGN {
+                    proc.sig_pending &= !sig_bit(signo);
+                }
+            }
         }
     }
-    Ok(proc.sig_actions[signo as usize])
+    Ok(old)
 }
 
 /// Applies `how` to the blocked signal mask and returns the previous mask.
@@ -2668,6 +2751,8 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
     proc.jump_to_user = true;
     proc.sig_actions = [SigAction::default(); 65];
     proc.sig_pending = 0;
+    proc.sig_codes = [0; 65];
+    proc.sig_pids = [0; 65];
     proc.sigwait_set = 0;
     proc.sigwait_info = UserAddr::default();
     proc.sigwait_deadline_ms = 0;

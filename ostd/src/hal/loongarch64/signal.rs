@@ -69,6 +69,7 @@ pub fn encode_rt_sigframe(
     write_u32(&mut out, INFO_OFFSET, info.signo as u32);
     write_u32(&mut out, INFO_OFFSET + 4, info.errno as u32);
     write_u32(&mut out, INFO_OFFSET + 8, info.code as u32);
+    write_u32(&mut out, INFO_OFFSET + 16, info.pid);
     write_u64(&mut out, UC_STACK_OFFSET, altstack.sp as u64);
     write_u32(&mut out, UC_STACK_OFFSET + 8, altstack.flags as u32);
     write_u64(&mut out, UC_STACK_OFFSET + 16, altstack.size as u64);

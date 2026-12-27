@@ -447,19 +447,22 @@ mod handlers {
         Ok(len as isize)
     }
 
+    const SI_USER: i32 = 0;
+    const SI_TKILL: i32 = -6;
+
     #[syscall(Kill, 129)]
     pub fn sys_kill(args: &SyscallArgs) -> SyscallResult {
-        crate::task::process::kill_pid(args.args[0] as i32, args.args[1] as i32)
+        crate::task::process::kill_pid(args.args[0] as i32, args.args[1] as i32, SI_USER)
     }
 
     #[syscall(Tkill, 130)]
     pub fn sys_tkill(args: &SyscallArgs) -> SyscallResult {
-        crate::task::process::kill_pid(args.args[0] as i32, args.args[1] as i32)
+        crate::task::process::kill_pid(args.args[0] as i32, args.args[1] as i32, SI_TKILL)
     }
 
     #[syscall(Tgkill, 131)]
     pub fn sys_tgkill(args: &SyscallArgs) -> SyscallResult {
-        crate::task::process::kill_pid(args.args[1] as i32, args.args[2] as i32)
+        crate::task::process::kill_pid(args.args[1] as i32, args.args[2] as i32, SI_TKILL)
     }
 
     #[syscall(Sysinfo, 179)]

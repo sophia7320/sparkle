@@ -9,6 +9,8 @@ pub struct SignalInfo {
     pub errno: i32,
     /// Signal code (`si_code`).
     pub code: i32,
+    /// Sending process id (`si_pid`).
+    pub pid: u32,
 }
 
 /// Alternate signal stack state stored in a user `rt_sigframe`.
