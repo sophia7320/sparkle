@@ -208,7 +208,9 @@ def main(argv=None):
         raise SystemExit("--arch must be riscv64 or loongarch64")
 
     args.repo = Path.cwd()
-    base_dir = Path(args.base_dir) if args.base_dir else args.repo / f"target/official-full-parallel-{args.arch}"
+    suite_suffix = "" if args.suite == "glibc" else f"-{args.suite}"
+    default_base = f"target/official-full-parallel-{args.arch}{suite_suffix}"
+    base_dir = Path(args.base_dir) if args.base_dir else args.repo / default_base
     base_dir.mkdir(parents=True, exist_ok=True)
 
     groups = parse_groups(args.groups)

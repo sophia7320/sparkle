@@ -24,6 +24,61 @@ use crate::task::elf::{LoadedElf, is_elf, load_elf, setup_user_stack};
 const MMAP_BASE: UserAddr = UserAddr::from_usize(0x0000_0000_4000_0000);
 const MAP_FIXED: usize = 0x10;
 const MAP_ANONYMOUS: usize = 0x20;
+const MAP_NORESERVE: usize = 0x4000;
+// A single committed demand allocation stays well below the shared frame pool
+// so oversized allocations fail with ENOMEM instead of exhausting the pool.
+const MAX_SINGLE_ALLOC_BYTES: usize = ostd::hal::FRAME_POOL_BYTES / 8;
+
+const RLIMIT_COUNT: usize = 16;
+const RLIMIT_STACK: usize = 3;
+pub const RLIMIT_NOFILE: usize = 7;
+const RLIM_INFINITY: u64 = u64::MAX;
+const DEFAULT_STACK_RLIMIT: u64 = 8 * 1024 * 1024;
+const DEFAULT_NOFILE_RLIMIT: u64 = 1024;
+
+const FUTEX_TID_MASK: u32 = 0x3fff_ffff;
+const FUTEX_OWNER_DIED: u32 = 0x4000_0000;
+const FUTEX_WAITERS: u32 = 0x8000_0000;
+const ROBUST_LIST_HEAD_SIZE: usize = 24;
+const ROBUST_LIST_LIMIT: usize = 128;
+
+fn default_rlimits() -> [(u64, u64); RLIMIT_COUNT] {
+    let mut limits = [(RLIM_INFINITY, RLIM_INFINITY); RLIMIT_COUNT];
+    limits[RLIMIT_STACK] = (DEFAULT_STACK_RLIMIT, RLIM_INFINITY);
+    limits[RLIMIT_NOFILE] = (DEFAULT_NOFILE_RLIMIT, DEFAULT_NOFILE_RLIMIT);
+    limits
+}
+
+fn unmap_mapped_pages(space: &mut AddressSpace, start: usize, end: usize) {
+    let mut page = start;
+    while page < end {
+        space.unmap_user_page(UserAddr::from_usize(page));
+        let Some(next) = page.checked_add(PAGE_SIZE) else {
+            break;
+        };
+        page = next;
+    }
+}
+
+fn next_mmap_addr(base: UserAddr, total: usize) -> Option<UserAddr> {
+    let mut start = align_up_page(base)?.as_usize();
+    let (kernel_start, kernel_end) = ostd::hal::kernel_identity_range();
+    let kernel_start = kernel_start.as_usize();
+    let kernel_end = kernel_end.as_usize();
+    if start < kernel_end && start.checked_add(total)? > kernel_start {
+        start = align_up_page(UserAddr::from_usize(kernel_end))?.as_usize();
+    }
+    let end = start.checked_add(total)?;
+    if end > ostd::hal::USER_VA_LIMIT {
+        return None;
+    }
+    Some(UserAddr::from_usize(start))
+}
+
+fn overlaps_kernel_identity(start: usize, end: usize) -> bool {
+    let (kernel_start, kernel_end) = ostd::hal::kernel_identity_range();
+    start < kernel_end.as_usize() && end > kernel_start.as_usize()
+}
 
 #[derive(Clone)]
 struct LazyVma {
@@ -392,6 +447,10 @@ impl SharedSpace {
             return Ok(mm.brk);
         }
         if addr > mm.brk {
+            let delta = addr.as_usize().saturating_sub(mm.brk.as_usize());
+            if delta > MAX_SINGLE_ALLOC_BYTES || addr.as_usize() > ostd::hal::USER_VA_LIMIT {
+                return Ok(mm.brk);
+            }
             let page = align_up_page(mm.brk).ok_or(Errno::ENOMEM)?;
             let end = align_up_page(addr).ok_or(Errno::ENOMEM)?;
             let mut space = self.0.space.lock();
@@ -401,6 +460,7 @@ impl SharedSpace {
                     UserAddr::from_usize(current),
                     UserPerm::READ | UserPerm::WRITE,
                 ) {
+                    unmap_mapped_pages(&mut space, page.as_usize(), current);
                     return Ok(mm.brk);
                 }
                 current += PAGE_SIZE;
@@ -424,47 +484,53 @@ impl SharedSpace {
         }
         let page_count = len.div_ceil(PAGE_SIZE);
         let total = page_count.checked_mul(PAGE_SIZE).ok_or(Errno::ENOMEM)?;
+        let reserved = prot == 0 || flags & MAP_NORESERVE != 0;
+        if !reserved && total > MAX_SINGLE_ALLOC_BYTES {
+            return Err(Errno::ENOMEM);
+        }
         let perm = UserPerm::from_bits_truncate(prot as u8);
 
         let mut mm = self.0.mm.lock();
         let target = if addr.as_usize() == 0 {
-            let base = align_up_page(mm.mmap_next).ok_or(Errno::ENOMEM)?;
-            if base.checked_add(total).is_none() {
-                return Err(Errno::ENOMEM);
-            }
-            base
+            next_mmap_addr(mm.mmap_next, total).ok_or(Errno::ENOMEM)?
         } else {
             let end = addr.checked_add(total).ok_or(Errno::ENOMEM)?;
             if flags & MAP_FIXED == 0 && mm.overlaps(addr.as_usize(), end.as_usize()) {
-                let base = align_up_page(mm.mmap_next).ok_or(Errno::ENOMEM)?;
-                if base.checked_add(total).is_none() {
-                    return Err(Errno::ENOMEM);
-                }
-                base
+                next_mmap_addr(mm.mmap_next, total).ok_or(Errno::ENOMEM)?
             } else {
                 addr
             }
         };
         let end = target.checked_add(total).ok_or(Errno::ENOMEM)?;
+        if end.as_usize() > ostd::hal::USER_VA_LIMIT
+            || overlaps_kernel_identity(target.as_usize(), end.as_usize())
+        {
+            return Err(Errno::ENOMEM);
+        }
         let mut space = self.0.space.lock();
         if flags & MAP_FIXED != 0 {
             mm.unmap_range(&mut space, target.as_usize(), end.as_usize());
         }
         if let Some(data) = file_data {
+            let mut mapped_end = target.as_usize();
             for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
                 if !space.map_user_page(UserAddr::from_usize(page), perm | UserPerm::WRITE) {
+                    unmap_mapped_pages(&mut space, target.as_usize(), mapped_end);
                     return Err(Errno::ENOMEM);
                 }
+                mapped_end = page + PAGE_SIZE;
             }
             if offset < data.len() {
                 let available = data.len() - offset;
                 let copy_len = core::cmp::min(available, total);
                 if !space.write_user(target, &data[offset..offset + copy_len]) {
+                    unmap_mapped_pages(&mut space, target.as_usize(), end.as_usize());
                     return Err(Errno::EFAULT);
                 }
             }
             for page in (target.as_usize()..end.as_usize()).step_by(PAGE_SIZE) {
                 if !space.set_user_page_perm(UserAddr::from_usize(page), perm) {
+                    unmap_mapped_pages(&mut space, target.as_usize(), end.as_usize());
                     return Err(Errno::EFAULT);
                 }
             }
@@ -600,14 +666,19 @@ pub struct Process {
     pub sig_actions: [SigAction; 65],
     pub sig_mask: u64,
     pub sig_pending: u64,
+    sig_codes: [i32; 65],
+    sig_pids: [usize; 65],
     pub altstack: SignalAltStack,
     pub alarm_next_us: u64,
     pub alarm_interval_us: u64,
     pub clear_child_tid: UserAddr,
     pub resched: bool,
+    pub suppress_resched: bool,
     pub jump_to_user: bool,
     pub priority: i32,
     pub in_queue: bool,
+    pub rlimits: [(u64, u64); RLIMIT_COUNT],
+    pub robust_list: UserAddr,
 }
 
 impl Process {
@@ -638,14 +709,19 @@ impl Process {
             sig_actions: [SigAction::default(); 65],
             sig_mask: 0,
             sig_pending: 0,
+            sig_codes: [0; 65],
+            sig_pids: [0; 65],
             altstack: SignalAltStack::default(),
             alarm_next_us: 0,
             alarm_interval_us: 0,
             clear_child_tid: UserAddr::default(),
             resched: false,
+            suppress_resched: false,
             jump_to_user: false,
             priority: 0,
             in_queue: false,
+            rlimits: default_rlimits(),
+            robust_list: UserAddr::default(),
         }
     }
 }
@@ -678,6 +754,7 @@ pub struct TaskManager {
     pub current: usize,
     pub next_pid: usize,
     pub next_seq: u64,
+    deferred_space: Option<SharedSpace>,
 }
 
 static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>> = spin::Lazy::new(|| Mutex::new(None));
@@ -703,6 +780,7 @@ pub fn start_init() -> ! {
             current: 0,
             next_pid: 2,
             next_seq: 0,
+            deferred_space: None,
         });
     }
     let entry = loaded.entry;
@@ -782,6 +860,7 @@ impl TaskManager {
 
 /// Absolute microsecond deadline of the next armed HAL timer, or `0` when disarmed.
 static TIMER_ARMED_DEADLINE: AtomicU64 = AtomicU64::new(0);
+const SCHED_TIMESLICE_US: u64 = 5_000;
 
 fn earliest_deadline_us(state: &TaskManager) -> Option<u64> {
     state
@@ -808,14 +887,29 @@ fn earliest_deadline_us(state: &TaskManager) -> Option<u64> {
 
 /// Arms or disarms the supervisor timer for the earliest pending deadline.
 pub fn rearm_timer() {
+    let now = ostd::hal::current_time_us();
     let earliest = {
         let guard = TASK_MANAGER.lock();
-        guard.as_ref().and_then(earliest_deadline_us)
+        guard.as_ref().and_then(|state| {
+            let deadline = earliest_deadline_us(state);
+            let tick = state.procs.get(&state.current).and_then(|proc| {
+                if proc.state != ProcState::Runnable {
+                    return None;
+                }
+                let deliverable = (proc.sig_pending & !proc.sig_mask) != 0
+                    || proc.sig_pending & sig_bit(SIGKILL) != 0;
+                (deliverable || proc.tgid != proc.pid)
+                    .then(|| now.saturating_add(SCHED_TIMESLICE_US))
+            });
+            match (deadline, tick) {
+                (Some(deadline), Some(tick)) => Some(deadline.min(tick)),
+                (deadline, tick) => deadline.or(tick),
+            }
+        })
     };
     let prev = TIMER_ARMED_DEADLINE.load(AtomicOrdering::Relaxed);
     match earliest {
         Some(deadline) => {
-            let now = ostd::hal::current_time_us();
             if prev == 0 || deadline < prev || prev <= now {
                 let delta = deadline.saturating_sub(now).max(1);
                 ostd::hal::set_next_timer_after_us(delta);
@@ -1007,7 +1101,7 @@ fn deliver_pending_locked(
             .is_some_and(|proc| proc.state != ProcState::Zombie);
     }
     loop {
-        let (signo, action, mask, altstack, space) = {
+        let (signo, action, mask, altstack, space, code, sender_pid) = {
             let Some(proc) = state.procs.get_mut(&pid) else {
                 return false;
             };
@@ -1039,7 +1133,15 @@ fn deliver_pending_locked(
                 closed.append(events);
                 return false;
             };
-            (signo, action, proc.sig_mask, proc.altstack, space)
+            (
+                signo,
+                action,
+                proc.sig_mask,
+                proc.altstack,
+                space,
+                proc.sig_codes[signo as usize],
+                proc.sig_pids[signo as usize] as u32,
+            )
         };
         let use_alt = action.flags & SA_ONSTACK != 0 && altstack.flags == 0 && altstack.size != 0;
         let base_sp = if use_alt {
@@ -1063,7 +1165,8 @@ fn deliver_pending_locked(
         let info = SignalInfo {
             signo,
             errno: 0,
-            code: 0,
+            code,
+            pid: sender_pid,
         };
         let Some(bytes) = encode_rt_sigframe(frame, info, mask, altstack) else {
             if let Some(proc) = state.procs.get_mut(&pid) {
@@ -1113,6 +1216,9 @@ fn resume_process_locked(
     *frame = ctx;
     if let Some(space) = proc.space.as_ref() {
         space.activate();
+    }
+    if let Some(space) = state.deferred_space.take() {
+        drop(space);
     }
     let alive = deliver_pending_locked(state, pid, frame, closed);
     if alive {
@@ -1273,6 +1379,7 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
             let mut need_schedule = false;
             let mut enqueue_current = false;
             let mut deliver_now = false;
+            let mut suppress_next = false;
             if let Some(proc) = state.procs.get_mut(&current) {
                 if proc.jump_to_user {
                     proc.jump_to_user = false;
@@ -1289,14 +1396,15 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                         frame.set_syscall_return(r);
                     }
                     proc.ctx = Some(*frame);
-                    if proc.resched {
+                    if proc.suppress_resched {
+                        proc.suppress_resched = false;
                         proc.resched = false;
-                        if state.has_other_runnable(current) {
-                            enqueue_current = true;
-                            need_schedule = true;
-                        } else {
-                            deliver_now = true;
-                        }
+                        suppress_next = true;
+                        deliver_now = true;
+                    } else if proc.resched {
+                        proc.resched = false;
+                        enqueue_current = true;
+                        need_schedule = true;
                     } else {
                         deliver_now = true;
                     }
@@ -1314,7 +1422,7 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                     if let Some(proc) = state.procs.get_mut(&current) {
                         proc.ctx = Some(*frame);
                     }
-                    if woke {
+                    if !suppress_next && (woke || state.has_other_runnable(current)) {
                         enqueue_current = true;
                         need_schedule = true;
                     } else {
@@ -1517,6 +1625,7 @@ fn clone_process(
         parent_sig_actions,
         parent_sig_mask,
         parent_altstack,
+        parent_rlimits,
     ) = {
         let parent = state.procs.get(&current).ok_or(Errno::EINVAL)?;
         let parent_ctx = parent.ctx.ok_or(Errno::EINVAL)?;
@@ -1553,6 +1662,7 @@ fn clone_process(
             parent.sig_actions,
             parent.sig_mask,
             parent.altstack,
+            parent.rlimits,
         )
     };
     state.next_pid += 1;
@@ -1586,6 +1696,8 @@ fn clone_process(
         sig_actions: parent_sig_actions,
         sig_mask: parent_sig_mask,
         sig_pending: 0,
+        sig_codes: [0; 65],
+        sig_pids: [0; 65],
         altstack: parent_altstack,
         alarm_next_us: 0,
         alarm_interval_us: 0,
@@ -1595,9 +1707,12 @@ fn clone_process(
             UserAddr::default()
         },
         resched: false,
+        suppress_resched: false,
         jump_to_user: false,
         priority,
         in_queue: false,
+        rlimits: parent_rlimits,
+        robust_list: UserAddr::default(),
     };
     state.procs.insert(child_pid, Box::new(child));
     state.enqueue(child_pid);
@@ -1615,7 +1730,13 @@ fn signal_wait_status(sig: i32) -> i32 {
     sig & 0x7f
 }
 
-fn write_siginfo(space: Option<&SharedSpace>, addr: UserAddr, signo: i32) -> bool {
+fn write_siginfo(
+    space: Option<&SharedSpace>,
+    addr: UserAddr,
+    signo: i32,
+    code: i32,
+    pid: usize,
+) -> bool {
     if addr.as_usize() == 0 {
         return true;
     }
@@ -1624,6 +1745,8 @@ fn write_siginfo(space: Option<&SharedSpace>, addr: UserAddr, signo: i32) -> boo
     };
     let mut buf = [0u8; 128];
     buf[0..4].copy_from_slice(&(signo as u32).to_le_bytes());
+    buf[8..12].copy_from_slice(&code.to_le_bytes());
+    buf[16..20].copy_from_slice(&(pid as u32).to_le_bytes());
     space.write_user(addr, &buf)
 }
 
@@ -1637,7 +1760,9 @@ fn complete_sigwait_locked(proc: &mut Process) -> bool {
     }
     let signo = (matched.trailing_zeros() + 1) as i32;
     proc.sig_pending &= !sig_bit(signo);
-    let result = if write_siginfo(proc.space.as_ref(), proc.sigwait_info, signo) {
+    let code = proc.sig_codes[signo as usize];
+    let pid = proc.sig_pids[signo as usize];
+    let result = if write_siginfo(proc.space.as_ref(), proc.sigwait_info, signo, code, pid) {
         signo as isize
     } else {
         Errno::EFAULT.as_isize()
@@ -1864,6 +1989,90 @@ fn shares_fd_table(state: &TaskManager, pid: usize) -> bool {
     })
 }
 
+fn handle_robust_futex(space: &SharedSpace, addr: usize, tid: usize, wakes: &mut Vec<usize>) {
+    let mut buf = [0u8; 4];
+    if !space.read_user(UserAddr::from_usize(addr), &mut buf) {
+        return;
+    }
+    let value = u32::from_le_bytes(buf);
+    if value & FUTEX_TID_MASK != tid as u32 || value & FUTEX_OWNER_DIED != 0 {
+        return;
+    }
+    let died = (value & FUTEX_WAITERS) | FUTEX_OWNER_DIED;
+    if !space.write_user(UserAddr::from_usize(addr), &died.to_le_bytes()) {
+        return;
+    }
+    if value & FUTEX_WAITERS != 0 {
+        wakes.push(addr);
+    }
+}
+
+fn wake_robust_list(space: &SharedSpace, head: UserAddr, tid: usize, wakes: &mut Vec<usize>) {
+    let head_addr = head.as_usize();
+    if head_addr == 0 {
+        return;
+    }
+    let mut header = [0u8; ROBUST_LIST_HEAD_SIZE];
+    if !space.read_user(head, &mut header) {
+        return;
+    }
+    let mut entry = u64::from_le_bytes(header[0..8].try_into().unwrap()) as usize;
+    let futex_offset = i64::from_le_bytes(header[8..16].try_into().unwrap());
+    let pending = u64::from_le_bytes(header[16..24].try_into().unwrap()) as usize;
+    let mut limit = ROBUST_LIST_LIMIT;
+    while entry != head_addr && limit > 0 {
+        limit -= 1;
+        let mut next_buf = [0u8; 8];
+        if !space.read_user(UserAddr::from_usize(entry), &mut next_buf) {
+            break;
+        }
+        let next = u64::from_le_bytes(next_buf) as usize;
+        let futex = (entry as i64).wrapping_add(futex_offset) as usize;
+        handle_robust_futex(space, futex, tid, wakes);
+        if next == entry {
+            break;
+        }
+        entry = next;
+    }
+    if pending != 0 {
+        let futex = (pending as i64).wrapping_add(futex_offset) as usize;
+        handle_robust_futex(space, futex, tid, wakes);
+    }
+}
+
+pub fn set_robust_list(head: UserAddr, len: usize) -> SyscallResult {
+    if len != ROBUST_LIST_HEAD_SIZE {
+        return Err(Errno::EINVAL);
+    }
+    with_current_process(|proc| proc.robust_list = head).ok_or(Errno::EINVAL)?;
+    Ok(0)
+}
+
+pub fn prlimit_current(
+    pid: i32,
+    resource: usize,
+    new: Option<(u64, u64)>,
+) -> Result<(u64, u64), Errno> {
+    if resource >= RLIMIT_COUNT {
+        return Err(Errno::EINVAL);
+    }
+    let mut guard = TASK_MANAGER.lock();
+    let state = guard.as_mut().ok_or(Errno::EINVAL)?;
+    let current = state.current;
+    if pid != 0 && pid != current as i32 {
+        return Err(Errno::ESRCH);
+    }
+    let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
+    let old = proc.rlimits[resource];
+    if let Some((cur, max)) = new {
+        if cur > max {
+            return Err(Errno::EINVAL);
+        }
+        proc.rlimits[resource] = (cur, max);
+    }
+    Ok(old)
+}
+
 pub fn exit_current(code: i32) -> SyscallResult {
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
@@ -1874,7 +2083,9 @@ pub fn exit_current(code: i32) -> SyscallResult {
     let mut is_thread = false;
     let mut closed = CloseEvents::default();
     let mut clear_tid = None;
+    let mut robust_wakes = Vec::new();
     let shared = shares_fd_table(state, current);
+    let mut retired = None;
     if let Some(proc) = state.procs.get_mut(&current) {
         is_thread = proc.tgid != proc.pid;
         if proc.clear_child_tid.as_usize() != 0 {
@@ -1884,6 +2095,15 @@ pub fn exit_current(code: i32) -> SyscallResult {
                 .map(|space| (space.share(), proc.clear_child_tid));
             proc.clear_child_tid = UserAddr::default();
         }
+        if proc.robust_list.as_usize() != 0 {
+            let head = proc.robust_list;
+            let tid = proc.pid;
+            if let Some(space) = proc.space.as_ref() {
+                wake_robust_list(space, head, tid, &mut robust_wakes);
+            }
+            proc.robust_list = UserAddr::default();
+        }
+        retired = proc.space.take();
         proc.state = ProcState::Zombie;
         proc.exit_code = exit_wait_status(code);
         proc.in_queue = false;
@@ -1894,6 +2114,11 @@ pub fn exit_current(code: i32) -> SyscallResult {
             }
         }
         parent_pid = proc.ppid;
+    }
+    if let Some(space) = retired {
+        if let Some(old) = state.deferred_space.replace(space) {
+            drop(old);
+        }
     }
     if parent_pid != 0 && !is_thread {
         let status = exit_wait_status(code).to_le_bytes();
@@ -1925,6 +2150,9 @@ pub fn exit_current(code: i32) -> SyscallResult {
     }
     drop(guard);
     closed.wake();
+    for addr in robust_wakes {
+        let _ = futex_wake_addr(addr, 1);
+    }
     if let Some((space, addr)) = clear_tid {
         let _ = space.write_user(addr, &0i32.to_le_bytes());
         let _ = futex_wake_addr(addr.as_usize(), usize::MAX);
@@ -1937,7 +2165,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
     Ok(0)
 }
 
-pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult {
+pub fn kill_pid(pid: i32, sig: i32, code: i32) -> SyscallResult {
     if !(0..=64).contains(&sig) {
         return Err(Errno::EINVAL);
     }
@@ -1959,7 +2187,7 @@ pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult {
                     }
                 }
                 for id in candidates {
-                    closed.append(kill_pid_locked(state, id, sig));
+                    closed.append(kill_pid_locked(state, id, sig, code));
                 }
                 drop(guard);
                 closed.wake();
@@ -1973,7 +2201,7 @@ pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult {
         if sig == 0 {
             return Ok(0);
         }
-        closed.append(kill_pid_locked(state, target, sig));
+        closed.append(kill_pid_locked(state, target, sig, code));
     }
     closed.wake();
     Ok(0)
@@ -2001,10 +2229,11 @@ fn notify_parent_sigchld(state: &mut TaskManager, parent_pid: usize) {
     }
 }
 
-fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents {
+fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32, code: i32) -> CloseEvents {
     if sig == 0 {
         return CloseEvents::default();
     }
+    let sender = state.procs.get(&state.current).map_or(0, |proc| proc.tgid);
     let Some(proc) = state.procs.get_mut(&pid) else {
         return CloseEvents::default();
     };
@@ -2023,6 +2252,8 @@ fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents
         return CloseEvents::default();
     }
     proc.sig_pending |= sig_bit(sig);
+    proc.sig_codes[sig as usize] = code;
+    proc.sig_pids[sig as usize] = sender;
     let woke = complete_sigwait_locked(proc);
     let blocked = proc.sig_mask & sig_bit(sig) != 0;
     let interrupted =
@@ -2034,9 +2265,30 @@ fn kill_pid_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents
 }
 
 fn force_kill_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents {
+    let Some((tgid, state_now)) = state.procs.get(&pid).map(|proc| (proc.tgid, proc.state)) else {
+        return CloseEvents::default();
+    };
+    if state_now == ProcState::Zombie {
+        return CloseEvents::default();
+    }
+    let mut peers: Vec<usize> = state
+        .procs
+        .iter()
+        .filter(|(_, proc)| proc.tgid == tgid && proc.state != ProcState::Zombie)
+        .map(|(&pid, _)| pid)
+        .collect();
+    peers.sort_by_key(|&pid| pid == tgid);
+    let mut closed = CloseEvents::default();
+    for pid in peers {
+        closed.append(force_kill_one_locked(state, pid, sig));
+    }
+    closed
+}
+
+fn force_kill_one_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEvents {
     let mut closed = CloseEvents::default();
     let shared = shares_fd_table(state, pid);
-    let (is_thread, parent_pid, exit_code) = {
+    let (is_thread, parent_pid, exit_code, retired) = {
         let Some(proc) = state.procs.get_mut(&pid) else {
             return closed;
         };
@@ -2053,8 +2305,17 @@ fn force_kill_locked(state: &mut TaskManager, pid: usize, sig: i32) -> CloseEven
                 closed.record(&object);
             }
         }
-        (is_thread, proc.ppid, proc.exit_code)
+        (is_thread, proc.ppid, proc.exit_code, proc.space.take())
     };
+    if let Some(space) = retired {
+        if pid == state.current {
+            if let Some(old) = state.deferred_space.replace(space) {
+                drop(old);
+            }
+        } else {
+            drop(space);
+        }
+    }
     if is_thread {
         state.procs.remove(&pid);
         return closed;
@@ -2242,6 +2503,13 @@ pub fn request_resched() {
     });
 }
 
+/// Keeps the current console write burst unscheduled until the syscall returns.
+pub fn suppress_resched() {
+    with_current_process(|proc| {
+        proc.suppress_resched = true;
+    });
+}
+
 pub fn yield_current() -> SyscallResult {
     request_resched();
     Ok(0)
@@ -2314,7 +2582,9 @@ pub fn sigtimedwait_current(set: u64, info: UserAddr, timeout_ms: Option<u64>) -
     if matched != 0 {
         let signo = (matched.trailing_zeros() + 1) as i32;
         proc.sig_pending &= !sig_bit(signo);
-        if write_siginfo(proc.space.as_ref(), info, signo) {
+        let code = proc.sig_codes[signo as usize];
+        let pid = proc.sig_pids[signo as usize];
+        if write_siginfo(proc.space.as_ref(), info, signo, code, pid) {
             return Ok(signo as isize);
         }
         return Err(Errno::EFAULT);
@@ -2441,24 +2711,32 @@ pub fn set_sigaction(signo: i32, action: Option<SigAction>) -> Result<SigAction,
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
-    let proc = state.procs.get_mut(&current).ok_or(Errno::EINVAL)?;
+    let (tgid, old) = {
+        let proc = state.procs.get(&current).ok_or(Errno::EINVAL)?;
+        (proc.tgid, proc.sig_actions[signo as usize])
+    };
     if let Some(act) = action {
         if signo == SIGKILL || signo == SIGSTOP {
             if act.handler != SIG_DFL || act.flags != 0 || act.mask != 0 {
                 return Err(Errno::EINVAL);
             }
         }
-        proc.sig_actions[signo as usize] = SigAction {
+        let installed = SigAction {
             handler: act.handler,
             flags: act.flags,
             restorer: act.restorer,
             mask: act.mask,
         };
-        if act.handler == SIG_IGN {
-            proc.sig_pending &= !sig_bit(signo);
+        for proc in state.procs.values_mut() {
+            if proc.tgid == tgid {
+                proc.sig_actions[signo as usize] = installed;
+                if act.handler == SIG_IGN {
+                    proc.sig_pending &= !sig_bit(signo);
+                }
+            }
         }
     }
-    Ok(proc.sig_actions[signo as usize])
+    Ok(old)
 }
 
 /// Applies `how` to the blocked signal mask and returns the previous mask.
@@ -2632,6 +2910,7 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
     };
     let env_refs: Vec<&str> = envp.iter().map(String::as_str).collect();
     let sp = setup_user_stack(&mut loaded, &arg_refs, &env_refs).ok_or(Errno::ENOMEM)?;
+    let mut closed = CloseEvents::default();
     let mut guard = TASK_MANAGER.lock();
     let state = guard.as_mut().ok_or(Errno::EINVAL)?;
     let current = state.current;
@@ -2652,6 +2931,9 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
     proc.jump_to_user = true;
     proc.sig_actions = [SigAction::default(); 65];
     proc.sig_pending = 0;
+    proc.sig_codes = [0; 65];
+    proc.sig_pids = [0; 65];
+    proc.robust_list = UserAddr::default();
     proc.sigwait_set = 0;
     proc.sigwait_info = UserAddr::default();
     proc.sigwait_deadline_ms = 0;
@@ -2667,5 +2949,11 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
         .next()
         .unwrap_or("process")
         .to_string();
+    let cloexec = proc.fds.take_cloexec();
+    for object in &cloexec {
+        closed.record(object);
+    }
+    drop(guard);
+    closed.wake();
     Ok(0)
 }

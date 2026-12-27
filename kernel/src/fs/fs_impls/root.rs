@@ -9,7 +9,7 @@ use crate::fs::fs_impls::devfs::DevFs;
 use crate::fs::fs_impls::mem::MemVfs;
 use crate::fs::fs_impls::overlay::Ext4Overlay;
 use crate::fs::fs_impls::procfs::ProcFs;
-use crate::fs::vfs::{FileMeta, PipePoll, Vfs, install};
+use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec, Vfs, install};
 
 enum Route {
     Proc,
@@ -172,6 +172,13 @@ impl Vfs for RootFs {
             Route::Dev => self.devfs.truncate(path, len),
             Route::Shm => self.shm.truncate(&Self::shm_path(path), len),
             Route::Root => self.root.truncate(&self.root_path(path), len),
+        }
+    }
+    fn set_times(&mut self, path: &str, atime: Option<TimeSpec>, mtime: Option<TimeSpec>) -> bool {
+        match route(path) {
+            Route::Shm => self.shm.set_times(&Self::shm_path(path), atime, mtime),
+            Route::Root => self.root.set_times(&self.root_path(path), atime, mtime),
+            Route::Proc | Route::Dev => false,
         }
     }
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {

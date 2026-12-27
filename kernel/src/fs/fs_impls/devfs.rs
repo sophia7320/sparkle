@@ -5,7 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::fs::vfs::{FileMeta, PipePoll, Vfs};
+use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec, Vfs};
 
 static URANDOM_COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
 
@@ -79,6 +79,9 @@ impl Vfs for DevFs {
                 size: 0,
                 mode: 0o040555,
                 nlink: 2,
+                atime: TimeSpec::default(),
+                mtime: TimeSpec::default(),
+                ctime: TimeSpec::default(),
             });
         }
         if !is_device(path) {
@@ -89,6 +92,9 @@ impl Vfs for DevFs {
             size: 0,
             mode: 0o020666,
             nlink: 1,
+            atime: TimeSpec::default(),
+            mtime: TimeSpec::default(),
+            ctime: TimeSpec::default(),
         })
     }
 

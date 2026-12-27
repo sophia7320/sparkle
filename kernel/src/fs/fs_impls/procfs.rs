@@ -5,7 +5,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::fs::vfs::{FileMeta, PipePoll, Vfs};
+use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec, Vfs};
 use crate::task::process::{ProcInfo, current_pid_value, process_exists, process_snapshot};
 
 pub struct ProcFs;
@@ -154,6 +154,9 @@ impl Vfs for ProcFs {
                 size: 0,
                 mode: 0o040555,
                 nlink: 2,
+                atime: TimeSpec::default(),
+                mtime: TimeSpec::default(),
+                ctime: TimeSpec::default(),
             });
         }
         let data = content(path)?;
@@ -162,6 +165,9 @@ impl Vfs for ProcFs {
             size: data.len() as u64,
             mode: 0o100444,
             nlink: 1,
+            atime: TimeSpec::default(),
+            mtime: TimeSpec::default(),
+            ctime: TimeSpec::default(),
         })
     }
 
