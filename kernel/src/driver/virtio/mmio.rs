@@ -1,4 +1,4 @@
-use ostd::hal::virtio_mmio_slots;
+use crate::hal::virtio_mmio_slots;
 use ostd::mmio::MmioRegion;
 use virtio::Transport;
 

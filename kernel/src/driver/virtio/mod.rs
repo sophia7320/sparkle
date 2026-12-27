@@ -72,7 +72,7 @@ impl virtio::DmaBuffer for DmaBuffer {
     }
 
     fn fence(&self) {
-        ostd::hal::fence();
+        crate::hal::fence();
     }
 }
 

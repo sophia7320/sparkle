@@ -1,4 +1,4 @@
-use ostd::hal::{pci_ecam, pci_mmio_window};
+use crate::hal::{pci_ecam, pci_mmio_window};
 use ostd::mm::MemoryAddr;
 use ostd::mmio::MmioRegion;
 use virtio::Transport;

@@ -46,7 +46,7 @@ mod handlers {
             FUTEX_WAIT_BITSET => {
                 let expected = args.args[2] as u32;
                 let timeout = read_timeout_ms(args.args[3])?;
-                let timeout = timeout.map(|ms| ms.saturating_sub(ostd::hal::current_time_ms()));
+                let timeout = timeout.map(|ms| ms.saturating_sub(crate::hal::current_time_ms()));
                 process::futex_wait(addr, expected, timeout)
             }
             FUTEX_WAKE_BITSET => process::futex_wake(addr, args.args[2]),

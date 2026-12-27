@@ -9,7 +9,7 @@ struct ConsoleWriter;
 
 impl Write for ConsoleWriter {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        ostd::hal::console_write(s);
+        crate::hal::console_write(s);
         Ok(())
     }
 }

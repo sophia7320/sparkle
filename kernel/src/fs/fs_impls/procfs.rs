@@ -19,7 +19,7 @@ fn meminfo() -> Vec<u8> {
 }
 
 fn uptime() -> Vec<u8> {
-    let seconds = ostd::hal::current_time_ms() / 1000;
+    let seconds = crate::hal::current_time_ms() / 1000;
     format!("{}.00 {}.00\n", seconds, seconds).into_bytes()
 }
 

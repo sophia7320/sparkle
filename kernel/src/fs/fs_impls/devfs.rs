@@ -10,7 +10,7 @@ use crate::fs::vfs::{FileMeta, PipePoll, Vfs};
 static URANDOM_COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
 
 fn fill_random(out: &mut [u8]) {
-    let mut state = ostd::hal::current_time_us()
+    let mut state = crate::hal::current_time_us()
         ^ URANDOM_COUNTER
             .fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed)
             .wrapping_mul(0xbf58_476d_1ce4_e5b9);
