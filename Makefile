@@ -281,6 +281,10 @@ official-image:
 		debugfs -R "rdump /$(OFFICIAL_SUITE)/basic $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
 	fi
 	debugfs -R "rdump /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
+	if [ "$(OFFICIAL_SUITE)" = "musl" ]; then \
+		mkdir -p $(OFFICIAL_ROOT)/glibc; \
+		debugfs -R "rdump /glibc/lib $(OFFICIAL_ROOT)/glibc" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
+	fi
 	ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/lib
 	ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_ROOT)/lib64
 	chmod +x $(OFFICIAL_ROOT)/$(OFFICIAL_SUITE)/busybox
@@ -370,6 +374,10 @@ official-full-image:
 	done
 	debugfs -R "rdump /$(OFFICIAL_SUITE)/basic $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
 	debugfs -R "rdump /$(OFFICIAL_SUITE)/lib $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)" "$(OFFICIAL_RELEASE_IMG)" >/dev/null
+	if [ "$(OFFICIAL_SUITE)" = "musl" ]; then \
+		mkdir -p $(OFFICIAL_FULL_ROOT)/glibc; \
+		debugfs -R "rdump /glibc/lib $(OFFICIAL_FULL_ROOT)/glibc" "$(OFFICIAL_RELEASE_IMG)" >/dev/null; \
+	fi
 	ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_FULL_ROOT)/lib
 	ln -s /$(OFFICIAL_SUITE)/lib $(OFFICIAL_FULL_ROOT)/lib64
 	chmod +x $(OFFICIAL_FULL_ROOT)/$(OFFICIAL_SUITE)/busybox

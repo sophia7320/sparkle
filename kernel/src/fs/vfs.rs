@@ -8,12 +8,32 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use ostd::sync::Mutex;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimeSpec {
+    pub sec: i64,
+    pub nsec: i64,
+}
+
+impl TimeSpec {
+    /// Current wall time as seconds and nanoseconds.
+    pub fn now() -> Self {
+        let us = crate::hal::current_time_us();
+        Self {
+            sec: (us / 1_000_000) as i64,
+            nsec: ((us % 1_000_000) * 1_000) as i64,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct FileMeta {
     pub inode: u64,
     pub size: u64,
     pub mode: u32,
     pub nlink: u32,
+    pub atime: TimeSpec,
+    pub mtime: TimeSpec,
+    pub ctime: TimeSpec,
 }
 
 /// Non-consuming readiness snapshot for a pipe.
@@ -42,6 +62,15 @@ pub trait Vfs: Send {
     }
     fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Option<usize>;
     fn truncate(&mut self, _path: &str, _len: usize) -> bool {
+        false
+    }
+    /// Updates timestamps; `None` leaves that timestamp unchanged.
+    fn set_times(
+        &mut self,
+        _path: &str,
+        _atime: Option<TimeSpec>,
+        _mtime: Option<TimeSpec>,
+    ) -> bool {
         false
     }
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize>;

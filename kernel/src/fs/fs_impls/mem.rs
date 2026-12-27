@@ -4,7 +4,7 @@
 //! kernel block layer is still read-only. The root is snapshotted into kernel
 //! memory at boot, and all subsequent mutation stays in this tree.
 
-use crate::fs::vfs::{FileMeta, PipePoll, Vfs};
+use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec, Vfs};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -18,6 +18,9 @@ struct VNode {
     mode: u32,
     nlink: u32,
     target: Option<String>,
+    atime: TimeSpec,
+    mtime: TimeSpec,
+    ctime: TimeSpec,
 }
 
 const PIPE_CAPACITY: usize = 16 * 1024;
@@ -54,6 +57,7 @@ fn parent_path(path: &str) -> &str {
 
 impl MemVfs {
     pub(crate) fn new() -> Self {
+        let now = TimeSpec::now();
         let mut nodes = BTreeMap::new();
         nodes.insert("/".to_string(), VNode {
             is_dir: true,
@@ -62,6 +66,9 @@ impl MemVfs {
             mode: 0o040755,
             nlink: 2,
             target: None,
+            atime: now,
+            mtime: now,
+            ctime: now,
         });
         Self {
             nodes,
@@ -162,6 +169,9 @@ impl Vfs for MemVfs {
             size: node.data.len() as u64,
             mode: node.mode,
             nlink: node.nlink,
+            atime: node.atime,
+            mtime: node.mtime,
+            ctime: node.ctime,
         })
     }
 
@@ -182,6 +192,7 @@ impl Vfs for MemVfs {
         }
         let inode = self.next_inode;
         self.next_inode += 1;
+        let now = TimeSpec::now();
         self.nodes.insert(path.to_string(), VNode {
             is_dir: false,
             data: Vec::new(),
@@ -189,6 +200,9 @@ impl Vfs for MemVfs {
             mode: 0o100644,
             nlink: 1,
             target: None,
+            atime: now,
+            mtime: now,
+            ctime: now,
         });
         true
     }
@@ -199,6 +213,7 @@ impl Vfs for MemVfs {
         }
         let inode = self.next_inode;
         self.next_inode += 1;
+        let now = TimeSpec::now();
         self.nodes.insert(path.to_string(), VNode {
             is_dir: true,
             data: Vec::new(),
@@ -206,6 +221,9 @@ impl Vfs for MemVfs {
             mode: 0o040755,
             nlink: 1,
             target: None,
+            atime: now,
+            mtime: now,
+            ctime: now,
         });
         true
     }
@@ -268,6 +286,9 @@ impl Vfs for MemVfs {
             node.data.resize(end, 0);
         }
         node.data[offset..end].copy_from_slice(data);
+        let now = TimeSpec::now();
+        node.mtime = now;
+        node.ctime = now;
         Some(data.len())
     }
 
@@ -279,6 +300,25 @@ impl Vfs for MemVfs {
             return false;
         }
         node.data.resize(len, 0);
+        let now = TimeSpec::now();
+        node.mtime = now;
+        node.ctime = now;
+        true
+    }
+
+    fn set_times(&mut self, path: &str, atime: Option<TimeSpec>, mtime: Option<TimeSpec>) -> bool {
+        let Some(node) = self.nodes.get_mut(path) else {
+            return false;
+        };
+        if let Some(time) = atime {
+            node.atime = time;
+        }
+        if let Some(time) = mtime {
+            node.mtime = time;
+        }
+        if atime.is_some() || mtime.is_some() {
+            node.ctime = TimeSpec::now();
+        }
         true
     }
 

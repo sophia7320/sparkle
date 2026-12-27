@@ -18,10 +18,11 @@ use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use ostd::mm::{MemoryAddr, UserAddr};
 use ostd::sync::Mutex;
 
-use crate::fs::vfs::{FileMeta, PipePoll, with_vfs};
+use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec, with_vfs};
 use crate::syscall::{Errno, SyscallResult};
 use crate::task::process::{
     has_pipe_reader, has_pipe_writer, wait_pipe_read, wait_pipe_write, wake_pipe_readers,
@@ -35,6 +36,12 @@ pub const POLLOUT: u16 = 0x4;
 pub const POLLERR: u16 = 0x8;
 pub const POLLHUP: u16 = 0x10;
 pub const POLLNVAL: u16 = 0x20;
+
+pub const O_NONBLOCK: usize = 0x800;
+pub const O_CLOEXEC: usize = 0x80000;
+pub const FD_CLOEXEC: usize = 1;
+pub const SOCK_NONBLOCK: usize = O_NONBLOCK;
+pub const SOCK_CLOEXEC: usize = O_CLOEXEC;
 
 struct DetachedFile {
     data: Vec<u8>,
@@ -280,6 +287,31 @@ impl FileDescription {
             FileTarget::Detached(detached) => Ok(detached.lock().data.clone()),
         }
     }
+
+    /// Updates atime/mtime; `None` leaves the timestamp unchanged.
+    pub fn set_times(&self, atime: Option<TimeSpec>, mtime: Option<TimeSpec>) -> Result<(), Errno> {
+        let inner = self.inner.lock();
+        match &inner.target {
+            FileTarget::Path(path) => {
+                let found = with_vfs(|vfs| vfs.set_times(path, atime, mtime) || vfs.exists(path))
+                    .ok_or(Errno::ENOENT)?;
+                if found { Ok(()) } else { Err(Errno::ENOENT) }
+            }
+            FileTarget::Detached(detached) => {
+                let mut detached = detached.lock();
+                if let Some(time) = atime {
+                    detached.meta.atime = time;
+                }
+                if let Some(time) = mtime {
+                    detached.meta.mtime = time;
+                }
+                if atime.is_some() || mtime.is_some() {
+                    detached.meta.ctime = TimeSpec::now();
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 pub fn has_open_path(path: &str) -> bool {
@@ -476,7 +508,11 @@ pub enum FileObject {
     Dir(Arc<FileDescription>),
     PipeRead(usize),
     PipeWrite(usize),
-    SocketPair { read_id: usize, write_id: usize },
+    SocketPair {
+        read_id: usize,
+        write_id: usize,
+        flags: Arc<AtomicUsize>,
+    },
     Socket(usize),
 }
 
@@ -502,7 +538,9 @@ impl FileObject {
         match self {
             FileObject::PipeRead(id) => events.wake_writers.push(*id),
             FileObject::PipeWrite(id) => events.wake_readers.push(*id),
-            FileObject::SocketPair { read_id, write_id } => {
+            FileObject::SocketPair {
+                read_id, write_id, ..
+            } => {
                 events.wake_writers.push(*read_id);
                 events.wake_readers.push(*write_id);
             }
@@ -552,10 +590,22 @@ impl CloseEvents {
     }
 }
 
+#[derive(Clone)]
+struct FdSlot {
+    object: FileObject,
+    cloexec: bool,
+}
+
+impl FdSlot {
+    fn new(object: FileObject, cloexec: bool) -> Self {
+        Self { object, cloexec }
+    }
+}
+
 /// Per-process fd slot table; `CLONE_FILES` shares the same slots through `Arc`.
 #[derive(Clone)]
 pub struct FdTable {
-    slots: Arc<Mutex<Vec<Option<FileObject>>>>,
+    slots: Arc<Mutex<Vec<Option<FdSlot>>>>,
 }
 
 impl FdTable {
@@ -568,9 +618,9 @@ impl FdTable {
     pub fn stdio() -> Self {
         Self {
             slots: Arc::new(Mutex::new(vec![
-                Some(FileObject::Stdin),
-                Some(FileObject::Stdout),
-                Some(FileObject::Stderr),
+                Some(FdSlot::new(FileObject::Stdin, false)),
+                Some(FdSlot::new(FileObject::Stdout, false)),
+                Some(FdSlot::new(FileObject::Stderr, false)),
             ])),
         }
     }
@@ -595,28 +645,13 @@ impl FdTable {
         Arc::ptr_eq(&self.slots, &other.slots)
     }
 
-    pub fn alloc(&self, object: FileObject) -> Result<usize, Errno> {
-        let mut slots = self.slots.lock();
-        if let Some(index) = slots.iter().position(Option::is_none) {
-            slots[index] = Some(object);
-            return Ok(index);
-        }
-        if slots.len() >= MAX_FDS {
-            return Err(Errno::EMFILE);
-        }
-        slots.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
-        let index = slots.len();
-        slots.push(Some(object));
-        Ok(index)
-    }
-
-    pub fn alloc_from(&self, min: usize, object: FileObject) -> Result<usize, Errno> {
+    fn alloc_slot(&self, min: usize, object: FileObject, cloexec: bool) -> Result<usize, Errno> {
         if min >= MAX_FDS {
             return Err(Errno::EMFILE);
         }
         let mut slots = self.slots.lock();
         if let Some(index) = (min..slots.len()).find(|&index| slots[index].is_none()) {
-            slots[index] = Some(object);
+            slots[index] = Some(FdSlot::new(object, cloexec));
             return Ok(index);
         }
         let index = core::cmp::max(min, slots.len());
@@ -626,16 +661,49 @@ impl FdTable {
         let needed = index + 1 - slots.len();
         slots.try_reserve(needed).map_err(|_| Errno::ENOMEM)?;
         slots.resize(index + 1, None);
-        slots[index] = Some(object);
+        slots[index] = Some(FdSlot::new(object, cloexec));
         Ok(index)
     }
 
-    pub fn get(&self, fd: usize) -> Option<FileObject> {
-        self.slots.lock().get(fd)?.clone()
+    pub fn alloc(&self, object: FileObject) -> Result<usize, Errno> {
+        self.alloc_slot(0, object, false)
     }
 
-    /// Installs `object` at `fd`, returning the replaced slot if any.
-    pub fn set(&self, fd: usize, object: FileObject) -> Result<Option<FileObject>, Errno> {
+    pub fn alloc_from(&self, min: usize, object: FileObject) -> Result<usize, Errno> {
+        self.alloc_slot(min, object, false)
+    }
+
+    pub fn set_cloexec(&self, fd: usize, cloexec: bool) -> Result<(), Errno> {
+        let mut slots = self.slots.lock();
+        let Some(slot) = slots.get_mut(fd).and_then(Option::as_mut) else {
+            return Err(Errno::EBADF);
+        };
+        slot.cloexec = cloexec;
+        Ok(())
+    }
+
+    pub fn cloexec(&self, fd: usize) -> Result<bool, Errno> {
+        let slots = self.slots.lock();
+        let Some(slot) = slots.get(fd).and_then(Option::as_ref) else {
+            return Err(Errno::EBADF);
+        };
+        Ok(slot.cloexec)
+    }
+
+    pub fn get(&self, fd: usize) -> Option<FileObject> {
+        self.slots
+            .lock()
+            .get(fd)?
+            .as_ref()
+            .map(|slot| slot.object.clone())
+    }
+
+    fn set_slot(
+        &self,
+        fd: usize,
+        object: FileObject,
+        cloexec: bool,
+    ) -> Result<Option<FileObject>, Errno> {
         if fd >= MAX_FDS {
             return Err(Errno::EBADF);
         }
@@ -645,15 +713,31 @@ impl FdTable {
             slots.try_reserve(needed).map_err(|_| Errno::ENOMEM)?;
             slots.resize(fd + 1, None);
         }
-        Ok(slots[fd].replace(object))
+        Ok(slots[fd]
+            .replace(FdSlot::new(object, cloexec))
+            .map(|slot| slot.object))
+    }
+
+    /// Installs `object` at `fd` with `FD_CLOEXEC` cleared, returning the replaced slot if any.
+    pub fn set(&self, fd: usize, object: FileObject) -> Result<Option<FileObject>, Errno> {
+        self.set_slot(fd, object, false)
     }
 
     pub fn close(&self, fd: usize) -> Option<FileObject> {
-        self.slots.lock().get_mut(fd)?.take()
+        self.slots
+            .lock()
+            .get_mut(fd)?
+            .take()
+            .map(|slot| slot.object)
     }
 
     pub fn drain(&self) -> Vec<FileObject> {
-        self.slots.lock().drain(..).flatten().collect()
+        self.slots
+            .lock()
+            .drain(..)
+            .flatten()
+            .map(|slot| slot.object)
+            .collect()
     }
 
     pub fn has_writer(&self, id: usize) -> bool {
@@ -661,7 +745,7 @@ impl FdTable {
             .lock()
             .iter()
             .flatten()
-            .any(|object| object.matches_pipe_writer(id))
+            .any(|slot| slot.object.matches_pipe_writer(id))
     }
 
     pub fn has_reader(&self, id: usize) -> bool {
@@ -669,7 +753,7 @@ impl FdTable {
             .lock()
             .iter()
             .flatten()
-            .any(|object| object.matches_pipe_reader(id))
+            .any(|slot| slot.object.matches_pipe_reader(id))
     }
 }
 
@@ -681,6 +765,27 @@ pub fn current_object(fd: usize) -> Result<FileObject, Errno> {
 
 pub fn alloc_current(object: FileObject) -> Result<usize, Errno> {
     with_current_process(|proc| proc.fds.alloc(object)).ok_or(Errno::EBADF)?
+}
+
+pub fn set_cloexec_current(fd: usize, cloexec: bool) -> Result<(), Errno> {
+    with_current_process(|proc| proc.fds.set_cloexec(fd, cloexec)).ok_or(Errno::EBADF)?
+}
+
+pub fn cloexec_current(fd: usize) -> Result<bool, Errno> {
+    with_current_process(|proc| proc.fds.cloexec(fd)).ok_or(Errno::EBADF)?
+}
+
+pub fn set_times_current(
+    fd: usize,
+    atime: Option<TimeSpec>,
+    mtime: Option<TimeSpec>,
+) -> SyscallResult {
+    let object = current_object(fd)?;
+    match object {
+        FileObject::File(desc) | FileObject::Dir(desc) => desc.set_times(atime, mtime)?,
+        _ => {}
+    }
+    Ok(0)
 }
 
 pub fn close_current(fd: usize) -> SyscallResult {
@@ -716,19 +821,37 @@ pub fn fcntl_current(fd: usize, cmd: usize, arg: usize) -> SyscallResult {
     let object = current_object(fd)?;
     match cmd {
         0 | 1030 => {
-            let new_fd = with_current_process(|proc| proc.fds.alloc_from(arg, object.clone()))
+            let cloexec = cmd == 1030;
+            let new_fd = with_current_process(|proc| proc.fds.alloc_slot(arg, object, cloexec))
                 .ok_or(Errno::EBADF)??;
             Ok(new_fd as isize)
+        }
+        1 => Ok(if cloexec_current(fd)? {
+            FD_CLOEXEC as isize
+        } else {
+            0
+        }),
+        2 => {
+            set_cloexec_current(fd, arg & FD_CLOEXEC != 0)?;
+            Ok(0)
         }
         3 => Ok(match &object {
             FileObject::File(desc) => desc.flags() as isize,
             FileObject::Socket(token) => crate::net::api::socket_fcntl_flags(*token),
+            FileObject::SocketPair { flags, .. } => flags.load(Ordering::Relaxed) as isize,
             _ => 0,
         }),
         4 => {
             match &object {
                 FileObject::File(desc) => desc.set_flags(arg),
-                FileObject::Socket(token) => crate::net::api::socket_set_flags(*token, arg),
+                FileObject::Socket(token) => {
+                    let access = crate::net::api::socket_fcntl_flags(*token) as usize & 0x3;
+                    crate::net::api::socket_set_flags(*token, access | (arg & !0x3));
+                }
+                FileObject::SocketPair { flags, .. } => {
+                    let access = flags.load(Ordering::Relaxed) & 0x3;
+                    flags.store(access | (arg & !0x3), Ordering::Relaxed);
+                }
                 _ => {}
             }
             Ok(0)
@@ -737,13 +860,16 @@ pub fn fcntl_current(fd: usize, cmd: usize, arg: usize) -> SyscallResult {
     }
 }
 
-/// File mode, link count, size, inode, and device path for `fstat`-style queries.
+/// File mode, link count, size, inode, device path, and timestamps for `fstat`-style queries.
 pub struct FdStat {
     pub mode: u32,
     pub nlink: u32,
     pub size: u64,
     pub inode: u64,
     pub source_path: Option<String>,
+    pub atime: TimeSpec,
+    pub mtime: TimeSpec,
+    pub ctime: TimeSpec,
 }
 
 pub fn stat_current(fd: usize) -> Result<FdStat, Errno> {
@@ -754,6 +880,9 @@ pub fn stat_current(fd: usize) -> Result<FdStat, Errno> {
             size: 0,
             inode: 0,
             source_path: None,
+            atime: TimeSpec::default(),
+            mtime: TimeSpec::default(),
+            ctime: TimeSpec::default(),
         }),
         FileObject::PipeRead(_) | FileObject::PipeWrite(_) => Ok(FdStat {
             mode: 0o010600,
@@ -761,6 +890,9 @@ pub fn stat_current(fd: usize) -> Result<FdStat, Errno> {
             size: 0,
             inode: 0,
             source_path: None,
+            atime: TimeSpec::default(),
+            mtime: TimeSpec::default(),
+            ctime: TimeSpec::default(),
         }),
         FileObject::Socket(_) | FileObject::SocketPair { .. } => Ok(FdStat {
             mode: 0o140777,
@@ -768,6 +900,9 @@ pub fn stat_current(fd: usize) -> Result<FdStat, Errno> {
             size: 0,
             inode: 0,
             source_path: None,
+            atime: TimeSpec::default(),
+            mtime: TimeSpec::default(),
+            ctime: TimeSpec::default(),
         }),
         FileObject::Dir(desc) | FileObject::File(desc) => {
             let meta = desc.metadata()?;
@@ -777,6 +912,9 @@ pub fn stat_current(fd: usize) -> Result<FdStat, Errno> {
                 size: meta.size,
                 inode: meta.inode,
                 source_path: Some(desc.source_path()),
+                atime: meta.atime,
+                mtime: meta.mtime,
+                ctime: meta.ctime,
             })
         }
     }
@@ -823,8 +961,13 @@ pub fn read_current(fd: usize, addr: UserAddr, len: usize) -> SyscallResult {
             Err(Errno::EBADF)
         }
         FileObject::File(desc) => desc.read_at(addr, len).map(|count| count as isize),
-        FileObject::PipeRead(id) => read_pipe(id, addr, len),
-        FileObject::SocketPair { read_id, .. } => read_pipe(read_id, addr, len),
+        FileObject::PipeRead(id) => read_pipe(id, addr, len, false),
+        FileObject::SocketPair { read_id, flags, .. } => read_pipe(
+            read_id,
+            addr,
+            len,
+            flags.load(Ordering::Relaxed) & O_NONBLOCK != 0,
+        ),
         FileObject::Socket(token) => crate::net::api::socket_read(token, addr.as_usize(), len),
     }
 }
@@ -834,19 +977,29 @@ pub fn write_current(fd: usize, addr: UserAddr, len: usize) -> SyscallResult {
     match object {
         FileObject::Stdout | FileObject::Stderr => write_console(addr, len),
         FileObject::File(desc) => desc.write_at(addr, len).map(|count| count as isize),
-        FileObject::PipeWrite(id) => write_pipe(id, addr, len),
-        FileObject::SocketPair { write_id, .. } => write_pipe(write_id, addr, len),
+        FileObject::PipeWrite(id) => write_pipe(id, addr, len, false),
+        FileObject::SocketPair {
+            write_id, flags, ..
+        } => write_pipe(
+            write_id,
+            addr,
+            len,
+            flags.load(Ordering::Relaxed) & O_NONBLOCK != 0,
+        ),
         FileObject::Socket(token) => crate::net::api::socket_write(token, addr.as_usize(), len),
         FileObject::Stdin | FileObject::Dir(_) | FileObject::PipeRead(_) => Err(Errno::EBADF),
     }
 }
 
-fn read_pipe(id: usize, addr: UserAddr, len: usize) -> SyscallResult {
+fn read_pipe(id: usize, addr: UserAddr, len: usize, nonblock: bool) -> SyscallResult {
     let mut buf = vec![0u8; core::cmp::min(len, 4096)];
     let count = with_vfs(|vfs| vfs.pipe_read(id, &mut buf))
         .flatten()
         .ok_or(Errno::EBADF)?;
     if count == 0 {
+        if nonblock {
+            return Err(Errno::EAGAIN);
+        }
         let _ = wait_pipe_read(id, addr, len);
         return Ok(0);
     }
@@ -855,7 +1008,7 @@ fn read_pipe(id: usize, addr: UserAddr, len: usize) -> SyscallResult {
     Ok(count as isize)
 }
 
-fn write_pipe(id: usize, addr: UserAddr, len: usize) -> SyscallResult {
+fn write_pipe(id: usize, addr: UserAddr, len: usize, nonblock: bool) -> SyscallResult {
     let mut total = 0usize;
     let mut chunk = [0u8; 256];
     while total < len {
@@ -867,6 +1020,9 @@ fn write_pipe(id: usize, addr: UserAddr, len: usize) -> SyscallResult {
             .ok_or(Errno::EBADF)?;
         if count == 0 {
             if total == 0 {
+                if nonblock {
+                    return Err(Errno::EAGAIN);
+                }
                 if wait_pipe_write(id) {
                     return Ok(0);
                 }
@@ -938,7 +1094,9 @@ pub fn poll_revents(object: &FileObject, events: u16) -> u16 {
                 0
             }
         }
-        FileObject::SocketPair { read_id, write_id } => {
+        FileObject::SocketPair {
+            read_id, write_id, ..
+        } => {
             let Some(read_poll) = pipe_poll(*read_id) else {
                 return POLLNVAL;
             };
@@ -982,7 +1140,9 @@ pub fn select_ready(object: &FileObject, want_read: bool, want_write: bool) -> (
     match object {
         FileObject::PipeRead(id) => (want_read && pipe_select_readable(*id), false),
         FileObject::PipeWrite(id) => (false, want_write && pipe_select_writable(*id)),
-        FileObject::SocketPair { read_id, write_id } => (
+        FileObject::SocketPair {
+            read_id, write_id, ..
+        } => (
             want_read && pipe_select_readable(*read_id),
             want_write && pipe_select_writable(*write_id),
         ),

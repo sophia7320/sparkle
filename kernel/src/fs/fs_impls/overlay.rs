@@ -8,7 +8,7 @@ use ext4_view::Ext4;
 use ostd::sync::SingleHart;
 
 use crate::fs::fs_impls::mem::MemVfs;
-use crate::fs::vfs::{FileMeta, PipePoll, Vfs};
+use crate::fs::vfs::{FileMeta, PipePoll, TimeSpec, Vfs};
 
 pub struct Ext4Overlay {
     ext4: SingleHart<Ext4>,
@@ -41,7 +41,7 @@ fn path_inode(path: &str) -> u64 {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x1000_0000_01b3);
     }
-    hash | 1
+    (hash & 0x7fff_ffff) | 1
 }
 
 fn base_meta(path: &str, meta: &ext4_view::Metadata) -> FileMeta {
@@ -52,11 +52,22 @@ fn base_meta(path: &str, meta: &ext4_view::Metadata) -> FileMeta {
     } else {
         0o100000
     };
+    let atime = TimeSpec {
+        sec: meta.accessed().seconds(),
+        nsec: i64::from(meta.accessed().nanoseconds()),
+    };
+    let mtime = TimeSpec {
+        sec: meta.modified().seconds(),
+        nsec: i64::from(meta.modified().nanoseconds()),
+    };
     FileMeta {
         inode: path_inode(path),
         size: meta.len(),
         mode: kind | u32::from(meta.mode()),
         nlink: 1,
+        atime,
+        mtime,
+        ctime: mtime,
     }
 }
 
@@ -118,6 +129,9 @@ impl Ext4Overlay {
             .or_else(|| path.strip_prefix("/usr/lib/"))
             .or_else(|| path.strip_prefix("/usr/lib64/"))
         {
+            if rest.starts_with("ld-musl-") && self.base_exists_direct("/musl/lib/libc.so") {
+                return String::from("/musl/lib/libc.so");
+            }
             for suite in ["/glibc/lib/", "/musl/lib/"] {
                 let candidate = format!("{suite}{rest}");
                 if self.base_exists_direct(&candidate) {
@@ -377,6 +391,25 @@ impl Vfs for Ext4Overlay {
             return false;
         }
         self.mem.truncate(path, len)
+    }
+
+    fn set_times(&mut self, path: &str, atime: Option<TimeSpec>, mtime: Option<TimeSpec>) -> bool {
+        if self.whiteouts.contains(path) || !self.exists(path) {
+            return false;
+        }
+        if !self.mem.exists(path) {
+            if self.base_is_dir(path) {
+                if !self.ensure_parent_dirs(path) {
+                    return false;
+                }
+                if !self.mem.exists(path) && !self.mem.mkdir(path) {
+                    return false;
+                }
+            } else if !self.materialize_base_file(path) {
+                return false;
+            }
+        }
+        self.mem.set_times(path, atime, mtime)
     }
 
     fn read_at(&self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {

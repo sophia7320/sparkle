@@ -99,6 +99,11 @@ mod handlers {
         super::pipe2_impl(args)
     }
 
+    #[syscall(Socket, 198)]
+    pub fn sys_socket(args: &SyscallArgs) -> SyscallResult {
+        super::socket_impl(args)
+    }
+
     #[syscall(SocketPair, 199)]
     pub fn sys_socketpair(args: &SyscallArgs) -> SyscallResult {
         super::socketpair_impl(args)
@@ -228,15 +233,20 @@ pub use handlers::*;
 
 mod sys_impl {
     use crate::fs::fd::{self, FileDescription, FileObject, POLLNVAL};
-    use crate::fs::vfs::{normalize, with_vfs};
+    use crate::fs::vfs::{TimeSpec, normalize, with_vfs};
     use crate::syscall::{Errno, SyscallArgs, SyscallResult, read_user_cstring};
     use crate::task::process::with_current_process;
     use alloc::string::{String, ToString};
+    use alloc::sync::Arc;
     use alloc::vec;
     use alloc::vec::Vec;
+    use core::sync::atomic::AtomicUsize;
     use ostd::mm::{MemoryAddr, PAGE_SIZE, UserAddr};
 
     const AT_FDCWD: isize = -100;
+    const AT_EMPTY_PATH: usize = 0x1000;
+    const UTIME_NOW: i64 = (1 << 30) - 1;
+    const UTIME_OMIT: i64 = (1 << 30) - 2;
     static TMPFILE_SEQ: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
 
     bitflags::bitflags! {
@@ -246,6 +256,8 @@ mod sys_impl {
             const ACCMODE = 0x3;
             const CREATE = 0x40;
             const TRUNC = 0x200;
+            const NONBLOCK = 0x800;
+            const CLOEXEC = 0x80000;
             const DIRECTORY = 0x10000;
             const TMPFILE = 0x400000;
             const _ = !0;
@@ -292,8 +304,14 @@ mod sys_impl {
             if !created {
                 return Err(Errno::EEXIST);
             }
-            let object = FileObject::File(FileDescription::new_file(path, true, true));
-            let fd = fd::alloc_current(object)?;
+            let desc = FileDescription::new_file(path, true, true);
+            if flags.contains(OpenFlags::NONBLOCK) {
+                desc.set_flags(fd::O_NONBLOCK);
+            }
+            let fd = fd::alloc_current(FileObject::File(desc))?;
+            if flags.contains(OpenFlags::CLOEXEC) {
+                fd::set_cloexec_current(fd, true)?;
+            }
             return Ok(fd as isize);
         }
         let canonical = resolve_at(args.args[0] as isize, &path)?;
@@ -330,11 +348,18 @@ mod sys_impl {
         .ok_or(Errno::ENOENT)??;
         let object = match opened {
             Opened::File(path) => {
-                FileObject::File(FileDescription::new_file(path, readable, writable))
+                let desc = FileDescription::new_file(path, readable, writable);
+                if flags.contains(OpenFlags::NONBLOCK) {
+                    desc.set_flags(fd::O_NONBLOCK);
+                }
+                FileObject::File(desc)
             }
             Opened::Dir(path) => FileObject::Dir(FileDescription::new_dir(path)),
         };
         let fd = fd::alloc_current(object)?;
+        if flags.contains(OpenFlags::CLOEXEC) {
+            fd::set_cloexec_current(fd, true)?;
+        }
         Ok(fd as isize)
     }
 
@@ -349,6 +374,9 @@ mod sys_impl {
 
     pub fn dup3_impl(args: &SyscallArgs) -> SyscallResult {
         let new_fd = fd::dup3_current(args.args[0], args.args[1])?;
+        if args.args[2] & fd::O_CLOEXEC != 0 {
+            fd::set_cloexec_current(new_fd, true)?;
+        }
         Ok(new_fd as isize)
     }
 
@@ -374,6 +402,22 @@ mod sys_impl {
         Ok(0)
     }
 
+    pub fn socket_impl(args: &SyscallArgs) -> SyscallResult {
+        let fd = crate::net::api::dispatch(198, args).ok_or(Errno::ENOSYS)??;
+        let fd = fd as usize;
+        let socket_type = args.args[1];
+        if socket_type & fd::SOCK_CLOEXEC != 0 {
+            fd::set_cloexec_current(fd, true)?;
+        }
+        if socket_type & fd::SOCK_NONBLOCK != 0 {
+            if let FileObject::Socket(token) = fd::current_object(fd)? {
+                let flags = crate::net::api::socket_fcntl_flags(token) as usize;
+                crate::net::api::socket_set_flags(token, flags | fd::O_NONBLOCK);
+            }
+        }
+        Ok(fd as isize)
+    }
+
     pub fn socketpair_impl(args: &SyscallArgs) -> SyscallResult {
         let domain = args.args[0];
         let socket_type = args.args[1];
@@ -388,16 +432,27 @@ mod sys_impl {
         if protocol != 0 {
             return Err(Errno::EPROTONOSUPPORT);
         }
+        let cloexec = socket_type & fd::SOCK_CLOEXEC != 0;
+        let initial_flags = 2 | if socket_type & fd::SOCK_NONBLOCK != 0 {
+            fd::O_NONBLOCK
+        } else {
+            0
+        };
         let (queue_a, queue_b) =
             with_vfs(|vfs| (vfs.create_pipe(), vfs.create_pipe())).ok_or(Errno::ENOMEM)?;
         let (fd_a, fd_b) = with_current_process(|proc| -> Result<(usize, usize), Errno> {
             let fd_a = proc.fds.alloc(FileObject::SocketPair {
                 read_id: queue_a,
                 write_id: queue_b,
+                flags: Arc::new(AtomicUsize::new(initial_flags)),
             })?;
+            if cloexec {
+                proc.fds.set_cloexec(fd_a, true)?;
+            }
             let fd_b = match proc.fds.alloc(FileObject::SocketPair {
                 read_id: queue_b,
                 write_id: queue_a,
+                flags: Arc::new(AtomicUsize::new(initial_flags)),
             }) {
                 Ok(fd) => fd,
                 Err(err) => {
@@ -405,6 +460,9 @@ mod sys_impl {
                     return Err(err);
                 }
             };
+            if cloexec {
+                proc.fds.set_cloexec(fd_b, true)?;
+            }
             Ok((fd_a, fd_b))
         })
         .ok_or(Errno::ENOMEM)??;
@@ -455,6 +513,11 @@ mod sys_impl {
         (major << 8) | minor
     }
 
+    fn write_time(buf: &mut [u8], offset: usize, time: TimeSpec) {
+        write_u64(buf, offset, time.sec as u64);
+        write_u64(buf, offset + 8, time.nsec as u64);
+    }
+
     fn write_stat(
         addr: UserAddr,
         mode: u32,
@@ -462,6 +525,9 @@ mod sys_impl {
         size: u64,
         inode: u64,
         rdev: u64,
+        atime: TimeSpec,
+        mtime: TimeSpec,
+        ctime: TimeSpec,
     ) -> SyscallResult {
         let mut buf = [0u8; 128];
         write_u64(&mut buf, 0, 1);
@@ -472,6 +538,9 @@ mod sys_impl {
         write_u64(&mut buf, 48, size);
         write_u32(&mut buf, 56, 4096);
         write_u64(&mut buf, 64, size.div_ceil(512));
+        write_time(&mut buf, 72, atime);
+        write_time(&mut buf, 88, mtime);
+        write_time(&mut buf, 104, ctime);
         copy_to_user(addr, &buf)?;
         Ok(0)
     }
@@ -481,7 +550,10 @@ mod sys_impl {
         let addr = UserAddr::from_usize(args.args[1]);
         let stat = fd::stat_current(fd)?;
         let rdev = stat.source_path.as_deref().map_or(0, rdev_for_path);
-        write_stat(addr, stat.mode, stat.nlink, stat.size, stat.inode, rdev)
+        write_stat(
+            addr, stat.mode, stat.nlink, stat.size, stat.inode, rdev, stat.atime, stat.mtime,
+            stat.ctime,
+        )
     }
 
     pub fn fcntl_impl(args: &SyscallArgs) -> SyscallResult {
@@ -535,7 +607,10 @@ mod sys_impl {
             }
             let stat = fd::stat_current(dirfd as usize)?;
             let rdev = stat.source_path.as_deref().map_or(0, rdev_for_path);
-            return write_stat(addr, stat.mode, stat.nlink, stat.size, stat.inode, rdev);
+            return write_stat(
+                addr, stat.mode, stat.nlink, stat.size, stat.inode, rdev, stat.atime, stat.mtime,
+                stat.ctime,
+            );
         }
         let canonical = resolve_at(dirfd, &path)?;
         let meta = with_vfs(|vfs| vfs.metadata(&canonical))
@@ -548,29 +623,33 @@ mod sys_impl {
             meta.size,
             meta.inode,
             rdev_for_path(&canonical),
+            meta.atime,
+            meta.mtime,
+            meta.ctime,
         )
     }
 
-    fn fd_metadata(fd: usize) -> Result<(u32, u32, u64, u64), Errno> {
-        let stat = fd::stat_current(fd)?;
-        Ok((stat.mode, stat.nlink, stat.size, stat.inode))
-    }
-
     pub fn statx_impl(args: &SyscallArgs) -> SyscallResult {
-        const AT_EMPTY_PATH: usize = 0x1000;
         let fd = args.args[0];
         let path_addr = UserAddr::from_usize(args.args[1]);
         let flags = args.args[2];
         let buf_addr = UserAddr::from_usize(args.args[4]);
         let path = read_user_cstring(path_addr).ok_or(Errno::EFAULT)?;
-        let (mode, nlink, size, inode) = if flags & AT_EMPTY_PATH != 0 && path.is_empty() {
-            fd_metadata(fd)?
+        let (mode, nlink, size, inode, atime, mtime, ctime) = if flags & AT_EMPTY_PATH != 0
+            && path.is_empty()
+        {
+            let stat = fd::stat_current(fd)?;
+            (
+                stat.mode, stat.nlink, stat.size, stat.inode, stat.atime, stat.mtime, stat.ctime,
+            )
         } else {
             let canonical = resolve_at(fd as isize, &path)?;
             let meta = with_vfs(|vfs| vfs.metadata(&canonical))
                 .flatten()
                 .ok_or(Errno::ENOENT)?;
-            (meta.mode, meta.nlink, meta.size, meta.inode)
+            (
+                meta.mode, meta.nlink, meta.size, meta.inode, meta.atime, meta.mtime, meta.ctime,
+            )
         };
         let mut buf = [0u8; 256];
         write_u32(&mut buf, 0, 0x7ff);
@@ -582,6 +661,12 @@ mod sys_impl {
         write_u64(&mut buf, 32, inode);
         write_u64(&mut buf, 40, size);
         write_u64(&mut buf, 48, size.div_ceil(512));
+        write_u64(&mut buf, 64, atime.sec as u64);
+        write_u32(&mut buf, 72, atime.nsec as u32);
+        write_u64(&mut buf, 96, ctime.sec as u64);
+        write_u32(&mut buf, 104, ctime.nsec as u32);
+        write_u64(&mut buf, 112, mtime.sec as u64);
+        write_u32(&mut buf, 120, mtime.nsec as u32);
         copy_to_user(buf_addr, &buf)?;
         Ok(0)
     }
@@ -865,15 +950,97 @@ mod sys_impl {
         renameat_impl(args)
     }
 
-    pub fn utimensat_impl(args: &SyscallArgs) -> SyscallResult {
-        let path = read_user_cstring(UserAddr::from_usize(args.args[1])).ok_or(Errno::EFAULT)?;
-        if path.is_empty() && args.args[3] & 0x1000 != 0 {
-            let _ = fd::current_object(args.args[0] as usize)?;
-            return Ok(0);
+    #[derive(Clone, Copy)]
+    enum TimeUpdate {
+        Omit,
+        Now,
+        Set(TimeSpec),
+    }
+
+    fn read_time_update(addr: UserAddr, index: usize) -> Result<TimeUpdate, Errno> {
+        let slot = addr
+            .checked_add(index.checked_mul(16).ok_or(Errno::EINVAL)?)
+            .ok_or(Errno::EFAULT)?;
+        let mut raw = [0u8; 16];
+        copy_from_user(slot, &mut raw)?;
+        let sec = i64::from_le_bytes(raw[..8].try_into().unwrap());
+        let nsec = i64::from_le_bytes(raw[8..].try_into().unwrap());
+        match nsec {
+            UTIME_NOW => Ok(TimeUpdate::Now),
+            UTIME_OMIT => Ok(TimeUpdate::Omit),
+            nsec if (0..1_000_000_000).contains(&nsec) => {
+                Ok(TimeUpdate::Set(TimeSpec { sec, nsec }))
+            }
+            _ => Err(Errno::EINVAL),
         }
+    }
+
+    fn resolve_time_update(update: TimeUpdate) -> Option<TimeSpec> {
+        match update {
+            TimeUpdate::Omit => None,
+            TimeUpdate::Now => Some(TimeSpec::now()),
+            TimeUpdate::Set(time) => Some(time),
+        }
+    }
+
+    fn read_utimens(times: usize) -> Result<(Option<TimeSpec>, Option<TimeSpec>), Errno> {
+        if times == 0 {
+            let now = TimeSpec::now();
+            return Ok((Some(now), Some(now)));
+        }
+        let addr = UserAddr::from_usize(times);
+        let atime = read_time_update(addr, 0)?;
+        let mtime = read_time_update(addr, 1)?;
+        Ok((resolve_time_update(atime), resolve_time_update(mtime)))
+    }
+
+    fn has_non_dir_ancestor(path: &str) -> bool {
+        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        if parts.len() <= 1 {
+            return false;
+        }
+        let mut prefix = String::new();
+        for part in &parts[..parts.len() - 1] {
+            prefix.push('/');
+            prefix.push_str(part);
+            match with_vfs(|vfs| (vfs.exists(&prefix), vfs.is_dir(&prefix))) {
+                Some((true, false)) => return true,
+                Some((true, true)) => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    pub fn utimensat_impl(args: &SyscallArgs) -> SyscallResult {
+        let path_addr = args.args[1];
+        let flags = args.args[3];
+        let path = if path_addr == 0 {
+            None
+        } else {
+            Some(read_user_cstring(UserAddr::from_usize(path_addr)).ok_or(Errno::EFAULT)?)
+        };
+        let (atime, mtime) = read_utimens(args.args[2])?;
+        let path = match path {
+            None => return fd::set_times_current(args.args[0], atime, mtime),
+            Some(path) if path.is_empty() => {
+                if flags & AT_EMPTY_PATH == 0 {
+                    return Err(Errno::ENOENT);
+                }
+                return fd::set_times_current(args.args[0], atime, mtime);
+            }
+            Some(path) => path,
+        };
         let canonical = resolve_at(args.args[0] as isize, &path)?;
         let exists = with_vfs(|vfs| vfs.exists(&canonical)).ok_or(Errno::ENOENT)?;
-        if exists { Ok(0) } else { Err(Errno::ENOENT) }
+        if !exists {
+            if has_non_dir_ancestor(&canonical) {
+                return Err(Errno::ENOTDIR);
+            }
+            return Err(Errno::ENOENT);
+        }
+        with_vfs(|vfs| vfs.set_times(&canonical, atime, mtime));
+        Ok(0)
     }
 
     pub fn faccessat_impl(args: &SyscallArgs) -> SyscallResult {
