@@ -18,6 +18,7 @@ mod address_space;
 mod frame;
 pub(crate) mod frame_lock;
 pub use address_space::AddressSpace;
+pub(crate) use address_space::PagingArch;
 pub use address_space::{PageTable, RootPageNumber};
 pub use frame::FrameTracker;
 

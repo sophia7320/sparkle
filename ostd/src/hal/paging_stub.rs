@@ -1,84 +1,46 @@
-//! Page-table stub for targets without a paging implementation yet.
+//! Paging backend stub for targets without a page-table implementation.
 
-use crate::mm::{PhysAddr, UserAddr, UserPerm};
+use crate::mm::{PagingArch, PhysAddr, UserPerm};
 
-/// Physical page number of a page table's root page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RootPageNumber(usize);
+pub(crate) struct Arch;
 
-impl RootPageNumber {
-    pub const fn from_phys(phys_addr: PhysAddr) -> Self {
-        Self(phys_addr.as_usize())
+impl PagingArch for Arch {
+    const SUPPORTED: bool = false;
+    const LEVELS: usize = 1;
+
+    fn is_table(_pte: u64) -> bool {
+        false
     }
 
-    pub const fn pfn(self) -> usize {
-        self.0
+    fn is_valid(_pte: u64) -> bool {
+        false
     }
 
-    pub const fn phys_addr(self) -> PhysAddr {
-        PhysAddr::from_usize(self.0)
+    fn is_user(_pte: u64) -> bool {
+        false
     }
-}
 
-/// Page-table stub.
-pub struct PageTable;
-
-impl PageTable {
-    pub fn new() -> Option<Self> {
+    fn table_phys(_pte: u64) -> Option<PhysAddr> {
         None
     }
 
-    pub fn root_number(&self) -> RootPageNumber {
-        RootPageNumber(0)
+    fn encode_table(_phys: PhysAddr) -> u64 {
+        0
     }
 
-    pub(crate) fn root_phys_addr(&self) -> PhysAddr {
-        PhysAddr::from_usize(0)
+    fn encode_leaf(_phys: PhysAddr, _perm: UserPerm) -> u64 {
+        0
     }
 
-    pub fn map_user_page(&mut self, _va: UserAddr, _perm: UserPerm) -> bool {
-        false
+    fn replace_perm(pte: u64, _perm: UserPerm) -> u64 {
+        pte
     }
 
-    pub fn set_user_page_perm(&mut self, _va: UserAddr, _perm: UserPerm) -> bool {
-        false
+    fn pte_perm(_pte: u64) -> UserPerm {
+        UserPerm::empty()
     }
 
-    pub fn unmap_user_page(&mut self, _va: UserAddr) -> bool {
-        false
-    }
-
-    pub fn resolve_cow(&mut self, _va: UserAddr) -> bool {
-        false
-    }
-
-    pub fn fork(&mut self) -> Option<Self> {
-        None
-    }
-
-    pub fn with_user_read<R>(
-        &self,
-        _addr: UserAddr,
-        _len: usize,
-        _f: impl FnOnce(&[&[u8]]) -> R,
-    ) -> Option<R> {
-        None
-    }
-
-    pub fn with_user_write<R>(
-        &self,
-        _addr: UserAddr,
-        _len: usize,
-        _f: impl FnOnce(&mut [&mut [u8]]) -> R,
-    ) -> Option<R> {
-        None
-    }
-
-    pub fn read_user(&self, _addr: UserAddr, _data: &mut [u8]) -> bool {
-        false
-    }
-
-    pub fn write_user(&self, _addr: UserAddr, _data: &[u8]) -> bool {
-        false
+    fn clear_write(pte: u64) -> u64 {
+        pte
     }
 }
