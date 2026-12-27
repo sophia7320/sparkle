@@ -806,9 +806,8 @@ mod sys_impl {
         } else {
             timeout.map(|ms| now.saturating_add(ms))
         };
-        let infos: Vec<Option<FileObject>> =
-            with_current_process(|proc| (0..nfds).map(|fd| proc.fds.get(fd)).collect())
-                .unwrap_or_else(|| (0..nfds).map(|_| None).collect());
+        let infos = with_current_process(|proc| proc.fds.snapshot(nfds))
+            .unwrap_or_else(|| vec![None; nfds]);
         let mut read_out = vec![0u64; words];
         let mut write_out = vec![0u64; words];
         let mut ready = 0usize;
@@ -873,37 +872,57 @@ mod sys_impl {
                 None => 0,
             }
         };
-        let mut entries = Vec::with_capacity(nfds);
-        let mut ready = 0isize;
+        let bytes = nfds.checked_mul(8).ok_or(Errno::EINVAL)?;
+        let mut raw_buf = Vec::new();
+        raw_buf
+            .try_reserve_exact(bytes)
+            .map_err(|_| Errno::ENOMEM)?;
+        raw_buf.resize(bytes, 0u8);
+        if bytes != 0 {
+            copy_from_user(fds_addr, &mut raw_buf)?;
+        }
+        let mut entries: Vec<(i32, u16)> = Vec::new();
+        entries.try_reserve_exact(nfds).map_err(|_| Errno::ENOMEM)?;
         for index in 0..nfds {
-            let mut raw = [0u8; 8];
-            let slot = fds_addr
-                .checked_add(index.checked_mul(8).ok_or(Errno::EINVAL)?)
-                .ok_or(Errno::EFAULT)?;
-            copy_from_user(slot, &mut raw)?;
-            let fd = i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
-            let events = u16::from_le_bytes([raw[4], raw[5]]);
-            let revents = if fd < 0 {
+            let offset = index * 8;
+            let fd = i32::from_le_bytes(raw_buf[offset..offset + 4].try_into().unwrap());
+            let events = u16::from_le_bytes(raw_buf[offset + 4..offset + 6].try_into().unwrap());
+            entries.push((fd, events));
+        }
+        let max_fd = entries
+            .iter()
+            .filter(|(fd, _)| *fd >= 0)
+            .map(|(fd, _)| (*fd as usize + 1).min(fd::MAX_FDS))
+            .max()
+            .unwrap_or(0);
+        let snapshot = if max_fd == 0 {
+            Vec::new()
+        } else {
+            with_current_process(|proc| proc.fds.snapshot(max_fd)).unwrap_or_default()
+        };
+        let mut ready = 0isize;
+        for (index, (fd, events)) in entries.iter().enumerate() {
+            let revents = if *fd < 0 {
                 0u16
             } else {
-                match fd::current_object(fd as usize) {
-                    Ok(object) => fd::poll_revents(&object, events),
-                    Err(_) => POLLNVAL,
+                match snapshot.get(*fd as usize).and_then(Option::as_ref) {
+                    Some(object) => fd::poll_revents(object, *events),
+                    None => POLLNVAL,
                 }
             };
-            raw[6..8].copy_from_slice(&revents.to_le_bytes());
+            let offset = index * 8;
+            raw_buf[offset + 6..offset + 8].copy_from_slice(&revents.to_le_bytes());
             if revents != 0 {
                 ready += 1;
             }
-            entries.push((slot, raw));
         }
         let expired = deadline_ms != 0 && now_ms >= deadline_ms;
         if ready > 0 || expired {
             if active {
                 crate::task::process::clear_poll_wait();
             }
-            for (slot, raw) in entries {
-                copy_to_user(slot, &raw)?;
+            if bytes != 0 {
+                copy_to_user(fds_addr, &raw_buf)?;
             }
             return Ok(ready);
         }

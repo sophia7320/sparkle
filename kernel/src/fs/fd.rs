@@ -710,6 +710,20 @@ impl FdTable {
             .map(|slot| slot.object.clone())
     }
 
+    /// Clones a prefix of fd slots under one slot-table lock for poll/select.
+    pub fn snapshot(&self, max: usize) -> Vec<Option<FileObject>> {
+        let slots = self.slots.lock();
+        let len = core::cmp::min(max, slots.len());
+        let mut out = Vec::with_capacity(max);
+        out.extend(
+            slots[..len]
+                .iter()
+                .map(|slot| slot.as_ref().map(|slot| slot.object.clone())),
+        );
+        out.resize_with(max, || None);
+        out
+    }
+
     fn set_slot(
         &self,
         fd: usize,
@@ -1049,14 +1063,6 @@ fn read_pipe(id: usize, addr: UserAddr, len: usize, nonblock: bool) -> SyscallRe
     use crate::fs::fs_impls::mem::PIPE_CAPACITY;
     let want = core::cmp::min(len, PIPE_CAPACITY);
     if want == 0 {
-        return Ok(0);
-    }
-    let poll = pipe_poll(id).ok_or(Errno::EBADF)?;
-    if !poll.readable {
-        if nonblock {
-            return Err(Errno::EAGAIN);
-        }
-        let _ = wait_pipe_read(id, addr, len);
         return Ok(0);
     }
     let count = if want <= 256 {

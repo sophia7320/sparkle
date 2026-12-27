@@ -2099,8 +2099,42 @@ fn notify_pipe_event() {
 }
 
 pub fn wake_pipe_writers(id: usize) {
-    wake_pipe_writers_inner(id);
-    notify_pipe_event();
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return;
+    };
+    let mut pids: Vec<usize> = Vec::new();
+    if let Some(pid) = state.procs.iter().find_map(|(&pid, proc)| {
+        if proc.state != ProcState::WaitingPipe {
+            return None;
+        }
+        let wait = proc.pending_pipe.as_ref()?;
+        (wait.write && wait.id == id).then_some(pid)
+    }) {
+        if let Some(proc) = find_proc_mut(state, pid) {
+            proc.state = ProcState::Runnable;
+            proc.pending_pipe = None;
+        }
+        pids.push(pid);
+    }
+    for (&pid, proc) in state.procs.iter_mut() {
+        if proc.state == ProcState::WaitingFutex && proc.futex_addr == crate::net::WAKE_ID {
+            proc.state = ProcState::Runnable;
+            proc.futex_addr = 0;
+            proc.futex_deadline_ms = 0;
+            proc.wake_grace = 4;
+            pids.push(pid);
+        }
+    }
+    for (&pid, proc) in state.procs.iter_mut() {
+        if proc.state == ProcState::WaitingPoll {
+            proc.state = ProcState::Runnable;
+            pids.push(pid);
+        }
+    }
+    for pid in pids {
+        state.enqueue(pid);
+    }
 }
 
 fn wake_pipe_writers_inner(id: usize) {
