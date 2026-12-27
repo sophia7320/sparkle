@@ -105,6 +105,8 @@ OFFICIAL_FULL_IMG := target/official-full-$(OFFICIAL_ARCH).img
 OFFICIAL_FULL_LOG := target/official-full-$(OFFICIAL_ARCH).log
 OFFICIAL_FULL_TIMEOUT ?= 300
 OFFICIAL_FULL_EXCLUDE ?= ltp
+JOBS ?= 4
+OFFICIAL_FULL_PORT_BASE ?= 5600
 ifeq ($(OFFICIAL_IMG_SOURCE),release)
 else
 ifeq ($(OFFICIAL_ARCH),loongarch64)
@@ -127,7 +129,7 @@ CARGO_VENDOR_ARGS := --config 'source.crates-io.replace-with="vendored-sources"'
 	run-riscv64 run-loongarch64 \
 	debug-riscv64 debug-loongarch64 gdb-riscv64 gdb-loongarch64 \
 	check-block check-block-rv check-block-la smoke-block smoke-block-rv smoke-block-la \
-	user-smoke user-smoke-la basic-smoke official-test official-image official-full official-full-image basic-la-build basic-rv-build clean
+	user-smoke user-smoke-la basic-smoke official-test official-image official-full official-full-run official-full-parallel official-full-image basic-la-build basic-rv-build clean
 
 all: kernel-rv kernel-la
 
@@ -391,7 +393,9 @@ official-full-image:
 	mkfs.ext4 -q -F -d $(OFFICIAL_FULL_ROOT) $(OFFICIAL_FULL_IMG)
 endif
 
-official-full: all official-full-image
+official-full: all official-full-image official-full-run
+
+official-full-run:
 	@rm -f $(OFFICIAL_FULL_LOG).status; \
 	( timeout --foreground $(OFFICIAL_FULL_TIMEOUT) $(OFFICIAL_QEMU) $(OFFICIAL_MACHINE) -kernel $(OFFICIAL_KERNEL) -m $(OFFICIAL_MEM) -nographic -smp $(OFFICIAL_SMP) $(OFFICIAL_BIOS) \
 		-drive file=$(OFFICIAL_FULL_IMG),if=none,format=raw,id=x0 \
@@ -407,6 +411,17 @@ official-full: all official-full-image
 		python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_FULL_LOG).json; \
 	fi
 	@if grep -Eq "kernel panic|cannot open shared object file|testcase .* fail|Invalid argument|end: fail" $(OFFICIAL_FULL_LOG); then echo "test failures detected" >&2; exit 1; fi
+
+official-full-parallel:
+	@python3 scripts/run_official_full_parallel.py \
+		--arch "$(OFFICIAL_ARCH)" \
+		--jobs "$(JOBS)" \
+		--suite "$(OFFICIAL_SUITE)" \
+		--release-img "$(OFFICIAL_RELEASE_IMG)" \
+		--exclude "$(OFFICIAL_FULL_EXCLUDE)" \
+		--timeout "$(OFFICIAL_FULL_TIMEOUT)" \
+		--port-base "$(OFFICIAL_FULL_PORT_BASE)" \
+		--groups "$(OFFICIAL_GROUP)"
 
 clean:
 	$(CARGO) clean
