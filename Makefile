@@ -353,7 +353,7 @@ official-test: all official-image
 		python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_LOG) | tee $(OFFICIAL_LOG).json; \
 		python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_LOG).json; \
 	fi
-	@if grep -Eq "testcase .* fail|Invalid argument|end: fail|kernel panic|cannot open shared object file" $(OFFICIAL_LOG); then echo "test failures detected" >&2; exit 1; fi
+	@if grep -Eq "testcase .* fail|^FAIL |[[:space:]]FAIL .*\[status|sigtimedwait failed|Invalid argument|end: fail|kernel panic|cannot open shared object file" $(OFFICIAL_LOG); then echo "test failures detected" >&2; exit 1; fi
 
 ifeq ($(OFFICIAL_IMG_SOURCE),release)
 official-full-image:
@@ -410,7 +410,7 @@ official-full-run:
 		python3 $(OFFICIAL_TEST_RUNNER) $(OFFICIAL_FULL_LOG) | tee $(OFFICIAL_FULL_LOG).json; \
 		python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); bad=[x["name"] for x in r if x["passed"] != x["all"]]; sys.exit(1 if bad else 0)' $(OFFICIAL_FULL_LOG).json; \
 	fi
-	@if grep -Eq "kernel panic|cannot open shared object file|testcase .* fail|Invalid argument|end: fail" $(OFFICIAL_FULL_LOG); then echo "test failures detected" >&2; exit 1; fi
+	@if grep -Eq "kernel panic|cannot open shared object file|testcase .* fail|^FAIL |[[:space:]]FAIL .*\[status|sigtimedwait failed|Invalid argument|end: fail" $(OFFICIAL_FULL_LOG); then echo "test failures detected" >&2; exit 1; fi
 
 official-full-parallel:
 	@python3 scripts/run_official_full_parallel.py \
