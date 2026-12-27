@@ -1,0 +1,93 @@
+# `kernel::task::api`
+
+源文件：`task/api.rs`。通过 `#[syscall_api] mod handlers` 生成 `pub enum Syscall`（45 个变体）与 `pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>`，并 `pub use handlers::*;` 导出全部处理函数（签名均为 `pub fn sys_*(args: &SyscallArgs) -> SyscallResult`）。
+
+## 处理函数清单
+
+| 编号 | 变体 / 处理函数 | 编号 | 变体 / 处理函数 |
+| --- | --- | --- | --- |
+| 93 | `Exit` / `sys_exit` | 94 | `ExitGroup` / `sys_exit_group` |
+| 96 | `SetTidAddress` / `sys_set_tid_address` | 99 | `SetRobustList` / `sys_set_robust_list` |
+| 101 | `Nanosleep` / `sys_nanosleep` | 113 | `ClockGettime` / `sys_clock_gettime` |
+| 114 | `ClockGetres` / `sys_clock_getres` | 115 | `ClockNanosleep` / `sys_clock_nanosleep` |
+| 118 | `SchedSetParam` / `sys_sched_setparam` | 119 | `SchedSetScheduler` / `sys_sched_setscheduler` |
+| 120 | `SchedGetScheduler` / `sys_sched_getscheduler` | 121 | `SchedGetParam` / `sys_sched_getparam` |
+| 122 | `SchedSetAffinity` / `sys_sched_setaffinity` | 123 | `SchedGetAffinity` / `sys_sched_getaffinity` |
+| 124 | `SchedYield` / `sys_sched_yield` | 125 | `SchedGetPriorityMax` / `sys_sched_get_priority_max` |
+| 126 | `SchedGetPriorityMin` / `sys_sched_get_priority_min` | 129 | `Kill` / `sys_kill` |
+| 130 | `Tkill` / `sys_tkill` | 131 | `Tgkill` / `sys_tgkill` |
+| 134 | `RtSigaction` / `sys_rt_sigaction` | 135 | `RtSigprocmask` / `sys_rt_sigprocmask` |
+| 139 | `RtSigreturn` / `sys_rt_sigreturn` | 143 | `SetReGid` / `sys_setregid` |
+| 144 | `SetGid` / `sys_setgid` | 145 | `SetReUid` / `sys_setreuid` |
+| 146 | `SetUid` / `sys_setuid` | 147 | `SetResUid` / `sys_setresuid` |
+| 149 | `SetResGid` / `sys_setresgid` | 153 | `Times` / `sys_times` |
+| 160 | `Uname` / `sys_uname` | 169 | `GetTimeOfDay` / `sys_gettimeofday` |
+| 172 | `GetPid` / `sys_getpid` | 173 | `GetPpid` / `sys_getppid` |
+| 174 | `GetUid` / `sys_getuid` | 175 | `GetEuid` / `sys_geteuid` |
+| 176 | `GetGid` / `sys_getgid` | 177 | `GetEgid` / `sys_getegid` |
+| 178 | `GetTid` / `sys_gettid` | 179 | `Sysinfo` / `sys_sysinfo` |
+| 220 | `Clone` / `sys_clone` | 221 | `Execve` / `sys_execve` |
+| 260 | `Wait4` / `sys_wait4` | 261 | `Prlimit64` / `sys_prlimit64` |
+| 278 | `GetRandom` / `sys_getrandom` | | |
+
+## 进程生命周期与标识
+
+- **`sys_getpid`**：返回 `process::current_pid()`（当前线程组 `tgid`；无当前进程 `EINVAL`）。
+- **`sys_gettid`**：返回 `process::current_tid()`（当前任务 `pid`；无当前进程 `EINVAL`）。
+- **`sys_getppid`**：返回 `process::current_ppid()`（无当前进程 `EINVAL`）。
+- **`sys_exit` / `sys_exit_group`**：均调用 `process::exit_current(args.args[0] as i32)`。当前 `exit_group` 不遍历/终止同 `tgid` 的其他线程，语义与单任务 `exit` 相同（见 `task/process.md`）。
+- **`sys_clone`**（`args[0]=flags,args[1]=new_sp,args[2]=parent_tid,args[3]=child_tid 或 tls,args[4]=tls 或 child_tid` 由 HAL 常量决定）：
+  - `new_sp = if args[1] == 0 { None } else { Some(UserAddr::from_usize(args[1])) }`；
+  - `child_tid = UserAddr::from_usize(args.args[crate::hal::CLONE_CHILD_TID_ARG])`（riscv64 下标 4，loongarch64 下标 3）；
+  - `tls = args.args[crate::hal::CLONE_TLS_ARG]`（riscv64 下标 3，loongarch64 下标 4）；
+  - 调用 `process::clone_current(args[0], new_sp, UserAddr(args[2]), child_tid, tls, None, &[])`。不传递路径/argv，因此仅 `CLONE_REPLACE` 位被置时该调用会因 `path=None` 返回 `EINVAL`（普通用户 `clone` 不置内部位）。
+- **`sys_execve`**（`args[0]=path,args[1]=argv,args[2]=envp 忽略`）：读取用户路径（`read_user_cstring`，失败 `EFAULT`）；读取用户 argv（`read_user_argv`，失败 `EFAULT`）；调用 `process::clone_current(CLONE_REPLACE, None, default, default, 0, Some(&path), &argv)`，成功替换当前镜像并返回 `0`，失败返回 `ENOENT`/`EINVAL`/`ENOEXEC`/`ENOMEM` 等（见 `task/process.md`）。
+- **`sys_wait4`**（`args[0]=pid as i32,args[1]=status_addr,args[2]=options as i32,args[3]=rusage 忽略`）：调用 `process::wait4_current(pid, UserAddr(args[1]), options as i32)`。
+- **`sys_set_tid_address`**（`args[0]=addr`）：调用 `process::set_tid_address(UserAddr(args[0]))`：保存当前进程 `clear_child_tid` 并返回当前 `pid`；无当前进程 `EINVAL`。
+- **`sys_set_robust_list`**：忽略参数返回 `Ok(0)`。
+- **`sys_kill`**（`args[0]=pid as i32,args[1]=sig as i32`）：`process::kill_pid(pid, sig)`（信号范围 0..=64；非零信号终止目标/线程；不投递处理函数）。
+- **`sys_tkill`**（`args[0]=pid,args[1]=sig`）：`process::kill_pid(args[0] as i32, args[1] as i32)`。
+- **`sys_tgkill`**（`args[0]=tgid 忽略,args[1]=pid,args[2]=sig`）：`process::kill_pid(args[1] as i32, args[2] as i32)`。
+- **`sys_sched_yield`**：`process::yield_current()`（置 `resched=true`，返回 0）。
+- **`sys_times`**（`args[0]=buf`）：若 `buf != 0` 向该地址写 32 字节全零；返回 `ostd::hal::current_time_ms() as isize`（毫秒，非 POSIX clock ticks；不填充真实 CPU 时间）；`buf` 复制失败返回 `EFAULT`。
+- **`sys_prlimit64`**（`args[0]=pid,args[1]=resource,args[2]=new_limit,args[3]=old_limit`）：若 `old_limit != 0`，向该地址写 16 字节：两个 `u64` LE 值均为 `1024`（固定 rlimit 表示）；返回 `Ok(0)`；不读取/修改新限制，均忽略 `pid/resource`。
+
+## 时间与随机
+
+- **`sys_gettimeofday`**（`args[0]=timeval,args[1]=timezone 忽略`）：`now = current_time_us()`；向 `args[0]` 写 16 字节：偏移 0 `u64 LE now/1_000_000`（秒），偏移 8 `u64 LE now%1_000_000`（微秒）；返回 `Ok(0)`；复制失败 `EFAULT`。
+- **`sys_clock_gettime`**（`args[0]=clockid 忽略,args[1]=timespec`）：`now = current_time_us()`；向 `args[1]` 写 16 字节：偏移 0 `u64 LE now/1_000_000`，偏移 8 `u64 LE (now%1_000_000)*1_000`（纳秒）；返回 `Ok(0)`；失败 `EFAULT`。
+- **`sys_clock_getres`**（`args[0]=clockid 忽略,args[1]=res`）：向 `args[1]` 写 16 字节：秒 0，纳秒 `1u64 LE`（偏移 8）；返回 `Ok(0)`；失败 `EFAULT`。
+- **`sys_clock_nanosleep`**（`args[0]=clockid,args[1]=flags,args[2]=request,args[3]=remain 忽略`）：`clockid` 必须为 `0` 或 `1` 否则 `EINVAL`；从 `args[2]` 读 16 字节（`sec: u64 LE`、`nsec: u64 LE`），读取失败 `EFAULT`；`nsec >= 1_000_000_000` → `EINVAL`；`requested_ms = sec.saturating_mul(1000).saturating_add(nsec.div_ceil(1_000_000))`；若 `flags & 1 != 0`（TIMER_ABSTIME）则 `ms = requested_ms.saturating_sub(current_time_ms())`，否则 `ms = requested_ms`；调用 `process::sleep_current(ms)`；返回 `Ok(0)`。不写回剩余时间，不校验 clockid 与 flags 组合。
+- **`sys_nanosleep`**（`args[0]=request,args[1]=remain 忽略`）：从 `args[0]` 读 16 字节（`u64 LE sec/nsec`），失败 `EFAULT`；`nsec >= 1e9` → `EINVAL`；`ms = sec.saturating_mul(1000).saturating_add(nsec.div_ceil(1_000_000))`；`process::sleep_current(ms)`；返回 `Ok(0)`；不写回剩余时间。
+- **`sys_getrandom`**（`args[0]=buf,args[1]=len,args[2]=flags 忽略`）：私有 `next_random_seed() -> u64`：
+  ```rust
+  static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(0x243f_6a88_85a3_08d3); // 私有
+  // state = counter.fetch_add(0x9e37_79b9_7f4a_7c15, Relaxed)
+  //       ^ (current_time_us() as u64).rotate_left(23) ^ 0x9e37_79b9_7f4a_7c15
+  // state ^= state >> 30; state = state.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+  // state ^= state >> 27; state = state.wrapping_mul(0x94d0_49bb_1331_11eb);
+  // return state ^ (state >> 31);
+  ```
+  随后以 `seed` 的 xorshift64（`<<13`, `>>7`, `<<17`）逐字节填充 256 字节块；循环向 `addr + offset`（`MemoryAddr::checked_add` 失败 `EFAULT`）`copy_to_user` `min(len-offset,256)` 字节；返回 `Ok(len as isize)`；`copy_to_user` 失败 `EFAULT`。伪随机，非硬件熵源。
+
+## 用户/组标识（固定值）
+
+以下处理函数均忽略参数并返回 `Ok(0)`，不保存任何凭据状态：`sys_getuid`、`sys_geteuid`、`sys_getgid`、`sys_getegid`、`sys_setuid`、`sys_setgid`、`sys_setreuid`、`sys_setregid`、`sys_setresuid`、`sys_setresgid`。
+
+## 信号占位
+
+- **`sys_rt_sigaction`**、**`sys_rt_sigprocmask`**、**`sys_rt_sigreturn`**：均忽略参数返回 `Ok(0)`。当前无信号动作表、信号屏蔽字、信号队列或用户信号帧恢复；`rt_sigreturn` 不会修改当前 `TrapFrame`。HAL 提供的 `encode_rt_sigframe`/`decode_rt_sigframe` 未被调用。
+
+## 系统信息与调度参数
+
+- **`sys_uname`**（`args[0]=buf`）：构造 `[0u8; 65*6]`，按 65 字节槽顺序写入字符串（不足补 0）：`"Linux"`、`"sparkle"`、`"6.0.0"`、`"sparkle"`、`ostd::hal::ARCH_NAME`（`"riscv64"` 或 `"loongarch64"`）、`"(none)"`；`copy_to_user` 失败 `EFAULT`；返回 `Ok(0)`。
+- **`sys_sysinfo`**（`args[0]=buf`）：构造 112 字节零缓冲：偏移 0 `u64 LE` 为 `current_time_ms()/1000`（uptime 秒）；偏移 32 `u64 LE` `256 * 1024 * 1024`（总内存字节固定 256 MiB）；偏移 40 `u64 LE` `128 * 1024 * 1024`（空闲固定 128 MiB）；偏移 80 `u16 LE` 为 `process_snapshot().len()`（进程数）；偏移 104 `u32 LE` 为 `1`；复制到 `args[0]`（失败 `EFAULT`）；返回 `Ok(0)`。
+- **`sys_sched_setparam` / `sys_sched_setscheduler` / `sys_sched_getscheduler` / `sys_sched_setaffinity`**：忽略参数返回 `Ok(0)`（无调度策略/亲和性状态）。
+- **`sys_sched_getparam`**（`args[0]=pid 忽略,args[1]=param`）：向 `args[1]` 写 4 字节零（`sched_param` 时间片 0）；返回 `Ok(0)`。
+- **`sys_sched_getaffinity`**（`args[0]=pid 忽略,args[1]=cpusetsize,args[2]=mask`）：`size = min(args[1], 128)`；`size == 0` → `EINVAL`；构造 `[0u8; 128]`，`mask[0] = 1`（CPU0）；复制前 `size` 字节到 `args[2]`（失败 `EFAULT`）；返回 `Ok(size as isize)`。
+- **`sys_sched_get_priority_max`**：忽略参数返回 `Ok(99)`；**`sys_sched_get_priority_min`**：返回 `Ok(1)`。
+
+## 当前限制与注意事项
+
+- 无凭据/权限检查；无信号投递、处理或恢复；无进程组/会话（`setsid` 由 `net/api.rs` 处理）；`times`/`sysinfo`/`uname` 返回固定或简化信息；`prlimit64` 读写固定 1024；`sched_*` 为占位。
+- 处理函数通过 `process` 模块和 `crate::mm::{copy_from_user, copy_to_user}` 访问用户内存；复制失败统一 `EFAULT`。

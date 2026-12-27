@@ -1,0 +1,146 @@
+# `kernel::syscall` 与系统调用宏
+
+源文件：`syscall/mod.rs`、`syscall/api.rs`、`syscall-macros/src/lib.rs`。
+
+## 重导出与接口类型
+
+```rust
+pub mod api;
+
+#[allow(unused_imports)]
+pub use sparkle_syscall_macros::syscall;
+pub use sparkle_syscall_macros::syscall_api;
+
+#[derive(Clone, Copy, Debug)]
+pub struct SyscallArgs {
+    pub args: [usize; 6],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(isize)]
+pub enum Errno {
+    EPERM = 1,
+    ENOENT = 2,
+    ESRCH = 3,
+    ENOEXEC = 8,
+    EBADF = 9,
+    ECHILD = 10,
+    EAGAIN = 11,
+    ENOMEM = 12,
+    EFAULT = 14,
+    EEXIST = 17,
+    ENOTDIR = 20,
+    EINVAL = 22,
+    EMFILE = 24,
+    ENOTTY = 25,
+    EPIPE = 32,
+    ERANGE = 34,
+    ENOSYS = 38,
+    ETIMEDOUT = 110,
+    EPROTONOSUPPORT = 93,
+    EOPNOTSUPP = 95,
+    EAFNOSUPPORT = 97,
+    EADDRINUSE = 98,
+    EADDRNOTAVAIL = 99,
+    ECONNRESET = 104,
+    EISCONN = 106,
+    ENOTCONN = 107,
+    ECONNREFUSED = 111,
+    EINPROGRESS = 115,
+    ENOTSOCK = 88,
+    EDESTADDRREQ = 89,
+    EMSGSIZE = 90,
+}
+
+impl Errno {
+    pub const fn as_isize(self) -> isize; // -(self as isize)
+}
+
+pub type SyscallResult = Result<isize, Errno>;
+```
+
+说明：`Errno` 的判别值与 Linux asm-generic 一致，`as_isize()` 返回负值供 ABI 使用；当前枚举只包含内核实际使用的错误号，未列出的错误号不可表达。
+
+## 系统调用处理函数契约
+
+全部处理函数签名为：
+
+```rust
+pub fn <handler>(args: &SyscallArgs) -> SyscallResult
+```
+
+`args.args` 对应寄存器 `a0..a5`，按小端/架构 ABI 解释。处理函数在当前进程 trap 现场已保存（`prepare_syscall` 完成）后调用；返回 `Ok(value)` 为成功返回值，`Err(err)` 由分派入口转换为 `err.as_isize()`。需要阻塞的处理函数通过进程状态（`WaitingPipe`/`WaitingChild`/`Sleeping`/`WaitingFutex`）与保存的 `TrapFrame` 协作等待，不返回内核阻塞循环；具体见各子系统与 `task/process.md`。
+
+## 字符串与参数读取辅助函数
+
+```rust
+pub fn read_user_cstring(addr: ostd::mm::UserAddr) -> Option<alloc::string::String>;
+pub fn read_user_argv(addr: ostd::mm::UserAddr) -> Option<alloc::vec::Vec<alloc::string::String>>;
+```
+
+- `read_user_cstring`：从 `addr` 起逐字节循环 `offset in 0..256usize`，每步 `addr.checked_add(offset)?`（`MemoryAddr`）并调用 `crate::mm::copy_from_user(va, &mut byte).ok()?`；遇到 `0` 字节则返回 `String::from_utf8(bytes).ok()`；达到 256 字节仍无 NUL 或任何拷贝失败返回 `None`。因此路径/字符串最长 255 字节，必须含 NUL，UTF-8 校验失败返回 `None`。
+- `read_user_argv`：`addr.as_usize() == 0` 返回 `Some(Vec::new())`；否则 `index in 0..32usize`，读取每个 8 字节用户指针（小端 `u64 as usize`）；`checked_add(index * 8)?`、`copy_from_user` 失败返回 `None`；指针为 0 返回已收集的 `Vec<String>`；每个非空指针经 `read_user_cstring` 读取，失败返回 `None`；32 个指针槽均非空（未遇 NULL）返回 `None`。最多读取 32 个指针槽，因此返回的字符串项最多 31 个。
+
+## 中央分派
+
+```rust
+pub fn dispatch(num: u16, args: &SyscallArgs) -> SyscallResult;
+pub extern "C" fn sparkle_syscall_dispatch(
+    num: usize,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+    a4: usize,
+    a5: usize,
+) -> isize;
+```
+
+- `dispatch` 顺序链式查询：`net::api::dispatch` → `fs::api::dispatch` → `mm::api::dispatch` → `task::api::dispatch` → `hal::api::dispatch` → `sync::api::dispatch` → `syscall::api::dispatch`；全部返回 `None` 时为 `Err(Errno::ENOSYS)`。`net` 前置拦截 `25/57/63/64/72/157/165/198/200..212/242`，其中 `25/57/63/64` 仅处理 net socket token fd，其余回落。
+- `sparkle_syscall_dispatch`：`#[unsafe(no_mangle)]`、`extern "C"`；把 `a0..a5` 放入 `SyscallArgs`；`u16::try_from(num)` 失败直接返回 `Errno::ENOSYS.as_isize()`；成功则 `Ok(v) => v`、`Err(e) => e.as_isize()`。trap 入口通过该 C-ABI 符号调用。
+
+## 宏契约（`sparkle-syscall-macros`）
+
+### `#[syscall_api]`
+
+```rust
+#[syscall_api]
+mod handlers { ... }
+```
+
+当前宏的实际解析规则（`syscall-macros/src/lib.rs`）：
+
+- 属性参数 `_attr` 被忽略；本仓库中所有调用均为无参数 `#[syscall_api]`，`kernel` 未使用 `ctx = ...` 等参数形式。
+- 被标注项必须是内联模块（`mod handlers { ... }` 或 `mod handlers {}`）；外部模块路径 `mod handlers;` 报错 `#[syscall_api] requires an inline module`。
+- 扫描模块内函数项，剥离函数上的 `#[syscall(...)]` 属性：解析 `#[syscall(Name, Num)]`，`Name` 为路径取最后一段标识符（syscall 变体名），`Num` 为 `u16` 字面量；一个函数上重复 `#[syscall]` 报错；同一模块内重复变体名报 `duplicate syscall name`，重复编号报 `duplicate syscall number`；其他函数属性原样保留。
+- 生成：
+  - 有处理函数时：`#[repr(u16)] #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Syscall { Name = Num, ... }`；
+  - 无处理函数时：`#[allow(dead_code)] #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Syscall {}`；
+  - 始终生成：
+    ```rust
+    #[allow(dead_code)]
+    pub fn dispatch(
+        num: u16,
+        args: &crate::syscall::SyscallArgs,
+    ) -> Option<crate::syscall::SyscallResult> {
+        let _ = args;
+        match num {
+            #num => Some(#handler(args)),
+            _ => None,
+        }
+    }
+    ```
+- 宏不检查处理函数签名/返回类型，也不生成 `ctx` 参数；处理函数必须可按 `#handler(args)` 调用并返回可包装为 `Option<Result<isize, Errno>>` 的类型。
+- 使用模式：子系统定义私有 `mod handlers { ... }` 后 `pub use handlers::*;`，将 `Syscall`、`dispatch` 及所有 `pub` 处理函数导出到 `api` 模块。`#[syscall]` 本身在宏展开外层被剥离；若单独出现在 `#[syscall_api]` 之外，`#[proc_macro_attribute] fn syscall` 返回编译错误 `#[syscall] must be used inside a #[syscall_api] module`。
+- 零成本：`dispatch` 展开为编译期 `match`，无静态表、无链接段、无运行时注册或查询。
+
+## `syscall::api`
+
+`syscall/api.rs` 通过 `#[syscall_api]` 注册 1 个处理函数：
+
+```rust
+#[syscall(Syslog, 116)]
+pub fn sys_syslog(args: &SyscallArgs) -> SyscallResult;
+```
+
+- 读取 `action = args.args[0]`：`3 | 4 => Ok(0)`；`10 => Ok(4096)`；`8 | 5 | 6 | 7 | 9 => Ok(0)`；其他返回 `Err(Errno::EINVAL)`。不执行实际 syslog 读写。
