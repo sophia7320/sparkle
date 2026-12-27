@@ -239,7 +239,7 @@
 
 - riscv64 的 glibc/musl 快速组（`basic`、`busybox`、`cyclictest`、`iperf`、`libcbench`、`lmbench`、`lua`、`netperf`）、`iozone` 与 `unixbench` 均在 `timeout 0` 下自然退出并通过，日志无告警；`musl libctest` 全部 217 项通过。
 - riscv64 `glibc libctest` 自然退出并执行全部 217 项，剩余 36 个基线/环境失败（glibc 语义差异、locale 数据缺失、动态 `pthread_cancel*` 缺 `libgcc_s.so.1`）；`setvbuf_unget` 通过。
-- loongarch64 在 `timeout 0` 下全部 20 组自然退出：glibc 9/10 组通过、musl 9/10 组通过；两侧 `libctest`、`iperf`、`libcbench`、`iozone`、`lmbench` 等内核相关项均已完成，无挂起、无 `missing trap context`、无 `Memory allocation failed`/`tempnam failed`/`Exec format error`/`No such device`。
+- loongarch64 在 `timeout 0` 下全部 22 组自然退出：glibc 10/11 组通过、musl 10/11 组通过；两侧 `unixbench`、`libctest`、`iperf`、`libcbench`、`iozone`、`lmbench` 等内核相关项均已完成，无挂起、无 `missing trap context`、无 `Memory allocation failed`/`tempnam failed`/`Exec format error`/`No such device`。
 - loongarch64 `glibc libctest` 剩余同类 36 个基线/环境失败（含上游静态 glibc `fwscanf`/`fgetwc_buffering` 缺陷）；`musl cyclictest` 因 rootfs musl libc 的 `sched_getparam`/`getscheduler`/`setscheduler` 返回 `-ENOSYS` 报调度参数错误，但进程自然退出且 hackbench 完成。
 - 以上测试均使用 `OFFICIAL_FULL_TIMEOUT=0`，不存在超时关机。
 
