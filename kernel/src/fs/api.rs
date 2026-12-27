@@ -153,6 +153,40 @@ mod handlers {
         super::fsync_impl(args)
     }
 
+    #[syscall(Readv, 65)]
+    pub fn sys_readv(args: &SyscallArgs) -> SyscallResult {
+        let fd = args.args[0];
+        let iov_addr = ostd::mm::UserAddr::from_usize(args.args[1]);
+        let count = args.args[2];
+        if count > 1024 {
+            return Err(Errno::EINVAL);
+        }
+        let mut total = 0isize;
+        for index in 0..count {
+            let mut raw = [0u8; 16];
+            let slot = ostd::mm::MemoryAddr::checked_add(
+                iov_addr,
+                index.checked_mul(16).ok_or(Errno::EINVAL)?,
+            )
+            .ok_or(Errno::EFAULT)?;
+            crate::mm::copy_from_user(slot, &mut raw)?;
+            let base = u64::from_le_bytes(raw[..8].try_into().unwrap()) as usize;
+            let len = u64::from_le_bytes(raw[8..].try_into().unwrap()) as usize;
+            if len == 0 {
+                continue;
+            }
+            let sub_args = SyscallArgs {
+                args: [fd, base, len, 0, 0, 0],
+            };
+            let read = super::read_impl(&sub_args)?;
+            total += read;
+            if read <= 0 || (read as usize) < len {
+                break;
+            }
+        }
+        Ok(total)
+    }
+
     #[syscall(Writev, 66)]
     pub fn sys_writev(args: &SyscallArgs) -> SyscallResult {
         let fd = args.args[0];
