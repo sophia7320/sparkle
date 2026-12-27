@@ -699,6 +699,9 @@ mod sys_impl {
             if except_ptr != 0 {
                 write_fdset(except_ptr, &vec![0u64; words], words)?;
             }
+            if ready > 0 {
+                let _ = crate::task::process::yield_current();
+            }
             return Ok(ready as isize);
         }
         if !active {
