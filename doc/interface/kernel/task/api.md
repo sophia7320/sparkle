@@ -1,6 +1,6 @@
 # `kernel::task::api`
 
-源文件：`task/api.rs`。通过 `#[syscall_api] mod handlers` 生成 `pub enum Syscall`（47 个变体）与 `pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>`，并 `pub use handlers::*;` 导出全部处理函数（签名均为 `pub fn sys_*(args: &SyscallArgs) -> SyscallResult`）。当前 master 共注册 47 个处理函数（含 `Getitimer`、`Setitimer`；`RtSigaction`/`RtSigprocmask`/`RtSigreturn` 为真实实现）。
+源文件：`task/api.rs`。通过 `#[syscall_api] mod handlers` 生成 `pub enum Syscall`（49 个变体）与 `pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>`，并 `pub use handlers::*;` 导出全部处理函数（签名均为 `pub fn sys_*(args: &SyscallArgs) -> SyscallResult`）。当前 master 共注册 49 个处理函数（含 `Getitimer`、`Setitimer`、`Setsid`、`Getrusage`；`RtSigaction`/`RtSigprocmask`/`RtSigreturn` 为真实实现）。
 
 ## 处理函数清单
 
@@ -28,6 +28,7 @@
 | 176 | `GetGid` / `sys_getgid` | 177 | `GetEgid` / `sys_getegid` |
 | 178 | `GetTid` / `sys_gettid` | 179 | `Sysinfo` / `sys_sysinfo` |
 | 220 | `Clone` / `sys_clone` | 221 | `Execve` / `sys_execve` |
+| 157 | `Setsid` / `sys_setsid` | 165 | `Getrusage` / `sys_getrusage` |
 | 260 | `Wait4` / `sys_wait4` | 261 | `Prlimit64` / `sys_prlimit64` |
 | 278 | `GetRandom` / `sys_getrandom` | | |
 
@@ -52,6 +53,8 @@
 - **`sys_sched_yield`**：`process::yield_current()`（置 `resched=true`，返回 0）。
 - **`sys_times`**（`args[0]=buf`）：若 `buf != 0` 向该地址写 32 字节全零；返回 `ostd::hal::current_time_ms() as isize`（毫秒，非 POSIX clock ticks；不填充真实 CPU 时间）；`buf` 复制失败返回 `EFAULT`。
 - **`sys_prlimit64`**（`args[0]=pid,args[1]=resource,args[2]=new_limit,args[3]=old_limit`）：若 `old_limit != 0`，向该地址写 16 字节：两个 `u64` LE 值均为 `1024`（固定 rlimit 表示）；返回 `Ok(0)`；不读取/修改新限制，均忽略 `pid/resource`。
+- **`sys_setsid`**（`args` 忽略）：返回 `process::current_pid_value().map(|pid| pid as isize).ok_or(Errno::ESRCH)`；不创建会话/进程组状态。
+- **`sys_getrusage`**（`args[0]=who` 忽略，`args[1]=usage_ptr`）：`usage_ptr == 0 → EFAULT`；向该用户地址写 144 字节全零 `rusage`（失败 `EFAULT`）；返回 `Ok(0)`。
 
 ## 信号处理
 
@@ -110,5 +113,5 @@
 
 ## 当前限制与注意事项
 
-- 无凭据/权限检查；无进程组/会话/作业控制（`setsid` 由 `net/api.rs` 处理）；`times`/`sysinfo`/`uname` 返回固定或简化信息；`prlimit64` 读写固定 1024；`sched_*` 为占位；`sigaltstack` 未注册；信号仅位图 pending（无排队）；`SA_RESTART` 未实现，阻塞系统调用被信号打断返回 `EINTR`；`execve` 保留 `sig_mask` 但清空处置表/pending/altstack/poll 状态。
+- 无凭据/权限检查；无进程组/会话/作业控制（`setsid` 由 `task/api.rs` 处理并返回当前 pid）；`times`/`sysinfo`/`uname` 返回固定或简化信息；`prlimit64` 读写固定 1024；`getrusage` 仅写全零；`sched_*` 为占位；`sigaltstack` 未注册；信号仅位图 pending（无排队）；`SA_RESTART` 未实现，阻塞系统调用被信号打断返回 `EINTR`；`execve` 保留 `sig_mask` 但清空处置表/pending/altstack/poll 状态。
 - 处理函数通过 `process` 模块和 `crate::mm::{copy_from_user, copy_to_user}` 访问用户内存；复制失败统一 `EFAULT`。

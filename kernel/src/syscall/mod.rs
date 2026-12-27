@@ -77,23 +77,25 @@ pub fn read_user_cstring(addr: ostd::mm::UserAddr) -> Option<alloc::string::Stri
     None
 }
 
-/// Reads a NULL-terminated user argv array into owned strings.
-pub fn read_user_argv(addr: ostd::mm::UserAddr) -> Option<alloc::vec::Vec<alloc::string::String>> {
+/// Reads a NULL-terminated user string array (`argv` or `envp`) into owned strings.
+pub fn read_user_string_array(
+    addr: ostd::mm::UserAddr,
+) -> Option<alloc::vec::Vec<alloc::string::String>> {
     use alloc::vec::Vec;
     use ostd::mm::MemoryAddr;
     if addr.as_usize() == 0 {
         return Some(Vec::new());
     }
-    let mut argv = Vec::new();
-    for index in 0..32usize {
+    let mut strings = Vec::new();
+    for index in 0..256usize {
         let mut raw = [0u8; 8];
         let slot = addr.checked_add(index * 8)?;
         crate::mm::copy_from_user(slot, &mut raw).ok()?;
         let pointer = u64::from_le_bytes(raw) as usize;
         if pointer == 0 {
-            return Some(argv);
+            return Some(strings);
         }
-        argv.push(read_user_cstring(ostd::mm::UserAddr::from_usize(pointer))?);
+        strings.push(read_user_cstring(ostd::mm::UserAddr::from_usize(pointer))?);
     }
     None
 }

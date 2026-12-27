@@ -73,6 +73,7 @@ mod handlers {
             args.args[crate::hal::CLONE_TLS_ARG],
             None,
             &[],
+            &[],
         )
     }
 
@@ -84,8 +85,14 @@ mod handlers {
             else {
                 return Err(Errno::EFAULT);
             };
-            let argv = crate::syscall::read_user_argv(ostd::mm::UserAddr::from_usize(args.args[1]))
-                .ok_or(Errno::EFAULT)?;
+            let argv = crate::syscall::read_user_string_array(ostd::mm::UserAddr::from_usize(
+                args.args[1],
+            ))
+            .ok_or(Errno::EFAULT)?;
+            let envp = crate::syscall::read_user_string_array(ostd::mm::UserAddr::from_usize(
+                args.args[2],
+            ))
+            .ok_or(Errno::EFAULT)?;
             crate::task::process::clone_current(
                 crate::task::process::CLONE_REPLACE,
                 None,
@@ -94,6 +101,7 @@ mod handlers {
                 0,
                 Some(&path),
                 &argv,
+                &envp,
             )
         }
     }
@@ -269,6 +277,36 @@ mod handlers {
     #[syscall(RtSigreturn, 139)]
     pub fn sys_rt_sigreturn(_args: &SyscallArgs) -> SyscallResult {
         crate::task::process::sigreturn_current()
+    }
+
+    #[syscall(RtSigtimedwait, 137)]
+    pub fn sys_rt_sigtimedwait(args: &SyscallArgs) -> SyscallResult {
+        if args.args[3] != 8 {
+            return Err(Errno::EINVAL);
+        }
+        let mut buf = [0u8; 8];
+        crate::mm::copy_from_user(ostd::mm::UserAddr::from_usize(args.args[0]), &mut buf)?;
+        let set = u64::from_le_bytes(buf);
+        let timeout_ms = if args.args[2] == 0 {
+            None
+        } else {
+            let mut ts = [0u8; 16];
+            crate::mm::copy_from_user(ostd::mm::UserAddr::from_usize(args.args[2]), &mut ts)?;
+            let sec = i64::from_le_bytes(ts[..8].try_into().unwrap());
+            let nsec = i64::from_le_bytes(ts[8..].try_into().unwrap());
+            if sec < 0 || nsec < 0 || nsec >= 1_000_000_000 {
+                return Err(Errno::EINVAL);
+            }
+            let ms = (sec as u64)
+                .saturating_mul(1000)
+                .saturating_add((nsec as u64).div_ceil(1_000_000));
+            Some(ms)
+        };
+        crate::task::process::sigtimedwait_current(
+            set,
+            ostd::mm::UserAddr::from_usize(args.args[1]),
+            timeout_ms,
+        )
     }
 
     fn read_timeval(raw: &[u8]) -> Result<u64, Errno> {

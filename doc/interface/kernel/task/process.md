@@ -4,12 +4,13 @@
 
 ## 全局状态与常量
 
-私有常量：`MMAP_BASE: UserAddr = 0x0000_0000_4000_0000`、`MAP_FIXED: usize = 0x10`、`MAP_ANONYMOUS: usize = 0x20`、`MAX_FDS: usize = 1024`。
+私有常量：`MMAP_BASE: UserAddr = 0x0000_0000_4000_0000`、`MAP_FIXED: usize = 0x10`、`MAP_ANONYMOUS: usize = 0x20`。fd 表上限 `MAX_FDS` 与描述结构位于 `fs::fd`（见 `../fs/fd.md`）。
 私有全局：`static TASK_MANAGER: spin::Lazy<Mutex<Option<TaskManager>>>`；`static TIMER_ARMED_DEADLINE: AtomicU64`（已装载 HAL 定时器的绝对微秒截止时间，`0` 表示未装载）。
 
 私有 clone 标志（crate 内常量）：
 
 ```rust
+const CLONE_FILES: usize = 0x400;
 const CLONE_VM: usize = 0x100;
 const CLONE_THREAD: usize = 0x1_0000;
 const CLONE_SETTLS: usize = 0x8_0000;
@@ -118,18 +119,6 @@ impl SharedSpace {
 ## 文件描述符与进程状态
 
 ```rust
-#[derive(Clone)]
-pub enum FdKind {
-    Stdin,
-    Stdout,
-    Stderr,
-    File { path: String, offset: usize, readable: bool, writable: bool },
-    Dir { path: String, offset: usize },
-    PipeRead(usize),
-    PipeWrite(usize),
-    Socket { read_id: usize, write_id: usize },
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ProcState {
     Runnable,
@@ -168,7 +157,7 @@ pub struct Process {
     pub cwd: String,
     pub comm: String,
     pub exe_path: String,
-    pub fds: Vec<Option<FdKind>>,
+    pub fds: FdTable,
     pub wait_pid: i32,
     pub wait_addr: UserAddr,
     pub pending_pipe: Option<PipeWait>,
@@ -191,27 +180,10 @@ pub struct Process {
 }
 ```
 
-- `FdKind` 的 `File` 以路径字符串标识文件（非 inode 句柄），`readable`/`writable` 由 `openat` 访问模式决定；`Socket` 在 `fs::api` 用作 socketpair 管道读写端（`read_id`/`write_id` 为 VFS 管道 id），在 `net::api` 用作网络 socket（`read_id=WAKE_ID`、`write_id` 为网络 token）。
+- `Process.fds: FdTable` 保存每进程 fd 槽表；槽对象为 `fs::fd::FileObject`，包括 `Stdin`/`Stdout`/`Stderr`、`File(Arc<FileDescription>)`、`Dir(Arc<FileDescription>)`、`PipeRead`/`PipeWrite`、`SocketPair` 与 `Socket(token)`。文件/目录槽共享打开文件描述（偏移/标志/脱链目标）；`CLONE_FILES` 共享同一 `FdTable` 槽表，默认 `fork` 复制槽位但共享描述。具体槽表/描述/关闭事件与 fd 操作契约见 [../fs/fd.md](../fs/fd.md)。
 - `ProcState`：`Runnable` 就绪；`WaitingChild` 等待子进程；`WaitingPipe` 阻塞于管道读/写；`Sleeping` 定时睡眠；`WaitingFutex` 阻塞于 futex 或网络阻塞重试（`futex_addr=net::WAKE_ID`）；`WaitingPoll` 阻塞于 `ppoll` 等待（`poll_active=true`）；`Zombie` 已退出待回收（非线程）；线程退出时直接移除不入僵尸表。
 - `SigAction`：`handler` 为用户函数地址/`SIG_DFL`/`SIG_IGN`；`flags` 当前识别 `SA_ONSTACK`、`SA_NODEFER`；`restorer` 仅保存/回传，不作为 trampoline 地址（固定使用 HAL 的 `SIGRETURN_TRAMPOLINE_VA`）；`mask` 为处理函数执行期间附加屏蔽位（bits 0..63 对应信号 1..64）。
-- `Process::new(pid, ppid, space, ctx, cwd)`（私有）：`tgid=pid`、`state=Runnable`、`exit_code=0`、`comm="init"`、`exe_path="/init"`、`fds=[Some(Stdin),Some(Stdout),Some(Stderr)]`、`wait_pid=0`、`wait_addr=default`、`pending_pipe=None`、`sleep_until_ms=0`、`futex_addr=0`、`futex_deadline_ms=0`、`poll_active=false`、`poll_deadline_ms=0`、`sig_actions=[SigAction::default();65]`、`sig_mask=0`、`sig_pending=0`、`altstack=SignalAltStack::default()`、`alarm_next_us=0`、`alarm_interval_us=0`、`clear_child_tid=default`、`resched=false`、`jump_to_user=false`、`priority=0`、`in_queue=false`。
-
-`Process` 公开方法：
-
-```rust
-pub fn alloc_fd(&mut self, kind: FdKind) -> Result<usize, Errno>;
-pub fn alloc_fd_from(&mut self, min: usize, kind: FdKind) -> Result<usize, Errno>;
-pub fn get_fd(&self, fd: usize) -> Option<&FdKind>;
-pub fn get_fd_mut(&mut self, fd: usize) -> Option<&mut FdKind>;
-pub fn close_fd(&mut self, fd: usize) -> bool;
-pub fn set_fd(&mut self, fd: usize, kind: FdKind) -> Result<(), Errno>;
-```
-
-- `alloc_fd`：优先填充 `fds` 中第一个 `None` 槽；无空槽时若 `fds.len() >= MAX_FDS`（1024）返回 `EMFILE`；`try_reserve(1)` 失败 `ENOMEM`；追加并返回新索引。
-- `alloc_fd_from(min, kind)`：`min >= MAX_FDS` → `EMFILE`；在 `[min, fds.len())` 找第一个空槽；否则 `index = max(min, fds.len())`，若 `index >= MAX_FDS` → `EMFILE`；预留并 `resize(index+1, None)`；设置 `index`；返回索引。
-- `get_fd`/`get_fd_mut`：越界或槽为空返回 `None`。
-- `close_fd`：槽存在为 `Some` 时置 `None` 并返回 `true`，否则 `false`。
-- `set_fd`：`fd >= MAX_FDS` → `EBADF`；必要时 `try_reserve` 后 `resize(fd+1, None)`（失败 `ENOMEM`）；写入 `Some(kind)`；返回 `Ok(())`。不检查目标槽是否已有 fd（直接覆盖）。
+- `Process::new(pid, ppid, space, ctx, cwd)`（私有）：`tgid=pid`、`state=Runnable`、`exit_code=0`、`comm="init"`、`exe_path="/init"`、`fds=FdTable::stdio()`（槽 0/1/2 为 `Stdin`/`Stdout`/`Stderr`）、`wait_pid=0`、`wait_addr=default`、`pending_pipe=None`、`sleep_until_ms=0`、`futex_addr=0`、`futex_deadline_ms=0`、`poll_active=false`、`poll_deadline_ms=0`、`sig_actions=[SigAction::default();65]`、`sig_mask=0`、`sig_pending=0`、`altstack=SignalAltStack::default()`、`alarm_next_us=0`、`alarm_interval_us=0`、`clear_child_tid=default`、`resched=false`、`jump_to_user=false`、`priority=0`、`in_queue=false`。
 
 ## 调度队列、任务管理器与定时器
 
@@ -243,7 +215,7 @@ pub struct ProcInfo {
   - `enqueue(&mut self, pid)`：仅当进程存在、`state == Runnable` 且 `!in_queue` 时置 `in_queue=true`，以 `(priority, next_seq, pid)` 入队，`next_seq` wrapping 递增。
   - `has_other_runnable(&self, pid) -> bool`：队列中存在 `entry.pid != pid` 且对应进程 `state == Runnable && in_queue` 的条目。
   - `dequeue_runnable(&mut self) -> Option<usize>`：弹出堆项、清对应 `proc.in_queue=false`、丢弃已删除 pid 的过期项，仅返回 `state == Runnable` 的 pid。
-- 私有 `ClosedEvents { wake_readers: Vec<usize>, wake_writers: Vec<usize> }`：收集终止进程关闭的管道/套接字端；`append(&mut self, other)` 合并，`wake(&mut self)` 在任务锁外依次调用 `wake_pipe_readers`/`wake_pipe_writers`。私有 `earliest_deadline_us(state) -> Option<u64>` 返回所有非 `Zombie` 进程的最近截止时间（微秒）：`alarm_next_us`（非 0）、`Sleeping` 的 `sleep_until_ms * 1000`、`WaitingFutex` 的 `futex_deadline_ms * 1000`、`WaitingPoll` 的 `poll_deadline_ms * 1000` 的最小值。
+- 关闭事件由 `fs::fd::CloseEvents`（字段 `wake_readers`/`wake_writers`/`net_tokens`）收集；`CloseEvents::record(&FileObject)` 记录槽对象产生的管道/网络唤醒，`append` 合并，`wake(&mut self)` 在释放任务表锁后唤醒管道读者/写者、清理无写者的 net socket 并调用 `net::wake_net()`（见 `../fs/fd.md`）。私有 `earliest_deadline_us(state) -> Option<u64>` 返回所有非 `Zombie` 进程的最近截止时间（微秒）：`alarm_next_us`（非 0）、`Sleeping` 的 `sleep_until_ms * 1000`、`WaitingFutex` 的 `futex_deadline_ms * 1000`、`WaitingPoll` 的 `poll_deadline_ms * 1000` 的最小值。
 - `pub fn rearm_timer()`：在锁外读取 `earliest_deadline_us`，与 `TIMER_ARMED_DEADLINE` 比较：有最早截止且（从未装载、早于当前装载、或当前装载已过期）时调用 `ostd::hal::set_next_timer_after_us(delta_us.max(1))` 并记录；无截止且此前已装载时调用 `ostd::hal::acknowledge_timer_interrupt()` 并清零。用于 supervisor timer 的一次性提前量调度。
 - 私有 `expire_timers_locked(state, now_us) -> bool`：遍历所有非 `Zombie` 进程：
   - `alarm_next_us != 0 && alarm_next_us <= now_us`：置 `sig_pending |= sig_bit(SIGALRM)`；若 `alarm_interval_us != 0`，下一触发 = `alarm_next_us + interval`（不晚于当前时间则重设为 `now_us + interval`），否则清 `alarm_next_us=0`。
@@ -283,7 +255,7 @@ pub fn handle_lazy_page_fault(va: UserAddr) -> bool;
 - 私有 `deliver_pending_locked(state, pid, frame, closed) -> bool`：从保存的 `proc.sig_pending` 选择最低位可投递信号（`deliverable = (sig_pending & !sig_mask) | (sig_pending & sig_bit(SIGKILL))`）；逐次循环处理：
   1. 进程不存在或 `Zombie` → `false`；无可投递信号 → `true`。
   2. `signo = deliverable.trailing_zeros() + 1`（1..=64）；取 `action = sig_actions[signo]`。
-  3. `signo == SIGKILL` 或（`action.handler == SIG_DFL && !default_ignored(signo)`）：调用私有 `force_kill_locked(state, pid, signo)`（置 `Zombie`、`exit_code=128+(sig&0x7f)`、关闭fd、唤醒等待父进程、通知 `SIGCHLD` 等；线程立即移除），合并 `ClosedEvents`，返回 `false`。
+  3. `signo == SIGKILL` 或（`action.handler == SIG_DFL && !default_ignored(signo)`）：调用私有 `force_kill_locked(state, pid, signo)`（置 `Zombie`、`exit_code=128+(sig&0x7f)`、若 fd 表非共享则排空并记录关闭事件、唤醒等待父进程、通知 `SIGCHLD` 等；线程立即移除），合并 `CloseEvents`，返回 `false`。
   4. `fatal = matches!(signo, 4 | 7 | 8 | 11)`（SIGILL/SIGBUS/SIGFPE/SIGSEGV）。若 `!fatal && (handler == SIG_IGN || (handler == SIG_DFL && default_ignored(signo)))`：清除该 pending 位并继续循环（忽略）。
   5. 取进程 `space`（`SharedSpace::share`；缺失则 `force_kill_locked(..., SIGSEGV)` 并返回 `false`）；锁外/持有任务锁读取 `sig_mask`、`altstack` 与 `action`。
   6. 栈选择：`use_alt = action.flags & SA_ONSTACK != 0 && altstack.flags == 0 && altstack.size != 0`；`base_sp = if use_alt { altstack.sp.saturating_add(altstack.size) } else { frame.sp().as_usize() }`；`frame_addr = (base_sp.checked_sub(RT_SIGFRAME_SIZE)?) & !0xf`；`uc_addr = frame_addr + RT_SIGFRAME_UC_OFFSET`；任一溢出触发 `force_kill_locked(SIGSEGV)` 并返回 `false`。
@@ -352,9 +324,9 @@ pub fn clone_current(
   - `child_ctx = parent_ctx.fork_child(new_sp)`（`a0` 清零；`new_sp` 为 `Some` 时替换子 `sp`）；若 `CLONE_SETTLS` 且 `tls` 设置则 `child_ctx.set_tls(tls)`。
   - `CLONE_PARENT_SETTID` 且 `parent_tid != 0`：向 `parent_space.write_user(parent_tid, &(child_pid as i32).to_le_bytes())`（错误忽略）。
   - `CLONE_CHILD_SETTID` 且 `child_tid != 0`：向 `child_space.write_user(child_tid, &(child_pid as i32).to_le_bytes())`（错误忽略）。
-  - `state.next_pid += 1`；构造子 `Process`：`pid=child_pid`、`tgid= if CLONE_THREAD { parent.tgid } else { child_pid }`、`ppid=parent.pid`、`state=Runnable`、`space=Some(child_space)`、`ctx=Some(child_ctx)`、克隆 `cwd`/`comm`/`exe_path`/`fds`（`Vec<Option<FdKind>>` 深克隆 `FdKind` 值）、`wait_pid=0`、`wait_addr=default`、`pending_pipe=None`、`sleep_until_ms=0`、futex 字段 0、`poll_active=false`、`poll_deadline_ms=0`、`sig_actions=parent.sig_actions`、`sig_mask=parent.sig_mask`、`sig_pending=0`、`altstack=parent.altstack`、`alarm_next_us=0`、`alarm_interval_us=0`、`clear_child_tid = if CLONE_CHILD_CLEARTID { child_tid } else { default }`、`resched=false`、`jump_to_user=false`、`priority=parent.priority`、`in_queue=false`。
+  - `state.next_pid += 1`；构造子 `Process`：`pid=child_pid`、`tgid= if CLONE_THREAD { parent.tgid } else { child_pid }`、`ppid=parent.pid`、`state=Runnable`、`space=Some(child_space)`、`ctx=Some(child_ctx)`、克隆 `cwd`/`comm`/`exe_path`；`fds = if flags & CLONE_FILES != 0 { parent.fds.share() } else { parent.fds.fork_clone() }`、`wait_pid=0`、`wait_addr=default`、`pending_pipe=None`、`sleep_until_ms=0`、futex 字段 0、`poll_active=false`、`poll_deadline_ms=0`、`sig_actions=parent.sig_actions`、`sig_mask=parent.sig_mask`、`sig_pending=0`、`altstack=parent.altstack`、`alarm_next_us=0`、`alarm_interval_us=0`、`clear_child_tid = if CLONE_CHILD_CLEARTID { child_tid } else { default }`、`resched=false`、`jump_to_user=false`、`priority=parent.priority`、`in_queue=false`。
   - 插入子进程到 `procs`；`enqueue(child_pid)`；置父 `resched=true`；返回 `Ok(child_pid as isize)`。
-  - 注意：`CLONE_THREAD` 当前仅共享 `tgid` 与（配合 `CLONE_VM`）地址空间；fd 表按值克隆而非共享，未实现 `CLONE_FILES`/`CLONE_FS`/`CLONE_SIGHAND`/线程组退出等语义；`CLONE_PARENT_SETTID`/`CLONE_CHILD_SETTID` 写入失败被忽略；子进程初始 `exit_code=0`、`comm` 继承父 `comm`；子进程继承信号处置表、屏蔽字与 altstack，pending 清零、timer 不继承。
+  - 注意：`CLONE_THREAD` 当前仅共享 `tgid` 与（配合 `CLONE_VM`）地址空间；`CLONE_FILES` 共享同一 `FdTable`（`parent.fds.share()`），未置位时 `fork_clone()` 复制槽表但槽内 `FileObject` 共享 `FileDescription`/管道/网络 token；未实现 `CLONE_FS`/`CLONE_SIGHAND`/线程组退出等语义；`CLONE_PARENT_SETTID`/`CLONE_CHILD_SETTID` 写入失败被忽略；子进程初始 `exit_code=0`、`comm` 继承父 `comm`；子进程继承信号处置表、屏蔽字与 altstack，pending 清零、timer 不继承。
 - 私有 `execve_current(path, argv) -> SyscallResult`：
   1. 当前 `cwd`（无当前进程回退 `"/"`）；`canonical = normalize(&cwd, path)`；`load_path = resolve_exec_path(&canonical)`：私有 `resolve_exec_path` 对 `"/proc/self/exe"` 返回当前进程 `exe_path`，否则返回原路径；用于 BusyBox ash 在 `execve` 返回 `ENOEXEC` 时重执行 `/proc/self/exe`。
   2. `args: Vec<String> = argv.to_vec()`；`bytes = with_vfs(|vfs| vfs.read_file(&load_path)).flatten().ok_or(ENOENT)?`。
@@ -377,21 +349,21 @@ pub fn kill_pid(pid: i32, sig: i32) -> SyscallResult;
   - 有子进程但无僵尸且 `options & 1 != 0`（`WNOHANG`）：`Ok(0)` 不阻塞。
   - 否则置当前进程 `state=WaitingChild`、`wait_pid=pid`、`wait_addr=status_addr`，返回 `Ok(0)`（随后 `finish_syscall` 因非 Runnable 切换走；信号会打断为 `EINTR`）。
   - `pid == 0` 按当前条件不匹配任何子进程，返回 `ECHILD`。
-- `exit_current(code)`：锁任务表；当前进程：`is_thread = tgid != pid`；若 `clear_child_tid != 0` 收集 `(space.share(), clear_child_tid)` 并清该字段；置 `state=Zombie`、`exit_code = code & 0xff`、`in_queue=false`、`pending_pipe=None`；非线程时排空 `fds`：`PipeWrite(id)` 与 `Socket{write_id:id}` 收集到 `closed_pipes`，`PipeRead(id)` 与 `Socket{read_id:id}` 收集到 `closed_reads`；记录 `parent_pid = ppid`。
+- `exit_current(code)`：锁任务表；当前进程：`is_thread = tgid != pid`；若 `clear_child_tid != 0` 收集 `(space.share(), clear_child_tid)` 并清该字段；置 `state=Zombie`、`exit_code = code & 0xff`、`in_queue=false`、`pending_pipe=None`；`shared = shares_fd_table(state, current)`（存在其他非 `Zombie` 且 `fds.same` 的进程）；仅当 `!shared` 时 `for object in proc.fds.drain() { closed.record(&object); }`；记录 `parent_pid = ppid`。
   - 若 `parent_pid != 0 && !is_thread`：若父进程为 `WaitingChild` 且 `(wait_pid == -1 || wait_pid == current as i32)`：写 `wait_status(code)` 到父 `wait_addr`（若非 0，失败忽略）；设置父 `ctx` 返回 `current as isize`；父 `state=Runnable`、清 `wait_pid=0`、`wait_addr=default`、`woke_parent=true`；若 `woke_parent` 则从 `procs` 移除当前进程并 `enqueue(parent_pid)`；随后调用私有 `notify_parent_sigchld(state, parent_pid)`：若父进程 `sig_actions[SIGCHLD].handler` 既非 `SIG_DFL` 也非 `SIG_IGN`，则置父 `sig_pending |= sig_bit(SIGCHLD)`，若未被屏蔽且 `interrupt_blocked_proc(parent)` 成功则入队父进程。
-  - 释放锁后：对 `closed_pipes` 调用 `wake_pipe_readers`，对 `closed_reads` 调用 `wake_pipe_writers`；若存在 `clear_child_tid`：向该地址写 4 字节 `0i32`（经对应 `space.write_user`，失败忽略）并 `futex_wake_addr(addr, usize::MAX)`。
+  - 释放锁后：`closed.wake()` 唤醒管道读者/写者、清理无写者的 net socket 并调用 `net::wake_net()`；若存在 `clear_child_tid`：向该地址写 4 字节 `0i32`（经对应 `space.write_user`，失败忽略）并 `futex_wake_addr(addr, usize::MAX)`。
   - 若 `is_thread`：重新锁任务表从 `procs` 移除当前 pid。返回 `Ok(0)`。非线程且父进程未等待时保持 `Zombie` 供 `wait4` 回收；无父进程（`ppid==0`）也保留僵尸项，调度器无就绪任务时可能以 `exit(0)` 结束。
 - `kill_pid(pid, sig)`：信号范围校验 `(0..=64).contains(&sig)`，否则 `EINVAL`；锁任务表（未初始化 `ESRCH`）：
-  - `pid == 0`：目标为当前进程；`pid > 0`：目标为 `pid as usize`；`pid == -1`：对除当前进程外所有非 `Zombie` 进程调用 `kill_pid_locked`（收集管道/读端），释放锁后统一唤醒读写等待者，返回 `Ok(0)`（注意该分支未在调用前检查 `sig == 0`，但 `kill_pid_locked` 对 `sig == 0` 直接返回空事件）；`pid < -1`：`ESRCH`。
+  - `pid == 0`：目标为当前进程；`pid > 0`：目标为 `pid as usize`；`pid == -1`：对除当前进程外所有非 `Zombie` 进程调用 `kill_pid_locked` 并以 `closed.append` 合并 `CloseEvents`，释放锁后调用 `closed.wake()`，返回 `Ok(0)`（注意该分支未在调用前检查 `sig == 0`，但 `kill_pid_locked` 对 `sig == 0` 直接返回空事件）；`pid < -1`：`ESRCH`。
   - 其他目标不在 `procs` → `ESRCH`；目标存在且 `sig == 0` → `Ok(0)`（仅存在性探测，不改变状态）。
-  - 其余 `kill_pid_locked(state,target,sig)` 后释放锁，按返回的 `ClosedEvents` 调用 `wake`（管道等待者），返回 `Ok(0)`。
-  - 私有 `kill_pid_locked(state,pid,sig) -> ClosedEvents`：
+  - 其余 `kill_pid_locked(state,target,sig)` 后释放锁，按返回的 `CloseEvents` 调用 `wake`（管道/net 等待者），返回 `Ok(0)`。
+- 私有 `kill_pid_locked(state,pid,sig) -> CloseEvents`：
     - `sig == 0` 或目标不存在/`Zombie`：返回空。
     - `action = proc.sig_actions[sig]`；`ignore = action.handler == SIG_IGN || (action.handler == SIG_DFL && default_ignored(sig))`。
     - 若 `sig == SIGKILL` 或（`action.handler == SIG_DFL && !default_ignored(sig)`）：调用 `force_kill_locked(state,pid,sig)`。
     - 若 `ignore`：若 `handler == SIG_IGN` 清除 pending 中该信号位；返回空。
     - 否则置 `proc.sig_pending |= sig_bit(sig)`；若该信号未被 `sig_mask` 屏蔽且进程当前非 `Runnable`，调用 `interrupt_blocked_proc(proc)`，成功则 `enqueue(pid)`（使其返回 `EINTR`）。
-  - 私有 `force_kill_locked(state,pid,sig) -> ClosedEvents`（非信号处理终止路径）：目标不存在/`Zombie` 返回空；`is_thread = tgid != pid`；置 `state=Zombie`、`exit_code = 128 + (sig & 0x7f)`、`in_queue=false`、`pending_pipe=None`；非线程排空 fds 收集管道/读端；若为线程立即从 `procs` 移除并返回；非线程时若父进程 `WaitingChild` 且匹配 `wait_pid`：写 `wait_status`、设置父 `ctx` 返回 `pid`、父 `Runnable`、清等待字段并移除当前 pid、入队父；无论父是否等待均调用 `notify_parent_sigchld(state, parent_pid)`。
+  - 私有 `force_kill_locked(state,pid,sig) -> CloseEvents`（非信号处理终止路径）：目标不存在/`Zombie` 返回空；`shared = shares_fd_table(state,pid)`；`is_thread = tgid != pid`；置 `state=Zombie`、`exit_code = 128 + (sig & 0x7f)`、`in_queue=false`、`pending_pipe=None`；仅当 `!shared` 时对 `proc.fds.drain()` 的每个对象 `closed.record(&object)`；若为线程立即从 `procs` 移除并返回 `closed`；非线程时若父进程 `WaitingChild` 且匹配 `wait_pid`：写 `wait_status`、设置父 `ctx` 返回 `pid`、父 `Runnable`、清等待字段并移除当前 pid、入队父；无论父是否等待均调用 `notify_parent_sigchld(state, parent_pid)`；返回 `closed`。
   - 信号当前无排队队列（每信号仅 1 pending 位）；无 `SA_RESTART`/自动重启、无 `sigaltstack` 系统调用、无停止/继续作业控制（`SIGSTOP` 默认动作按 `force_kill_locked` 处理，`SIGKILL` 强制）；`sig_mask` 与 pending 合并为 64 位（信号 1..=64）。
 
 ## 管道、socketpair 等待与唤醒
@@ -401,16 +373,17 @@ pub fn has_pipe_writer(id: usize) -> bool;
 pub fn wait_pipe_read(id: usize, addr: UserAddr, len: usize) -> bool;
 pub fn has_pipe_reader(id: usize) -> bool;
 pub fn wait_pipe_write(id: usize) -> bool;
+pub fn wake_poll_waiters();
 pub fn wake_pipe_writers(id: usize);
 pub fn wake_pipe_readers(id: usize);
 ```
 
-- `has_pipe_writer(id)`：锁任务表，扫描非 `Zombie` 进程的 fd：任一 `FdKind::PipeWrite(id)` 或 `FdKind::Socket{write_id:id,..}` 即真。`has_pipe_reader(id)` 对称检查 `PipeRead(id)` 或 `Socket{read_id:id,..}`。
+- `has_pipe_writer(id)`：锁任务表，扫描非 `Zombie` 进程的 `proc.fds.has_writer(id)`：匹配 `FileObject::PipeWrite(id)`、`SocketPair { write_id == id }` 或 `Socket(token == id)` 即真。`has_pipe_reader(id)` 扫描 `proc.fds.has_reader(id)`：匹配 `PipeRead(id)` 或 `SocketPair { read_id == id }`（`Socket(token)` 不匹配 reader）。
 - `wait_pipe_read(id, addr, len) -> bool`：先检查 `has_pipe_writer(id)`，无写端返回 `false`（不改状态）；锁任务表，取当前进程，置 `state=WaitingPipe`、`pending_pipe=Some(PipeWait{id,addr,len,write:false})`；返回 `true`。
 - `wait_pipe_write(id) -> bool`：先检查 `has_pipe_reader(id)`，无读端返回 `false`（调用者据此返回 `EPIPE`）；锁任务表，取当前进程，置 `state=WaitingPipe`、`pending_pipe=Some(PipeWait{id,addr:default(),len:0,write:true})`；若存在保存的 `ctx`，调用 `ctx.rewind_sepc(4)`（使系统调用在唤醒后重新执行）；返回 `true`。
 - 私有 `wake_pipe_writers_inner(id)`：锁任务表查找首个 `state==WaitingPipe` 且 `pending_pipe.write && pending_pipe.id == id` 的进程 pid；释放锁后重新加锁，置该进程 `state=Runnable`、`pending_pipe=None`、`enqueue`；不写返回值（写 syscall 已在 `wait_pipe_write` 时回退 sepc，由重试完成）。
 - 私有 `wake_pipe_readers_inner(id)`：循环处理：锁任务表查找首个 `state==WaitingPipe` 且 `pending_pipe.write == false && pending_pipe.id == id` 的进程，记录 `(pid, addr, len)`；无则返回；释放锁，`count = min(len, 4096)`；`with_vfs(|vfs| { let mut buf=vec![0;count]; let read=vfs.pipe_read(id,&mut buf)?; buf.truncate(read); Some(buf) })`：VFS 失败/未安装 `None` → 返回；`eof = data.is_empty() && !has_pipe_writer(id)`；若 `data.is_empty() && !eof`（有写端但暂无数据）→ 返回；锁任务表取 `procs[pid]`（缺失返回）：若 `!eof`，使用 `proc.space.write_user(addr, &data)` 写入并设置 `proc.ctx` 返回 `data.len()`（写成功）或 `EFAULT.as_isize()`（失败）；若 `eof`，设置 `ctx` 返回 0；置 `state=Runnable`、`pending_pipe=None`、`enqueue(pid)`；释放锁；若 `!data.is_empty()` 调 `wake_pipe_writers(id)`（腾出管道空间）；继续循环唤醒下一个读者。
-- 公开 `wake_pipe_writers(id)`/`wake_pipe_readers(id)` 分别执行对应的 `_inner` 后调用私有 `notify_pipe_event()`：`notify_pipe_event()` 先 `wake_poll_waiters()`（锁任务表把全部 `ProcState::WaitingPoll` 进程置 `Runnable` 并入队），再 `crate::net::wake_net()`（唤醒网络等待的 `WaitingFutex` 任务）。因此关闭管道端点/读写管道也会使 `ppoll`/`pselect6` 等待者重新检查就绪。
+- 公开 `wake_pipe_writers(id)`/`wake_pipe_readers(id)` 分别执行对应的 `_inner` 后调用私有 `notify_pipe_event()`：`notify_pipe_event()` 先调用 `wake_poll_waiters()`（锁任务表把全部 `ProcState::WaitingPoll` 进程置 `Runnable` 并入队），再调用 `crate::net::wake_net()`（唤醒 `WaitingFutex + WAKE_ID` 并再次调用 `wake_poll_waiters()`）。因此关闭管道端点/读写管道也会使 `ppoll`/`pselect6` 等待者重新检查就绪。`wake_poll_waiters()` 为公开函数：锁任务表收集全部 `WaitingPoll` 进程，逐个置 `Runnable` 并 `enqueue`；无任务管理器时直接返回；不修改 `ctx`。
 - 等待者被唤醒后的 `ctx` 已保存返回值和原 sepc（读 syscall 已推进 4 字节；`read_wait` 写等待通过 `wait_pipe_write` 回退 4 字节后重跑）；由调度器恢复。
 
 ## 定时睡眠、futex 与 poll 等待状态
@@ -425,6 +398,7 @@ pub fn futex_requeue(
     wake_count: usize,
     requeue_count: usize,
 ) -> SyscallResult;
+pub fn block_retry_until(deadline_ms: u64) -> SyscallResult;
 pub fn yield_current() -> SyscallResult;
 
 pub fn poll_wait_active() -> bool;
@@ -438,6 +412,7 @@ pub fn block_waiting_poll() -> bool;
 - `futex_wait(addr, expected, timeout_ms)`：当前进程读取用户地址 `addr` 的 4 字节 LE `u32`（`space.read_user`；无当前进程/无 `space`/读取失败统一 `EFAULT`）；值不等于 `expected` 返回 `EAGAIN`；`timeout_ms == Some(0)` 返回 `ETIMEDOUT`；`deadline = timeout_ms.map(|ms| current_time_ms().saturating_add(ms)).unwrap_or(0)`；锁任务表取当前进程，置 `state=WaitingFutex`、`futex_addr=addr.as_usize()`、`futex_deadline_ms=deadline`，设 `ctx` 返回 0；返回 `Ok(0)`。超时由 `expire_timers_locked` 在 deadline 到达时设 `ETIMEDOUT`；被信号打断时 `interrupt_blocked_proc` 设 `EINTR`。
 - 私有 `futex_wake_addr(addr: usize, count: usize) -> SyscallResult`：锁任务表，取所有 `state==WaitingFutex && futex_addr==addr` 的 pid（`BTreeMap` 遍历顺序），`take(count)`；对每个：记录 `net_wait = proc.futex_addr == crate::net::WAKE_ID`；置 `Runnable`、清 `futex_addr=0`、`futex_deadline_ms=0`；仅当 `!net_wait` 时设 `ctx` 返回 0（网络等待者通过回退 sepc 重跑 syscall，不覆盖返回值）；`enqueue`；返回 `Ok(woken as isize)`。`futex_wake(addr,count)` 转发。
 - `futex_requeue(addr, new_addr, wake_count, requeue_count)`：锁任务表，取所有 `state==WaitingFutex && futex_addr==addr` 的 pid 列表；`wake_n = min(wake_count, len)`，对前 `wake_n` 个置 `Runnable`、清 futex 字段、ctx 返回 0、`enqueue`；剩余列表取 `mute_n = min(requeue_count, remaining)`，对前 `mute_n` 个仅更新 `futex_addr = new_addr`（保持 `WaitingFutex` 与原 deadline）；返回 `Ok((wake_n + mute_n) as isize)`。不比较用户内存（`FUTEX_CMP_REQUEUE` 的期望值比较未实现）。
+- `block_retry_until(deadline_ms)`：若 `current_pid_value().is_none()` 返回 `EINVAL`；`with_current_process` 将当前进程置 `state=WaitingFutex`、`futex_addr=crate::net::WAKE_ID`、`futex_deadline_ms=deadline_ms`，若保存 `ctx` 则 `ctx.rewind_sepc(4)`（唤醒后重新执行 syscall）；返回 `Ok(0)`；`deadline_ms == 0` 表示无超时。被 `net::api::block_retry`、`fs::api::pselect6_impl` 调用；由 `wake_net`/`futex_wake` 或 timer 唤醒。
 - `yield_current()`：`with_current_process(|p| p.resched = true)`；返回 `Ok(0)`（无当前进程也返回 `Ok(0)`）。
 - `poll_wait_active()`：当前进程 `poll_active`（无当前进程 `false`）；`poll_wait_deadline_ms()`：当前进程 `poll_deadline_ms`（`0` 表示无限等；无当前进程 `0`）；`begin_poll_wait(deadline_ms)`：设置当前进程 `poll_active=true`、`poll_deadline_ms=deadline_ms`；`clear_poll_wait()`：清 `poll_active=false`、`poll_deadline_ms=0`。
 - `block_waiting_poll()`：锁任务表取当前进程，置 `state=WaitingPoll`，若存在 `ctx` 调 `ctx.rewind_sepc(4)`（使 `ppoll` 唤醒后重新执行）；成功返回 `true`，无任务/当前进程返回 `false`。`ppoll` 与 `pselect6` 共用 `poll_active`/`poll_deadline_ms`；`ppoll` 使用 `WaitingPoll`（可被 `notify_pipe_event` 的 `wake_poll_waiters` 或 timer 唤醒），`pselect6` 使用 `block_retry_until` 的 `WaitingFutex + WAKE_ID`（由 `wake_net`/pipe event 调用 `net::wake_net` 或 timer 唤醒）。
@@ -476,14 +451,14 @@ pub fn mprotect_current(addr: UserAddr, len: usize, prot: usize) -> SyscallResul
 ```
 
 - `brk_current(addr)`：`with_current_process(|proc| { let space = proc.space.as_ref().ok_or(EFAULT)?; space.brk(addr).map(|brk| brk.as_usize() as isize) }).unwrap_or(Err(EINVAL))`：无当前进程 `EINVAL`；当前进程无 `space` `EFAULT`；`space.brk` 错误透传；成功返回新/当前 brk 地址。
-- `mmap_current(addr,len,prot,flags,fd,offset)`：锁定任务表取当前进程 `space.share()`；决定 `file_path`：若 `flags & MAP_ANONYMOUS != 0` 为 `None`；否则 `fd < 0` → `EBADF`；`proc.get_fd(fd as usize)` 必须为 `FdKind::File{path,..}`，否则 `EBADF`；取 `path.clone()`；释放任务锁。若 `file_path = Some(path)`：`with_vfs(|vfs| vfs.read_file(&path)).flatten()`：`Some(data)` 作为 `file_data`；`None` 时若 `!with_vfs(|vfs| vfs.exists(&path)).unwrap_or(false)`（路径已不存在）则 `file_data = None`（源码注释：`shortcut: unlinked open file mmap falls back to zero pages until inode refs`）；否则返回 `ENOENT`（路径仍存在但读取失败）。匿名时为 `None`。调用 `space.mmap(addr,len,prot,flags,file_data.as_deref(),offset)`。无当前进程/无 state/无当前进程项返回 `EINVAL`；当前进程无 `space` 返回 `EFAULT`。
+- `mmap_current(addr,len,prot,flags,fd,offset)`：锁定任务表取当前进程 `space.share()` 与 `file_desc: Option<Arc<FileDescription>>`：`flags & MAP_ANONYMOUS != 0` 为 `None`；否则 `fd < 0` 返回 `EBADF`；`proc.fds.get(fd as usize)` 仅接受 `Some(FileObject::File(desc))`，其他返回 `EBADF`；释放任务锁。随后在锁外：`file_data = match file_desc { Some(desc) => Some(desc.mmap_data()?), None => None }`（`mmap_data` 对路径文件使用 VFS `read_file`，缺失返回 `ENOENT`；对脱链描述返回共享保留数据拷贝）；调用 `space.mmap(addr,len,prot,flags,file_data.as_deref(),offset)`。无任务状态/当前进程项/无当前进程返回 `EINVAL`；当前进程无 `space` 返回 `EFAULT`。
 - `munmap_current(addr,len)`：`with_current_process(|proc| { let space = proc.space.as_ref().ok_or(EFAULT)?; space.munmap(addr,len) }).ok_or(EINVAL)?`；无当前进程 `EINVAL`；当前进程无 `space` `EFAULT`。
 - `mprotect_current(addr,len,prot)`：`perm = UserPerm::from_bits_truncate(prot as u8)`；`with_current_process(|proc| { let space = proc.space.as_ref().ok_or(EFAULT)?; space.mprotect(addr,len,perm) }).ok_or(EINVAL)?`；无当前进程 `EINVAL`；当前进程无 `space` `EFAULT`。
 
 ## 锁与所有权不变量汇总
 
-- 进程状态与 fd 表只通过 `TASK_MANAGER` 互斥锁访问；`SharedSpace` 的 `mm` 与 `space` 互斥锁按 `mm -> space` 获取，且持有 `space` 时调用 `AddressSpace::with_user_*` 会在闭包期间额外持有 `ostd` 页帧锁。定时器中断路径 `handle_timer_interrupt`/`finish_syscall` 在释放 `TASK_MANAGER` 锁后调用 `ClosedEvents::wake`、`busy_wait_ms` 与 `rearm_timer`（`rearm_timer` 自己短暂加锁读取最早截止）。
+- 进程状态与 fd 槽表通过 `TASK_MANAGER` 互斥锁访问（`with_current_process` 内访问 `proc.fds` 时形成 `TASK_MANAGER -> FdTable.slots`）；`SharedSpace` 的 `mm` 与 `space` 互斥锁按 `mm -> space` 获取，且持有 `space` 时调用 `AddressSpace::with_user_*` 会在闭包期间额外持有 `ostd` 页帧锁。定时器中断路径 `handle_timer_interrupt`/`finish_syscall` 在释放 `TASK_MANAGER` 锁后调用 `CloseEvents::wake`、`busy_wait_ms` 与 `rearm_timer`（`rearm_timer` 自己短暂加锁读取最早截止）。
 - `SharedSpace` 以 `Arc` 在 `Process.space`、本地临时 `share()` 变量间共享；`fork` 生成独立 `AddressSpace` 与克隆的 `MmState`；`CLONE_VM` 线程共享同一 `SharedSpace` 及 `MmState`。
 - `Process.ctx` 保存最近一次 syscall/定时抢占时的完整 `TrapFrame`；阻塞路径通过修改 `ctx` 的寄存器返回值或回退 `sepc` 表达唤醒结果与 syscall 重试；信号投递通过修改当前 `frame` 并复制回 `proc.ctx` 保存处理函数现场；`finish_syscall`/`handle_timer_interrupt` 在切换时将其复制到 `*frame`。
-- `Process` 的 `fds: Vec<Option<FdKind>>` 按值克隆：`fork`/`clone` 子进程获得独立 fd 表与偏移副本，管道/网络端通过引用计数式管道 id/token + 全表扫描 `has_pipe_writer`/`has_pipe_reader` 判定存活；关闭时未检查其他进程副本（由全表扫描判定）。
-- 调度器可由 supervisor timer 中断抢占用户态（`handle_timer_interrupt`），也可由事件/阻塞路径切换；无 SMP、无内核抢占；无 `CLONE_FILES`/`CLONE_SIGHAND`、无信号排队、无 `sigaltstack` syscall、无作业停止/继续状态。`sig_pending` 为单 64 位位图（每信号仅记一次）；`SIGCHLD` 仅在父进程显式设置非默认/非忽略处理器时置位；`SIGALRM` 由 `ITIMER_REAL` 驱动。
+- `Process.fds: FdTable` 的槽表由 `Arc<Mutex<Vec<Option<FileObject>>>>` 承载：`fork_clone()` 复制槽位并共享槽内 `FileObject`（`File`/`Dir` 共享 `FileDescription`，管道/网络 id/token 共享）；`CLONE_FILES` 使用 `share()` 共享同一槽表；`FdTable::same` 以 `Arc::ptr_eq` 判断共享。`shares_fd_table(state,pid)` 扫描其他非 `Zombie` 进程是否存在同一 `FdTable`；`exit_current`/`force_kill_locked` 仅在无共享表时排空槽表并把旧对象记录到 `CloseEvents`，随后在任务锁外 `wake()`；共享表中仍有存活使用者时退出/被杀进程不关闭其槽。管道/网络端存活由 `has_pipe_writer`/`has_pipe_reader` 经 `FdTable::has_writer`/`has_reader` 全表扫描判定。
+- 调度器可由 supervisor timer 中断抢占用户态（`handle_timer_interrupt`），也可由事件/阻塞路径切换；无 SMP、无内核抢占；`CLONE_FILES` 已实现（共享 `FdTable`），无 `CLONE_FS`/`CLONE_SIGHAND`、无信号排队、无 `sigaltstack` syscall、无作业停止/继续状态。`sig_pending` 为单 64 位位图（每信号仅记一次）；`SIGCHLD` 仅在父进程显式设置非默认/非忽略处理器时置位；`SIGALRM` 由 `ITIMER_REAL` 驱动。

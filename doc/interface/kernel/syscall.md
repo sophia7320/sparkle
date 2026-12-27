@@ -97,8 +97,8 @@ pub extern "C" fn sparkle_syscall_dispatch(
 ) -> isize;
 ```
 
-- `dispatch` 顺序链式查询：`net::api::dispatch` → `fs::api::dispatch` → `mm::api::dispatch` → `task::api::dispatch` → `hal::api::dispatch` → `sync::api::dispatch` → `syscall::api::dispatch`；全部返回 `None` 时为 `Err(Errno::ENOSYS)`。`net` 前置拦截 `25/57/63/64/72/157/165/198/200..212/242`，其中 `25/57/63/64` 仅处理 net socket token fd，其余回落。
-- `sparkle_syscall_dispatch`：`#[unsafe(no_mangle)]`、`extern "C"`；把 `a0..a5` 放入 `SyscallArgs`；`u16::try_from(num)` 失败直接返回 `Errno::ENOSYS.as_isize()`；成功则 `Ok(v) => v`、`Err(e) => e.as_isize()`。trap 入口通过该 C-ABI 符号调用。
+- `dispatch` 顺序链式查询：`fs::api::dispatch` → `net::api::dispatch` → `mm::api::dispatch` → `task::api::dispatch` → `hal::api::dispatch` → `sync::api::dispatch` → `syscall::api::dispatch`；全部返回 `None` 时为 `Err(Errno::ENOSYS)`。`fs::api` 处理 39 个编号（含 fd 操作与 `pselect6`/`ppoll`），`net::api` 仅处理 15 个 socket 编号 `{198,200..212,242}`，`task::api` 处理 `setsid`(157)/`getrusage`(165)；各子系统编号互不重复，`net::api` 不再拦截 fd 操作。
+- `sparkle_syscall_dispatch`：`#[unsafe(no_mangle)]`、`extern "C"`；把 `a0..a5` 放入 `SyscallArgs`；`u16::try_from(num)` 失败直接返回 `Errno::ENOSYS.as_isize()`；成功则 `Ok(v) => v`、`Err(e) => e.as_isize()`。trap 入口通过该 C-ABI 符号调用。`fs::api` 先于其余子系统查询，`net::api` 仅分派 socket 编号；`fd` 槽表与打开文件描述操作由 `fs::fd` 提供服务（见 `fs/fd.md`）。
 
 ## 宏契约（`sparkle-syscall-macros`）
 
