@@ -9,7 +9,7 @@
 ```rust
 pub const PAGE_SIZE: usize = ax_memory_addr::PAGE_SIZE_4K; // 4096
 
-/// 物理帧池大小（MiB），由编译期环境变量 SPARKLE_FRAME_POOL_MB 配置（默认 128）。
+/// 物理帧池大小（MiB），由编译期环境变量 SPARKLE_FRAME_POOL_MB 配置（默认 256）。
 pub const FRAME_POOL_MB: usize = ...;
 /// 物理帧池大小（字节）。
 pub const FRAME_POOL_BYTES: usize = FRAME_POOL_MB * 1024 * 1024;
@@ -85,7 +85,7 @@ pub fn decode_rt_sigframe(
 
 ## 信号帧数据结构
 
-源码：`ostd/src/hal/signal.rs`。架构无关，用于 `encode_rt_sigframe`/`decode_rt_sigframe` 的参数与返回值。
+源码：`ostd/src/hal/signal.rs`。架构无关，用于 `encode_rt_sigframe`/`decode_rt_sigframe` 的参数与返回值；两个架构的编码器均把 `SignalInfo` 写入 `siginfo_t`：`signo`/`errno`/`code` 位于偏移 0/4/8，`pid` 位于偏移 16（`u32 LE`，对应 `si_pid`）。
 
 ```rust
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,6 +93,7 @@ pub struct SignalInfo {
     pub signo: i32, // si_signo
     pub errno: i32, // si_errno
     pub code: i32,  // si_code
+    pub pid: u32,   // si_pid（发送方 tgid）
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -164,6 +165,7 @@ pub fn stval(&self) -> UserAddr;
 - `is_timer_interrupt`：时钟中断 trap。
 - `syscall_number`/`syscall_args`：取系统调用号与 6 个参数（`a0`..`a5`）；`set_syscall_return` 写入 `a0`。
 - `syscall_arg`/`set_syscall_arg`：按索引 0..6 访问参数寄存器，越界返回 `None`/`false`。
+- 信号编码使用 `SignalInfo { signo, errno, code, pid }`，`pid` 写入 `siginfo_t` 偏移 16（`si_pid`）。
 - `reg`/`set_reg`：访问 32 个通用寄存器；`reg(0)` 返回 0 槽内容，`set_reg(0, _)` 恒返回 `false`（不修改零寄存器/保留槽），索引越界返回 `None`/`false`。
 - `sp`/`set_sp`、`ra`/`set_ra`：读写保存的用户栈指针与返回地址；`set_sepc` 替换用户 PC（`sepc`/`era`）。
 - `set_user_interrupts_enabled`：设置返回用户态后的中断使能位（riscv64 `sstatus.SPIE`，loongarch64 `prmd.PIE`）。

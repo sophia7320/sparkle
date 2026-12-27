@@ -11,7 +11,7 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 
 ## 路线图
 
-当前阶段目标与子里程碑见 `ROADMAP.md`：完善官方测试流程与全量并行验证，修复 `basic`/`libctest`/`unixbench` 的失败项并推进其余测试集。
+当前阶段目标与子里程碑见 `ROADMAP.md`：收敛官方测试流程中 `libctest` 的套件/环境残留项与 `unixbench` 慢速超时问题，继续推进其余测试集覆盖；已完成的兼容性补齐与里程碑见 `ROADMAP.md`。
 
 ## 架构约束
 
@@ -51,8 +51,8 @@ sparkle 是一个用 Rust 编写的类 Linux 操作系统，面向操作系统�
 - 内核输出测试结果后必须主动关机（riscv64 通过 SBI SRST，loongarch64 通过 ACPI GED S5），使 QEMU 进程退出。
 - 评测 clone 仓库时会过滤所有隐藏文件与目录；构建不得依赖 `.cargo` 等隐藏目录，如确需使用需改名并在 Makefile 中处理。
 - 构建期间禁止在线下载依赖，禁止提交二进制第三方库；第三方库必须以源码形式随仓库提交。
-- 当前内核支持 riscv64 与 loongarch64 启动、用户态执行、多级页表与 trap、supervisor timer 中断与用户态定时抢占、需求分页匿名 `mmap`、线程共享地址空间与生命周期、信号（`SigAction`/屏蔽字/pending/altstack、`rt_sig*`、`rt_sigframe`/trampoline、`SIGSEGV`/`SIGCHLD`/`SIGALRM`）、`ITIMER_REAL`（`getitimer`/`setitimer`）与阻塞等待 `EINTR`、共享 `FileDescription`/`FdTable`/`FileObject` 的 fd 层与解除链接文件快照保留、`ppoll`/`pselect6` 就绪与超时、loopback IPv4/IPv6 TCP/UDP（`iperf` 6/6）、内存/进程/VFS 系统调用及内嵌 `/init` 测试驱动；`virtio-net` 仅实现设备探测、特性协商与队列基础，尚未接入网络栈。官方测试流程由 `official-test`/`official-full`/`official-full-parallel` 覆盖，当前通过 `busybox`、`lua`、`libcbench`、`iperf`、`iozone`、`netperf`、`lmbench`、`cyclictest`；未通过 `basic`（`test_pipe` 输出交错）、`libctest`（`rt_sigtimedwait` 未注册返回 `ENOSYS`，`wait4` 状态位域不完整）、`unixbench`（`execl` envp 处理触发 `EFAULT`，`-icount` 下 300 秒超时发生在 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前）；loongarch64 静态 glibc 的 `fwscanf` 受上游 glibc 缺陷影响。
-- 已知限制：单 hart，无 SMP 与内核抢占；信号无排队、无 `sigaltstack` 系统调用/`SA_RESTART`/`rt_sigtimedwait`、无作业停止/继续控制；解除链接保留是路径键控的内存快照而非真实 inode 引用（无硬链接/nlink 共享）；文件写入只保存在内存 overlay，不回写块设备；`execve` 忽略 envp，环境固定为 `PATH=...`（`ARCH_NAME` 经 auxv `AT_PLATFORM` 提供）；`wait4` 状态仅写 `exit_code << 8` 四字节。
+- 当前内核支持 riscv64 与 loongarch64 启动、用户态执行、多级页表与 trap、supervisor timer 中断与用户态定时抢占、需求分页匿名 `mmap`（单次上限 `FRAME_POOL_BYTES/8`、跳过内核 identity VA、退出空间延迟释放）、线程共享地址空间与生命周期、信号（`SigAction` 线程组广播/屏蔽字/pending/`sig_codes`/`sig_pids`/altstack、`rt_sig*`、`rt_sigtimedwait`、`rt_sigframe`/trampoline、`SIGSEGV`/`SIGCHLD`/`SIGALRM`、致命信号终止线程组）、robust futex 退出处理、`RLIMIT_NOFILE`/`prlimit64`、`ITIMER_REAL`（`getitimer`/`setitimer`）与阻塞等待 `EINTR`、共享 `FileDescription`/`FdSlot`/`FdTable`/`FileObject` fd 层（`FD_CLOEXEC`、`fcntl` FD/FL flags、`O_CLOEXEC`/`O_NONBLOCK`、`utimensat`/时间戳、`readv`/`writev`）与解除链接文件快照保留、`ppoll`/`pselect6` 就绪与超时、`/dev/shm`、EXT4 overlay（`ld-musl-*` 解释器映射、`/dev/cpu_dma_latency`）、loopback IPv4/IPv6 TCP/UDP（`iperf` 6/6）、内存/进程/VFS 系统调用及内嵌 `/init` 测试驱动；`virtio-net` 仅实现设备探测、特性协商与队列基础，尚未接入网络栈。官方测试流程由 `official-test`/`official-full`/`official-full-parallel` 覆盖（并行 runner 按套件隔离工作目录/日志）；riscv64 的 glibc 与 musl 快速组自然通过，loongarch64 `busybox` 通过；`libctest` 残留 glibc/locale/libgcc 环境项及 musl robust 构建 `ENOSYS`；`unixbench` 在 `-icount` 下 300 秒超时位于 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前；loongarch64 静态 glibc 的 `fwscanf` 受上游 glibc 缺陷影响。
+- 已知限制：单 hart，无 SMP 与内核抢占；信号为单 pending 位无排队、无 `sigaltstack` 系统调用/`SA_RESTART`/`sigwaitinfo`、无作业停止/继续控制；解除链接保留是路径键控的内存快照而非真实 inode 引用（无硬链接/nlink 共享）；文件写入只保存在内存 overlay，不回写块设备；`execve` 使用传入 `envp`（为空时默认 `PATH=...`，`ARCH_NAME` 经 auxv `AT_PLATFORM` 提供）；`wait4` 状态仅写 `exit_code << 8` 四字节；`prlimit64` 仅 `RLIMIT_NOFILE` 约束 fd 分配；`mlock`/`munlock`/`munlockall` 恒成功、`mlockall`/`mlock2` 仅校验 flags；robust list 最多遍历 128 项且仅置 `FUTEX_OWNER_DIED`。
 
 ## 目录结构
 

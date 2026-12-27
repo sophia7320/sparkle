@@ -254,6 +254,16 @@ mod handlers {
         Ok(0)
     }
 
+    #[syscall(RtSigsuspend, 133)]
+    pub fn sys_rt_sigsuspend(args: &SyscallArgs) -> SyscallResult {
+        if args.args[1] != 8 {
+            return Err(Errno::EINVAL);
+        }
+        let mut buf = [0u8; 8];
+        crate::mm::copy_from_user(ostd::mm::UserAddr::from_usize(args.args[0]), &mut buf)?;
+        crate::task::process::sigsuspend_current(u64::from_le_bytes(buf))
+    }
+
     #[syscall(RtSigprocmask, 135)]
     pub fn sys_rt_sigprocmask(args: &SyscallArgs) -> SyscallResult {
         let how = args.args[0];

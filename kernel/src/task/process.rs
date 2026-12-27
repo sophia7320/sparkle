@@ -663,6 +663,8 @@ pub struct Process {
     pub sigwait_set: u64,
     pub sigwait_info: UserAddr,
     pub sigwait_deadline_ms: u64,
+    pub sigsuspend_saved: u64,
+    pub sigsuspend_active: bool,
     pub sig_actions: [SigAction; 65],
     pub sig_mask: u64,
     pub sig_pending: u64,
@@ -674,6 +676,8 @@ pub struct Process {
     pub clear_child_tid: UserAddr,
     pub resched: bool,
     pub suppress_resched: bool,
+    /// Remaining syscalls allowed to run without auto-fairness reschedule after a futex wake.
+    pub wake_grace: u32,
     pub jump_to_user: bool,
     pub priority: i32,
     pub in_queue: bool,
@@ -706,6 +710,8 @@ impl Process {
             sigwait_set: 0,
             sigwait_info: UserAddr::default(),
             sigwait_deadline_ms: 0,
+            sigsuspend_saved: 0,
+            sigsuspend_active: false,
             sig_actions: [SigAction::default(); 65],
             sig_mask: 0,
             sig_pending: 0,
@@ -717,6 +723,7 @@ impl Process {
             clear_child_tid: UserAddr::default(),
             resched: false,
             suppress_resched: false,
+            wake_grace: 0,
             jump_to_user: false,
             priority: 0,
             in_queue: false,
@@ -844,17 +851,17 @@ impl TaskManager {
         })
     }
 
-    fn dequeue_runnable(&mut self) -> Option<usize> {
+    fn dequeue_runnable(&mut self) -> usize {
         while let Some(entry) = self.queue.pop() {
             let Some(proc) = self.procs.get_mut(&entry.pid) else {
                 continue;
             };
             proc.in_queue = false;
             if proc.state == ProcState::Runnable {
-                return Some(entry.pid);
+                return entry.pid;
             }
         }
-        None
+        usize::MAX
     }
 }
 
@@ -898,8 +905,7 @@ pub fn rearm_timer() {
                 }
                 let deliverable = (proc.sig_pending & !proc.sig_mask) != 0
                     || proc.sig_pending & sig_bit(SIGKILL) != 0;
-                (deliverable || proc.tgid != proc.pid)
-                    .then(|| now.saturating_add(SCHED_TIMESLICE_US))
+                deliverable.then(|| now.saturating_add(SCHED_TIMESLICE_US))
             });
             match (deadline, tick) {
                 (Some(deadline), Some(tick)) => Some(deadline.min(tick)),
@@ -936,7 +942,11 @@ fn interrupt_blocked_proc(proc: &mut Process) -> bool {
             true
         }
         ProcState::WaitingFutex => {
-            if proc.futex_addr == crate::net::WAKE_ID {
+            if proc.sigsuspend_active {
+                if let Some(ctx) = proc.ctx.as_mut() {
+                    ctx.set_syscall_return(Errno::EINTR.as_isize());
+                }
+            } else if proc.futex_addr == crate::net::WAKE_ID {
                 if let Some(ctx) = proc.ctx.as_mut() {
                     ctx.advance_sepc(4);
                     ctx.set_syscall_return(Errno::EINTR.as_isize());
@@ -1114,6 +1124,14 @@ fn deliver_pending_locked(
                 return true;
             }
             let signo = (deliverable.trailing_zeros() + 1) as i32;
+            let mask = if proc.sigsuspend_active {
+                let old = proc.sigsuspend_saved;
+                proc.sigsuspend_active = false;
+                proc.sig_mask = old;
+                old
+            } else {
+                proc.sig_mask
+            };
             let action = proc.sig_actions[signo as usize];
             if signo == SIGKILL || (action.handler == SIG_DFL && !default_ignored(signo)) {
                 let events = force_kill_locked(state, pid, signo);
@@ -1136,7 +1154,7 @@ fn deliver_pending_locked(
             (
                 signo,
                 action,
-                proc.sig_mask,
+                mask,
                 proc.altstack,
                 space,
                 proc.sig_codes[signo as usize],
@@ -1261,20 +1279,25 @@ pub fn handle_timer_interrupt(frame: &mut TrapFrame) {
                         proc.ctx = Some(*frame);
                     }
                     state.enqueue(current);
-                    if let Some(next) = state.dequeue_runnable() {
-                        if next == current {
-                            returned = true;
-                        } else {
-                            state.current = next;
-                            next_pid = Some(next);
-                        }
-                    } else {
+                    let next = state.dequeue_runnable();
+                    if next == usize::MAX || next == current {
                         returned = true;
+                    } else {
+                        state.current = next;
+                        next_pid = Some(next);
                     }
                 }
             }
             if !returned && next_pid.is_none() {
-                if let Some(pid) = state.dequeue_runnable() {
+                if state
+                    .procs
+                    .get(&current)
+                    .is_some_and(|proc| proc.state == ProcState::Runnable)
+                {
+                    state.enqueue(current);
+                }
+                let pid = state.dequeue_runnable();
+                if pid != usize::MAX {
                     state.current = pid;
                     next_pid = Some(pid);
                 } else if let Some(deadline_us) = earliest_deadline_us(state) {
@@ -1405,6 +1428,10 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                         proc.resched = false;
                         enqueue_current = true;
                         need_schedule = true;
+                    } else if proc.wake_grace > 0 {
+                        proc.wake_grace -= 1;
+                        suppress_next = true;
+                        deliver_now = true;
                     } else {
                         deliver_now = true;
                     }
@@ -1438,7 +1465,8 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                     state.enqueue(current);
                 }
                 expire_timers_locked(state, ostd::hal::current_time_us());
-                if let Some(pid) = state.dequeue_runnable() {
+                let pid = state.dequeue_runnable();
+                if pid != usize::MAX {
                     state.current = pid;
                     next_pid = Some(pid);
                 } else if let Some(deadline_us) = earliest_deadline_us(state) {
@@ -1693,6 +1721,8 @@ fn clone_process(
         sigwait_set: 0,
         sigwait_info: UserAddr::default(),
         sigwait_deadline_ms: 0,
+        sigsuspend_saved: 0,
+        sigsuspend_active: false,
         sig_actions: parent_sig_actions,
         sig_mask: parent_sig_mask,
         sig_pending: 0,
@@ -1708,6 +1738,7 @@ fn clone_process(
         },
         resched: false,
         suppress_resched: false,
+        wake_grace: 0,
         jump_to_user: false,
         priority,
         in_queue: false,
@@ -1715,6 +1746,7 @@ fn clone_process(
         robust_list: UserAddr::default(),
     };
     state.procs.insert(child_pid, Box::new(child));
+    state.enqueue(current);
     state.enqueue(child_pid);
     if let Some(parent) = state.procs.get_mut(&current) {
         parent.resched = true;
@@ -1773,6 +1805,7 @@ fn complete_sigwait_locked(proc: &mut Process) -> bool {
     proc.sigwait_set = 0;
     proc.sigwait_info = UserAddr::default();
     proc.sigwait_deadline_ms = 0;
+    proc.sigsuspend_active = false;
     proc.state = ProcState::Runnable;
     true
 }
@@ -2125,7 +2158,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
         let mut woke_parent = false;
         if let Some(parent) = state.procs.get_mut(&parent_pid) {
             if parent.state == ProcState::WaitingChild
-                && (parent.wait_pid == -1 || parent.wait_pid == current as i32)
+                && (parent.wait_pid <= 0 || parent.wait_pid == current as i32)
             {
                 if let Some(space) = parent.space.as_ref() {
                     if parent.wait_addr.as_usize() != 0 {
@@ -2325,7 +2358,7 @@ fn force_kill_one_locked(state: &mut TaskManager, pid: usize, sig: i32) -> Close
         let mut woke_parent = false;
         if let Some(parent) = state.procs.get_mut(&parent_pid) {
             if parent.state == ProcState::WaitingChild
-                && (parent.wait_pid == -1 || parent.wait_pid == pid as i32)
+                && (parent.wait_pid <= 0 || parent.wait_pid == pid as i32)
             {
                 if let Some(space) = parent.space.as_ref() {
                     if parent.wait_addr.as_usize() != 0 {
@@ -2426,6 +2459,7 @@ fn futex_wake_addr(addr: usize, count: usize) -> SyscallResult {
             proc.state = ProcState::Runnable;
             proc.futex_addr = 0;
             proc.futex_deadline_ms = 0;
+            proc.wake_grace = 4;
             if !net_wait {
                 if let Some(ctx) = proc.ctx.as_mut() {
                     ctx.set_syscall_return(0);
@@ -2465,6 +2499,7 @@ pub fn futex_requeue(
             proc.state = ProcState::Runnable;
             proc.futex_addr = 0;
             proc.futex_deadline_ms = 0;
+            proc.wake_grace = 4;
             if let Some(ctx) = proc.ctx.as_mut() {
                 ctx.set_syscall_return(0);
             }
@@ -2524,7 +2559,7 @@ pub fn wait4_current(pid: i32, status_addr: UserAddr, options: i32) -> SyscallRe
     let mut zombie = None;
     let mut has_child = false;
     for (&index, proc) in state.procs.iter() {
-        if proc.ppid != current || (pid != -1 && pid != index as i32) {
+        if proc.ppid != current || (pid > 0 && pid != index as i32) {
             continue;
         }
         has_child = true;
@@ -2599,6 +2634,31 @@ pub fn sigtimedwait_current(set: u64, info: UserAddr, timeout_ms: Option<u64>) -
     proc.sigwait_set = set;
     proc.sigwait_info = info;
     proc.sigwait_deadline_ms = deadline;
+    Ok(0)
+}
+
+pub fn sigsuspend_current(mask: u64) -> SyscallResult {
+    let mut guard = TASK_MANAGER.lock();
+    let Some(state) = guard.as_mut() else {
+        return Err(Errno::EINVAL);
+    };
+    let current = state.current;
+    let Some(proc) = state.procs.get_mut(&current) else {
+        return Err(Errno::EINVAL);
+    };
+    let old = proc.sig_mask;
+    let new_mask = mask & !(sig_bit(SIGKILL) | sig_bit(SIGSTOP));
+    proc.sig_mask = new_mask;
+    proc.sigsuspend_saved = old;
+    proc.sigsuspend_active = true;
+    let deliverable =
+        (proc.sig_pending & !new_mask) != 0 || proc.sig_pending & sig_bit(SIGKILL) != 0;
+    if deliverable {
+        return Err(Errno::EINTR);
+    }
+    proc.state = ProcState::WaitingFutex;
+    proc.futex_addr = usize::MAX;
+    proc.futex_deadline_ms = 0;
     Ok(0)
 }
 
@@ -2937,6 +2997,8 @@ fn execve_current(path: &str, argv: &[String], envp: &[String]) -> SyscallResult
     proc.sigwait_set = 0;
     proc.sigwait_info = UserAddr::default();
     proc.sigwait_deadline_ms = 0;
+    proc.sigsuspend_saved = 0;
+    proc.sigsuspend_active = false;
     proc.altstack = SignalAltStack::default();
     proc.poll_active = false;
     proc.poll_deadline_ms = 0;

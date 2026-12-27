@@ -2,7 +2,7 @@
 
 ## 当前阶段：官方测试流程与全量并行验证
 
-目标：在 riscv64 与 loongarch64 的评测 QEMU 环境中，内核挂载 EXT4 测试磁盘，由内嵌 `/init` 发现并执行测试组（`basic`、`busybox`、`lua`、`libcbench`、`iperf` 等），按官方格式输出结果并主动关机；`official-full-parallel` 按组隔离 root、镜像、日志与 hostfwd 端口并行运行全量测试集。当前并行流程（`JOBS=4`）通过 `busybox`、`lua`、`libcbench`、`iperf`、`iozone`、`netperf`、`lmbench`、`cyclictest`；`basic`、`libctest`、`unixbench` 仍未通过；loongarch64 静态 glibc 的 `fwscanf` 受上游 glibc 缺陷影响。
+目标：在 riscv64 与 loongarch64 的评测 QEMU 环境中，内核挂载 EXT4 测试磁盘，由内嵌 `/init` 发现并执行测试组（`basic`、`busybox`、`lua`、`libcbench`、`iperf` 等），按官方格式输出结果并主动关机；`official-full-parallel` 按组隔离 root、镜像、日志与 hostfwd 端口并行运行全量测试集（非 glibc 套件的默认工作目录按 `-<suite>` 后缀隔离）。riscv64 的 glibc 与 musl 快速测试组均在不延长外部超时的情况下自然通过，loongarch64 `busybox` 通过；`libctest` 仍有 glibc/locale/libgcc 环境项及 musl robust 构建 `ENOSYS` 残留失败；`unixbench` 在 `-icount` 下推进缓慢；loongarch64 静态 glibc 的 `fwscanf` 受上游 glibc 缺陷影响。
 
 ### 完成标准
 
@@ -23,7 +23,8 @@
 - [x] B5 测试驱动与自测：内嵌 `/init` 发现并识别 `*_testcode.sh` 测试组，按脚本或 `run-all.sh`/目录扫描驱动测例，输出组起止标记与 `Testing <name> :`，完成后关机；测试内核运行页分配器自测、frame-lock/COW 回归测试、block 与 EXT4 smoke 测试；提供 `official-test`/`official-full` 与 `official-full-parallel` 流程。
 - [x] B6 网络与运行时兼容：loopback IPv4/IPv6 TCP/UDP socket 栈及 `pselect6`/`ppoll` 就绪等待覆盖 `iperf` 6/6，需求分页与线程生命周期实现支持 `libcbench`，`virtio-net` 仅实现设备探测、特性协商、队列配置与 MAC 读取基础（未接入网络栈）。
 - [x] B7 信号、定时器与抢占：`SigAction`/屏蔽字/pending/altstack、`rt_sigaction`/`rt_sigprocmask`/`rt_sigreturn`、`rt_sigframe` 与固定 `rt_sigreturn` trampoline、`SIGSEGV`/`SIGCHLD`/`SIGALRM` 投递；`getitimer`/`setitimer` 的 `ITIMER_REAL`、supervisor timer 一次中断编程与用户态定时抢占、阻塞等待 `EINTR`。
-- [x] B8 共享文件描述符与并行 runner：`FileDescription`/`FdTable`/`FileObject` 统一 fd 分派，`dup`/`dup3`/`fork` 共享描述与 `CLONE_FILES` 共享 fd 表，解除链接文件快照保留，`ppoll`/`pselect6` 泛化就绪；官方全量测试按组并行并隔离每组 root、镜像、日志与 hostfwd 端口。
+- [x] B8 共享文件描述符与并行 runner：`FileDescription`/`FdTable`/`FileObject` 统一 fd 分派，`dup`/`dup3`/`fork` 共享描述与 `CLONE_FILES` 共享 fd 表，解除链接文件快照保留，`ppoll`/`pselect6` 泛化就绪；官方全量测试按组并行并隔离每组 root、镜像、日志与 hostfwd 端口（非 glibc 套件路径带 `-<suite>` 后缀）。
+- [x] B9 兼容性补齐：rlimits/`prlimit64` 与 `RLIMIT_NOFILE` 约束 fd 分配、robust futex 退出处理、`rt_sigtimedwait`、线程组信号处置/致命信号终止、`FD_CLOEXEC`/`O_CLOEXEC`/`O_NONBLOCK`/`fcntl` FD/FL flags、`utimensat` 与时间戳、`readv`、`/dev/shm`、`/dev/cpu_dma_latency`、`ld-musl-*` 解释器映射、mmap/brk 边界与退出空间延迟释放；musl 测试镜像提取 glibc 库并支持按套件隔离并行日志。
 
 ### basic 测例清单
 
@@ -38,14 +39,14 @@
 
 ### 当前测试缺口
 
-- `basic`：`test_pipe` 输出交错。
-- `libctest`：`rt_sigtimedwait` 未注册返回 `ENOSYS`，`wait4` 状态位域不完整。
-- `unixbench`：`execl` 的 envp 处理触发 `EFAULT`；`-icount` 下 guest 时间推进缓慢，300 秒超时在 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前发生。
+- `libctest`：glibc 侧残留 locale/libgcc 等套件环境项，musl 侧 robust 构建返回 `ENOSYS`。
+- `unixbench`：`-icount` 下 guest 时间推进缓慢，300 秒超时在 `FS_READ_SMALL` 之后、`FS_COPY_SMALL` 之前发生。
 - loongarch64 静态 glibc `fwscanf`：上游 glibc 缺陷，非内核实现问题。
+- 其余已知语义限制见 `doc/architecture.md`（单 pending 信号、无 `sigaltstack`/`SA_RESTART`、`mlock*` 占位、解除链接快照非真实 inode 等）。
 
 ### 后续阶段
 
-1. 修复 `basic`/`libctest`/`unixbench` 缺口，补齐信号、`wait4` 状态与 `rt_sigtimedwait`/`sigwaitinfo` 语义，继续推进其余官方测试集。
+1. 收敛 `libctest` 的套件/环境相关项并推进 `unixbench` 的慢速超时问题，继续扩展其余官方测试集覆盖。
 2. 真实 inode 引用与硬链接语义（替换解除链接文件的路径键控快照），`virtio-net` 收发接入真实网络栈。
 3. 持久化文件系统写入、多核调度等能力扩展（当前限制见 `doc/architecture.md`）。
 

@@ -8,7 +8,7 @@
 pub fn dispatch(num: u16, args: &SyscallArgs) -> Option<SyscallResult>;
 ```
 
-仅匹配 15 个 socket 编号 `{198, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 242}`，其他编号返回 `None`。编号映射：
+仅匹配 15 个 socket 编号 `{198, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 242}`，其他编号返回 `None`。中央分派中 `Socket 198` 先由 `fs::api::sys_socket` 处理，它在调用本模块 `dispatch(198, args)` 后应用 `SOCK_CLOEXEC`/`SOCK_NONBLOCK` 并返回 fd。编号映射：
 
 | 编号 | 处理函数 | 编号 | 处理函数 |
 | --- | --- | --- | --- |

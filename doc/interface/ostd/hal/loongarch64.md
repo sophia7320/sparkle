@@ -68,7 +68,7 @@ pub fn decode_rt_sigframe(
 
 `encode_rt_sigframe`：
 - 清零全部 576 字节输出。
-- 写入 `siginfo_t`（signo/errno/code 偏移 0/4/8）。
+- 写入 `siginfo_t`（signo/errno/code/pid 偏移 0/4/8/16；`pid` 为 `u32` 小端，对应 `si_pid`）。
 - 写入 `uc_stack`（`UC+16`: sp/flags/size）与 `uc_sigmask`（`UC+40`）。
 - 写入 `sc_pc`（`UC+176`）与 `sc_regs[1..31]`（`UC+184 + index*8`，即 `sc_regs[0]` 保持 0）；`sc_flags`（`UC+176+264`）保持 0。
 - 返回 `Some([u8; 576])`。

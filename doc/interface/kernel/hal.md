@@ -18,9 +18,9 @@ pub mod api;
 
 ```rust
 pub const PAGE_SIZE: usize = 4096;
-pub const FRAME_POOL_MB: usize;      // 编译期 SPARKLE_FRAME_POOL_MB，默认 128
+pub const FRAME_POOL_MB: usize;      // 编译期 SPARKLE_FRAME_POOL_MB，默认 256
 pub const FRAME_POOL_BYTES: usize;   // FRAME_POOL_MB * 1024 * 1024
-pub struct SignalInfo { pub signo: i32, pub errno: i32, pub code: i32 }
+pub struct SignalInfo { pub signo: i32, pub errno: i32, pub code: i32, pub pid: u32 }
 pub struct SignalAltStack { pub sp: usize, pub flags: i32, pub size: usize }
 pub struct SignalFrameState { pub mask: u64, pub altstack: SignalAltStack }
 
@@ -94,6 +94,6 @@ pub fn decode_rt_sigframe(
 
 - `hal` 的所有转发函数为安全函数；底层 `unsafe` 仅在 `ostd::hal` 内。
 - `TrapFrame::fork_child` 把子进程 `a0` 清零并可覆盖 `sp`；`reset_user` 清空通用寄存器并设置 `sepc=entry`、`sp=stack_pointer`；信号投递通过 `set_syscall_arg`/`set_ra`/`set_sepc`/`set_sp`/`set_user_interrupts_enabled` 构造用户处理函数现场，`sigreturn` 通过 `decode_rt_sigframe` 恢复寄存器、PC、mask 与 altstack。
-- 信号帧编解码（`encode_rt_sigframe`/`decode_rt_sigframe`）与 `SignalInfo`/`SignalAltStack`/`SignalFrameState` 已被 `task/process.rs` 的信号投递与 `rt_sigreturn` 使用；`kernel/src/task/elf.rs` 把 `SIGRETURN_TRAMPOLINE_BYTES` 映射到 `SIGRETURN_TRAMPOLINE_VA` 页（R+X）。`enable_timer_interrupt`/`acknowledge_timer_interrupt`/`set_next_timer_after_us` 已由 `task/process.rs` 的定时器调度使用（`start_init` 启用 `enable_timer_interrupt`，`rearm_timer` 编程下一次中断，`handle_timer_interrupt` 确认中断）。`hal::api` 为空。
+- 信号帧编解码（`encode_rt_sigframe`/`decode_rt_sigframe`）与 `SignalInfo { signo, errno, code, pid }`/`SignalAltStack`/`SignalFrameState` 已被 `task/process.rs` 的信号投递、`rt_sigreturn` 与 `rt_sigtimedwait` 使用；`SignalInfo.pid` 写入 `siginfo_t` 偏移 16 作为 `si_pid`（发送方进程 `tgid`）。`kernel/src/task/elf.rs` 把 `SIGRETURN_TRAMPOLINE_BYTES` 映射到 `SIGRETURN_TRAMPOLINE_VA` 页（R+X）。`enable_timer_interrupt`/`acknowledge_timer_interrupt`/`set_next_timer_after_us` 已由 `task/process.rs` 的定时器调度使用（`start_init` 启用 `enable_timer_interrupt`，`rearm_timer` 编程下一次中断，`handle_timer_interrupt` 确认中断）。`hal::api` 为空。
 - `exit`/`halt` 不返回；`fence`/`flush_tlb` 对应平台内存屏障/TLB 刷新；`current_time_us`/`current_time_ms` 为单调时间，供 `ITIMER_REAL`、睡眠与 futex/poll 截止转换使用。
 - `RT_SIGFRAME_SIZE` 为 0 的 host/stub 配置下，信号投递函数返回无帧支持状态，`trap.rs` 的用户故障路径退化为日志 + `exit(1)`；`task/api.rs` 的 `rt_sigreturn` 返回 `EINVAL`。
