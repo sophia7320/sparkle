@@ -9,7 +9,7 @@
 ```rust
 pub const PAGE_SIZE: usize = ax_memory_addr::PAGE_SIZE_4K; // 4096
 
-/// 物理帧池大小（MiB），由编译期环境变量 SPARKLE_FRAME_POOL_MB 配置（默认 128）。
+/// 物理帧池大小（MiB），由编译期环境变量 SPARKLE_FRAME_POOL_MB 配置（默认 256）。
 pub const FRAME_POOL_MB: usize = ...;
 /// 物理帧池大小（字节）。
 pub const FRAME_POOL_BYTES: usize = FRAME_POOL_MB * 1024 * 1024;

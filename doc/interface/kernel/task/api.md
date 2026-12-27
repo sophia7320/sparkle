@@ -1,6 +1,6 @@
 # `kernel::task::api`
 
-源文件：`task/api.rs`。通过 `#[syscall_api] mod handlers` 生成 `pub enum Syscall`（50 个变体）与 `pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>`，并 `pub use handlers::*;` 导出全部处理函数（签名均为 `pub fn sys_*(args: &SyscallArgs) -> SyscallResult`）。当前源码共注册 50 个处理函数（含 `Getitimer`/`Setitimer`、`RtSigtimedwait` 137、`Prlimit64` 261、`GetRandom` 278、`Setsid`、`Getrusage`；`RtSigaction`/`RtSigprocmask`/`RtSigreturn`/`RtSigtimedwait`、`SetRobustList` 与 `Prlimit64` 为真实实现）。
+源文件：`task/api.rs`。通过 `#[syscall_api] mod handlers` 生成 `pub enum Syscall`（51 个变体）与 `pub fn dispatch(num: u16, args: &crate::syscall::SyscallArgs) -> Option<crate::syscall::SyscallResult>`，并 `pub use handlers::*;` 导出全部处理函数（签名均为 `pub fn sys_*(args: &SyscallArgs) -> SyscallResult`）。当前源码共注册 51 个处理函数（含 `Getitimer`/`Setitimer`、`RtSigsuspend` 133、`RtSigtimedwait` 137、`Prlimit64` 261、`GetRandom` 278、`Setsid`、`Getrusage`；`RtSigaction`/`RtSigprocmask`/`RtSigsuspend`/`RtSigreturn`/`RtSigtimedwait`、`SetRobustList` 与 `Prlimit64` 为真实实现）。
 
 ## 处理函数清单
 
@@ -17,8 +17,9 @@
 | 124 | `SchedYield` / `sys_sched_yield` | 125 | `SchedGetPriorityMax` / `sys_sched_get_priority_max` |
 | 126 | `SchedGetPriorityMin` / `sys_sched_get_priority_min` | 129 | `Kill` / `sys_kill` |
 | 130 | `Tkill` / `sys_tkill` | 131 | `Tgkill` / `sys_tgkill` |
-| 134 | `RtSigaction` / `sys_rt_sigaction` | 135 | `RtSigprocmask` / `sys_rt_sigprocmask` |
-| 137 | `RtSigtimedwait` / `sys_rt_sigtimedwait` | 139 | `RtSigreturn` / `sys_rt_sigreturn` |
+| 133 | `RtSigsuspend` / `sys_rt_sigsuspend` | 134 | `RtSigaction` / `sys_rt_sigaction` |
+| 135 | `RtSigprocmask` / `sys_rt_sigprocmask` | 137 | `RtSigtimedwait` / `sys_rt_sigtimedwait` |
+| 139 | `RtSigreturn` / `sys_rt_sigreturn` | | |
 | 143 | `SetReGid` / `sys_setregid` | | |
 | 144 | `SetGid` / `sys_setgid` | 145 | `SetReUid` / `sys_setreuid` |
 | 146 | `SetUid` / `sys_setuid` | 147 | `SetResUid` / `sys_setresuid` |
@@ -59,6 +60,7 @@
 
 ## 信号处理
 
+- **`sys_rt_sigsuspend`**（`args[0]=mask_ptr,args[1]=sigsetsize`）：要求 `sigsetsize == 8` 否则 `EINVAL`；读取用户 8 字节 `mask`（失败 `EFAULT`）；调用 `process::sigsuspend_current(mask)`。
 - **`sys_rt_sigaction`**（`args[0]=signo,args[1]=act,args[2]=oldact,args[3]=sigsetsize`）：
   - 要求 `signo` 在 `1..=64` 且 `sigsetsize == 8`，否则 `EINVAL`；
   - 若 `act != 0`：从用户地址读取 32 字节 `sigaction` 布局（偏移 0 `handler: u64`、8 `flags: u64`、16 `restorer: u64`、24 `mask: u64`，均小端；读取失败 `EFAULT`），构造 `SigAction`；否则 `None`（仅查询）；

@@ -182,6 +182,7 @@ pub struct Process {
     pub clear_child_tid: UserAddr,
     pub resched: bool,
     pub suppress_resched: bool,
+    pub wake_grace: u32,
     pub jump_to_user: bool,
     pub priority: i32,
     pub in_queue: bool,
@@ -225,11 +226,11 @@ pub struct ProcInfo {
 - `TaskManager` 私有方法：
   - `enqueue(&mut self, pid)`：仅当进程存在、`state == Runnable` 且 `!in_queue` 时置 `in_queue=true`，以 `(priority, next_seq, pid)` 入队，`next_seq` wrapping 递增。
   - `has_other_runnable(&self, pid) -> bool`：队列中存在 `entry.pid != pid` 且对应进程 `state == Runnable && in_queue` 的条目。
-  - `dequeue_runnable(&mut self) -> Option<usize>`：弹出堆项、清对应 `proc.in_queue=false`、丢弃已删除 pid 的过期项，仅返回 `state == Runnable` 的 pid。
+  - `dequeue_runnable(&mut self) -> usize`：弹出堆项、清对应 `proc.in_queue=false`、丢弃已删除 pid 的过期项，仅返回 `state == Runnable` 的 pid；无可运行任务时返回 `usize::MAX`。
 - `default_rlimits()`：全部 `RLIMIT_COUNT` 项为 `(RLIM_INFINITY, RLIM_INFINITY)`，覆盖 `RLIMIT_STACK(3) = (8 MiB, RLIM_INFINITY)` 与 `RLIMIT_NOFILE(7) = (1024, 1024)`；`fork`/`clone` 继承父表。
 - `deferred_space`：当前进程退出或被杀时取出的旧 `SharedSpace` 暂存于此，在下一次 `resume_process_locked` 切换到另一任务后于任务锁外释放（避免在锁持有期间执行地址空间析构）；由 `start_init` 初始化为 `None`。
 - 关闭事件由 `fs::fd::CloseEvents`（字段 `wake_readers`/`wake_writers`/`net_tokens`）收集；`CloseEvents::record(&FileObject)` 记录槽对象产生的管道/网络唤醒，`append` 合并，`wake(&mut self)` 在释放任务表锁后唤醒管道读者/写者、清理无写者的 net socket 并调用 `net::wake_net()`（见 `../fs/fd.md`）。私有 `earliest_deadline_us(state) -> Option<u64>` 返回所有非 `Zombie` 进程的最近截止时间（微秒）：`alarm_next_us`（非 0）、`Sleeping` 的 `sleep_until_ms * 1000`、`WaitingFutex` 的 `futex_deadline_ms * 1000`、`WaitingPoll` 的 `poll_deadline_ms * 1000`、`WaitingSignal` 的 `sigwait_deadline_ms * 1000` 的最小值。
-- `pub fn rearm_timer()`：在锁内计算 `earliest_deadline_us` 与可选调度片 tick：当前进程为 `Runnable` 且存在可投递 pending 信号（`sig_pending & !sig_mask != 0` 或 `SIGKILL` pending）`或者` 当前进程为非线程组领导者（`tgid != pid`）时，tick = `now + SCHED_TIMESLICE_US`；取 `earliest.min(tick)`（仅存在其一时取其一）。与 `TIMER_ARMED_DEADLINE` 比较：有最早截止且（从未装载、早于当前装载、或当前装载已过期）时调用 `ostd::hal::set_next_timer_after_us(delta_us.max(1))` 并记录；无截止且此前已装载时调用 `ostd::hal::acknowledge_timer_interrupt()` 并清零。公平性由系统调用返回时的重调度请求提供，tick 不对普通单线程进程周期性触发抢占。
+- `pub fn rearm_timer()`：在锁内计算 `earliest_deadline_us` 与可选调度片 tick：当前进程为 `Runnable` 且存在可投递 pending 信号（`sig_pending & !sig_mask != 0` 或 `SIGKILL` pending）时，tick = `now + SCHED_TIMESLICE_US`；取 `earliest.min(tick)`（仅存在其一时取其一）。与 `TIMER_ARMED_DEADLINE` 比较：有最早截止且（从未装载、早于当前装载、或当前装载已过期）时调用 `ostd::hal::set_next_timer_after_us(delta_us.max(1))` 并记录；无截止且此前已装载时调用 `ostd::hal::acknowledge_timer_interrupt()` 并清零。公平性由系统调用返回时的重调度请求提供，tick 不对普通单线程进程周期性触发抢占。
 - 私有 `expire_timers_locked(state, now_us) -> bool`：遍历所有非 `Zombie` 进程：
   - `alarm_next_us != 0 && alarm_next_us <= now_us`：置 `sig_pending |= sig_bit(SIGALRM)`；若 `alarm_interval_us != 0`，下一触发 = `alarm_next_us + interval`（不晚于当前时间则重设为 `now_us + interval`），否则清 `alarm_next_us=0`。
   - `Sleeping` 且 `sleep_until_ms <= now_ms`：清 `sleep_until_ms=0`，置 `Runnable`。
@@ -282,7 +283,7 @@ pub fn handle_lazy_page_fault(va: UserAddr) -> bool;
 - `handle_timer_interrupt(frame)`：先 `ostd::hal::acknowledge_timer_interrupt()` 与清零 `TIMER_ARMED_DEADLINE`；循环：
   - 锁 `TASK_MANAGER`；未初始化则解锁、`rearm_timer()` 并返回；调用 `expire_timers_locked(state, ostd::hal::current_time_us())`。
   - 若当前进程 `state == Runnable`：保存 `proc.ctx = Some(*frame)`；调用 `deliver_pending_locked(state,current,frame,&mut closed)`：存活则再保存 `proc.ctx`，`state.enqueue(current)`；若 `dequeue_runnable()` 取到 next：若 `next == current` 标记 `returned=true`（继续用当前 `frame` 返回用户态），否则 `state.current=next`、`next_pid=Some(next)`；若队列无项则 `returned=true`。
-  - 若未 `returned` 且未选出 `next_pid`：尝试 `dequeue_runnable()`；否则若 `earliest_deadline_us(state)` 为 `Some` 计算当前距截止的 `wait_us`；否则 `exit_now=true`。
+  - 若未 `returned` 且未选出 `next_pid`：当前进程仍为 `Runnable` 时先入队；尝试 `dequeue_runnable()`；否则若 `earliest_deadline_us(state)` 为 `Some` 计算当前距截止的 `wait_us`；否则 `exit_now=true`。
   - 释放锁后 `closed.wake()`；`returned` 为真则 `rearm_timer()` 后返回；`exit_now` 则 `crate::hal::exit(0)`；`wait_us` 有值时以 `busy_wait_ms(delay_us.div_ceil(1000).max(1))` 忙等后继续循环；否则若选到 `next_pid`，锁表调用 `resume_process_locked`，锁外 `closed.wake()`，存活则 `rearm_timer()` 返回，否则继续循环。定时中断在用户态被抢占后由该函数更新 `frame` 并交付 pending 信号或切换进程。
 - `handle_user_fault(frame)`：
   - 若 `RT_SIGFRAME_SIZE == 0`（不支持信号帧的配置）：打印 `user page fault: cause=... sepc=... stval=...` 并 `crate::hal::exit(1)`。
@@ -290,7 +291,7 @@ pub fn handle_lazy_page_fault(va: UserAddr) -> bool;
 - `finish_syscall(frame, result)`：syscall 收尾/调度循环（`pending_result: Option<isize>` 初值为 `Some(result)`）：
   1. 锁 `TASK_MANAGER`；未初始化：若 `pending_result` 仍有值则 `frame.set_syscall_return(r)`，`rearm_timer()` 并返回。
   2. 取当前进程；`jump_to_user` 为真：清标志、把 `proc.ctx` 写入 `*frame`、激活 `space`、`pending_result=None`、`deliver_now=true`（`execve` 新镜像不接收旧 syscall 返回值）。
-  3. 否则若 `pending_result` 有值且进程 `state == Runnable`：取 `r` 写 `frame.set_syscall_return(r)`，保存 `proc.ctx=Some(*frame)`；若 `proc.suppress_resched` 为真（控制台写等抑制节流）则清 `suppress_resched`/`resched`、`suppress_next=true`、`deliver_now=true`；否则若 `proc.resched` 则清标志、`enqueue_current=true, need_schedule=true`（显式重调度请求总是让出，不要求有其他就绪任务）；否则 `deliver_now=true`。其他情况：`pending_result=None`、`need_schedule=true`（阻塞/僵尸/缺失进程）。
+  3. 否则若 `pending_result` 有值且进程 `state == Runnable`：取 `r` 写 `frame.set_syscall_return(r)`，保存 `proc.ctx=Some(*frame)`；若 `proc.suppress_resched` 为真（控制台写等抑制节流）则清 `suppress_resched`/`resched`、`suppress_next=true`、`deliver_now=true`；否则若 `proc.resched` 则清标志、`enqueue_current=true, need_schedule=true`（显式重调度请求总是让出，不要求有其他就绪任务）；否则若 `proc.wake_grace > 0` 则减一并设 `suppress_next=true`、`deliver_now=true`；否则 `deliver_now=true`。其他情况：`pending_result=None`、`need_schedule=true`（阻塞/僵尸/缺失进程）。
   4. 若 `deliver_now`：`woke = expire_timers_locked(state, current_time_us())`；`deliver_pending_locked(state,current,frame,&mut closed)`：存活则保存 `proc.ctx=Some(*frame)`，若 `!suppress_next && (woke || state.has_other_runnable(current))` 则 `enqueue_current=true, need_schedule=true`，否则 `returned=true`（无其他就绪/唤醒，直接返回当前 frame）；被信号杀死则 `need_schedule=true, enqueue_current=false`。
   5. 若 `need_schedule && !returned`：按 `enqueue_current` 入队当前进程；`expire_timers_locked`；`dequeue_runnable()` 选 `next_pid`（更新 `state.current`）；否则 `earliest_deadline_us` 给出 `wait_us`；否则 `exit_now=true`。
   6. 释放锁；`closed.wake()`；`returned` 则 `rearm_timer()` 返回；`exit_now` 则 `crate::hal::exit(0)`；`wait_us` 有值则 `busy_wait_ms(ceil ms max 1)` 后继续循环；`next_pid` 有值则重新锁表 `resume_process_locked`，锁外 `closed.wake()`，存活则 `rearm_timer()` 返回，否则 `pending_result=None` 继续循环。
@@ -358,6 +359,7 @@ pub fn wait4_current(pid: i32, status_addr: UserAddr, options: i32) -> SyscallRe
 pub fn exit_current(code: i32) -> SyscallResult;
 pub fn kill_pid(pid: i32, sig: i32, code: i32) -> SyscallResult;
 pub fn sigtimedwait_current(set: u64, info: UserAddr, timeout_ms: Option<u64>) -> SyscallResult;
+pub fn sigsuspend_current(mask: u64) -> SyscallResult;
 pub fn set_robust_list(head: UserAddr, len: usize) -> SyscallResult;
 pub fn prlimit_current(
     pid: i32,
@@ -366,16 +368,17 @@ pub fn prlimit_current(
 ) -> Result<(u64, u64), Errno>;
 ```
 
-- `wait4_current`：锁 `TASK_MANAGER`（未初始化 `ECHILD`）；遍历 `procs` 查找 `ppid == current && (pid == -1 || pid == index as i32)` 的子进程，记录 `has_child` 与首个 `Zombie`。
-  - 找到僵尸子进程：取 `exit_code`，构造 `wait_status(code)` = `((code & 0xff) as u32) << 8` 的 4 字节 LE；若 `status_addr != 0`，取当前进程 `space`（缺失 `EFAULT`）调用 `write_user(status_addr, &status)`，失败 `EFAULT`；从 `procs` 移除子进程；返回 `Ok(child_pid as isize)`。
+- `wait4_current`：锁 `TASK_MANAGER`（未初始化 `ECHILD`）；遍历 `procs` 查找 `ppid == current && (pid <= 0 || pid == index as i32)` 的子进程，记录 `has_child` 与首个 `Zombie`。
+  - 找到僵尸子进程：取 `exit_code`，构造 `exit_code` 的 4 字节 LE（普通退出为 `(code & 0xff) << 8`，信号终止为 `sig & 0x7f`）；若 `status_addr != 0`，取当前进程 `space`（缺失 `EFAULT`）调用 `write_user(status_addr, &status)`，失败 `EFAULT`；从 `procs` 移除子进程；返回 `Ok(child_pid as isize)`。
   - 无子进程：`ECHILD`。
   - 有子进程但无僵尸且 `options & 1 != 0`（`WNOHANG`）：`Ok(0)` 不阻塞。
   - 否则置当前进程 `state=WaitingChild`、`wait_pid=pid`、`wait_addr=status_addr`，返回 `Ok(0)`（随后 `finish_syscall` 因非 Runnable 切换走；信号会打断为 `EINTR`）。
-  - `pid == 0` 按当前条件不匹配任何子进程，返回 `ECHILD`。
-- `exit_current(code)`：锁任务表；当前进程：`is_thread = tgid != pid`；若 `clear_child_tid != 0` 收集 `(space.share(), clear_child_tid)` 并清该字段；若 `robust_list != 0` 收集 `(space.share(), robust_list)` 并调用 `wake_robust_list` 生成待唤醒 futex 列表后清该字段；置 `state=Zombie`、`exit_code = code & 0xff`、`in_queue=false`、`pending_pipe=None`；`shared = shares_fd_table(state, current)`（存在其他非 `Zombie` 且 `fds.same` 的进程）；仅当 `!shared` 时 `for object in proc.fds.drain() { closed.record(&object); }`；记录 `parent_pid = ppid`；取出的 `space` 在当前进程退出时放入 `state.deferred_space`（替换的旧空间在任务锁外释放），非当前进程直接释放。
+  - `pid <= 0` 等待任意子进程；`pid > 0` 只匹配指定子进程。
+- `exit_current(code)`：锁任务表；当前进程：`is_thread = tgid != pid`；若 `clear_child_tid != 0` 收集 `(space.share(), clear_child_tid)` 并清该字段；若 `robust_list != 0` 收集 `(space.share(), robust_list)` 并调用 `wake_robust_list` 生成待唤醒 futex 列表后清该字段；置 `state=Zombie`、`exit_code = (code & 0xff) << 8`、`in_queue=false`、`pending_pipe=None`；`shared = shares_fd_table(state, current)`（存在其他非 `Zombie` 且 `fds.same` 的进程）；仅当 `!shared` 时 `for object in proc.fds.drain() { closed.record(&object); }`；记录 `parent_pid = ppid`；取出的 `space` 在当前进程退出时放入 `state.deferred_space`（替换的旧空间在任务锁外释放），非当前进程直接释放。
   - 若 `parent_pid != 0 && !is_thread`：若父进程为 `WaitingChild` 且 `(wait_pid == -1 || wait_pid == current as i32)`：写 `wait_status(code)` 到父 `wait_addr`（若非 0，失败忽略）；设置父 `ctx` 返回 `current as isize`；父 `state=Runnable`、清 `wait_pid=0`、`wait_addr=default`、`woke_parent=true`；若 `woke_parent` 则从 `procs` 移除当前进程并 `enqueue(parent_pid)`；随后调用私有 `notify_parent_sigchld(state, parent_pid)`：若父进程 `sig_actions[SIGCHLD].handler` 既非 `SIG_DFL` 也非 `SIG_IGN`，则置父 `sig_pending |= sig_bit(SIGCHLD)`，若未被屏蔽且 `interrupt_blocked_proc(parent)` 成功则入队父进程。
   - 释放锁后：`closed.wake()` 唤醒管道读者/写者、清理无写者的 net socket 并调用 `net::wake_net()`；对每个 robust futex 地址调用 `futex_wake_addr(addr, 1)`；若存在 `clear_child_tid`：向该地址写 4 字节 `0i32`（经对应 `space.write_user`，失败忽略）并 `futex_wake_addr(addr, usize::MAX)`。
   - 若 `is_thread`：重新锁任务表从 `procs` 移除当前 pid。返回 `Ok(0)`。非线程且父进程未等待时保持 `Zombie` 供 `wait4` 回收；无父进程（`ppid==0`）也保留僵尸项，调度器无就绪任务时可能以 `exit(0)` 结束。
+- `sigsuspend_current(mask)`：锁任务表取当前进程；保存旧 `sig_mask` 到 `sigsuspend_saved`，置 `sig_mask = mask & !(SIGKILL|SIGSTOP)`、`sigsuspend_active = true`；若已有可投递信号（`sig_pending & !new_mask != 0` 或 `SIGKILL` pending）返回 `EINTR`；否则置 `state=WaitingFutex`、`futex_addr = usize::MAX`、`futex_deadline_ms=0` 并返回 `Ok(0)`；信号投递时恢复保存的屏蔽字。
 - `kill_pid(pid, sig, code)`：信号范围校验 `(0..=64).contains(&sig)`，否则 `EINVAL`；锁任务表（未初始化 `ESRCH`）：
   - `pid == 0`：目标为当前进程；`pid > 0`：目标为 `pid as usize`；`pid == -1`：对除当前进程外所有非 `Zombie` 进程调用 `kill_pid_locked` 并以 `closed.append` 合并 `CloseEvents`，释放锁后调用 `closed.wake()`，返回 `Ok(0)`（注意该分支未在调用前检查 `sig == 0`，但 `kill_pid_locked` 对 `sig == 0` 直接返回空事件）；`pid < -1`：`ESRCH`。
   - 其他目标不在 `procs` → `ESRCH`；目标存在且 `sig == 0` → `Ok(0)`（仅存在性探测，不改变状态）。
@@ -387,7 +390,7 @@ pub fn prlimit_current(
     - 若 `ignore`：若 `handler == SIG_IGN` 清除 pending 中该信号位；返回空。
     - 否则置 `proc.sig_pending |= sig_bit(sig)`、记录 `proc.sig_codes[sig] = code` 与发送方 `proc.sig_pids[sig] = sender`（发送方为当前进程 `tgid`；无当前进程为 0）；若 `complete_sigwait_locked(proc)` 完成正在等待的 `rt_sigtimedwait` 则返回；否则若该信号未被 `sig_mask` 屏蔽且进程当前非 `Runnable`，调用 `interrupt_blocked_proc(proc)`，成功则 `enqueue(pid)`（使其返回 `EINTR`）。
   - 私有 `force_kill_locked(state,pid,sig) -> CloseEvents`（非信号处理终止路径）：目标不存在/`Zombie` 返回空；取目标 `tgid`，收集 `tgid` 相同且非 `Zombie` 的所有线程组进程（排序时组领导者优先），逐个调用 `force_kill_one_locked` 并合并事件；即致命信号/`SIGKILL` 终止整个线程组。
-  - 私有 `force_kill_one_locked(state,pid,sig) -> CloseEvents`：`shared = shares_fd_table(state,pid)`；`is_thread = tgid != pid`；置 `state=Zombie`、`exit_code = 128 + (sig & 0x7f)`、`in_queue=false`、`pending_pipe=None`；仅当 `!shared` 时对 `proc.fds.drain()` 的每个对象 `closed.record(&object)`；取出的 `space` 若为当前 pid 放入 `state.deferred_space`（替换的旧值立即释放），否则直接释放；若为线程立即从 `procs` 移除并返回 `closed`；非线程时若父进程 `WaitingChild` 且匹配 `wait_pid`：写 `wait_status`、设置父 `ctx` 返回 `pid`、父 `Runnable`、清等待字段并移除当前 pid、入队父；无论父是否等待均调用 `notify_parent_sigchld(state, parent_pid)`；返回 `closed`。
+  - 私有 `force_kill_one_locked(state,pid,sig) -> CloseEvents`：`shared = shares_fd_table(state,pid)`；`is_thread = tgid != pid`；置 `state=Zombie`、`exit_code = sig & 0x7f`、`in_queue=false`、`pending_pipe=None`；仅当 `!shared` 时对 `proc.fds.drain()` 的每个对象 `closed.record(&object)`；取出的 `space` 若为当前 pid 放入 `state.deferred_space`（替换的旧值立即释放），否则直接释放；若为线程立即从 `procs` 移除并返回 `closed`；非线程时若父进程 `WaitingChild` 且匹配 `wait_pid`：写 `wait_status`、设置父 `ctx` 返回 `pid`、父 `Runnable`、清等待字段并移除当前 pid、入队父；无论父是否等待均调用 `notify_parent_sigchld(state, parent_pid)`；返回 `closed`。
   - 信号当前无排队队列（每信号仅 1 pending 位）；无 `SA_RESTART`/自动重启、无 `sigaltstack` 系统调用、无停止/继续作业控制（`SIGSTOP` 默认动作按 `force_kill_locked` 处理，`SIGKILL` 强制）；`sig_mask` 与 pending 合并为 64 位（信号 1..=64）。
 - `sigtimedwait_current(set, info, timeout_ms)`：锁任务表取当前进程；`set &= !(sig_bit(SIGKILL) | sig_bit(SIGSTOP))`；若 `sig_pending & set != 0`，取最低信号号 `signo`，清除该 pending 位，读取 `sig_codes[signo]`/`sig_pids[signo]` 并通过 `write_siginfo(space, info, signo, code, pid)` 向 `info` 写 128 字节（`info == 0` 直接成功）：偏移 0 `signo`、8 `code`、16 `pid`，其余零；成功返回 `signo`，写失败返回 `EFAULT`；否则若 `timeout_ms == Some(0)` 返回 `EAGAIN`；否则置 `state=WaitingSignal`、`sigwait_set=set`、`sigwait_info=info`、`sigwait_deadline_ms = timeout_ms.map(|ms| now_ms + ms).unwrap_or(0)`，返回 `Ok(0)`。`complete_sigwait_locked` 在信号到达或到期前完成等待并写回 `siginfo_t`；超时由 `expire_timers_locked` 返回 `EAGAIN`；其他可投递信号打断返回 `EINTR`。
 - `set_robust_list(head, len)`：`len != ROBUST_LIST_HEAD_SIZE`（24）返回 `EINVAL`；`with_current_process(|proc| proc.robust_list = head)`，无当前进程 `EINVAL`，返回 `Ok(0)`。
@@ -490,4 +493,4 @@ pub fn mprotect_current(addr: UserAddr, len: usize, prot: usize) -> SyscallResul
 - `SharedSpace` 以 `Arc` 在 `Process.space`、本地临时 `share()` 变量间共享；`fork` 生成独立 `AddressSpace` 与克隆的 `MmState`；`CLONE_VM` 线程共享同一 `SharedSpace` 及 `MmState`。
 - `Process.ctx` 保存最近一次 syscall/定时抢占时的完整 `TrapFrame`；阻塞路径通过修改 `ctx` 的寄存器返回值或回退 `sepc` 表达唤醒结果与 syscall 重试；信号投递通过修改当前 `frame` 并复制回 `proc.ctx` 保存处理函数现场；`finish_syscall`/`handle_timer_interrupt` 在切换时将其复制到 `*frame`。
 - `Process.fds: FdTable` 的槽表由 `Arc<Mutex<Vec<Option<FdSlot>>>>` 承载（`FdSlot { object, cloexec }`）：`fork_clone()` 复制槽位（含 `cloexec`）并共享槽内 `FileObject`（`File`/`Dir` 共享 `FileDescription`，管道/网络 id/token 共享，`SocketPair` 共享 `flags` 原子标志）；`CLONE_FILES` 使用 `share()` 共享同一槽表；`FdTable::same` 以 `Arc::ptr_eq` 判断共享。`shares_fd_table(state,pid)` 扫描其他非 `Zombie` 进程是否存在同一 `FdTable`；`exit_current`/`force_kill_one_locked` 仅在无共享表时排空槽表并把旧对象记录到 `CloseEvents`，随后在任务锁外 `wake()`；共享表中仍有存活使用者时退出/被杀进程不关闭其槽。管道/网络端存活由 `has_pipe_writer`/`has_pipe_reader` 经 `FdTable::has_writer`/`has_reader` 全表扫描判定。fd 分配（`alloc_current`/`dup_current`/`fcntl_current`/`alloc_in`）按 `RLIMIT_NOFILE` 与 `MAX_FDS` 较小值限制；`execve` 调用 `take_cloexec()` 关闭 `FD_CLOEXEC` 槽并在锁外唤醒。
-- 调度器可由 supervisor timer 中断抢占用户态（`handle_timer_interrupt`），也可由系统调用返回/阻塞路径切换；timer tick 只在当前 `Runnable` 进程有可投递 pending 信号或是非线程组领导者线程（`tgid != pid`，支持异步线程取消）时装载 5 ms 周期片，其余公平性由显式 `resched`（`sched_yield`/管道写）与 `has_other_runnable` 保证；控制台写经 `suppress_resched` 抑制单次切换。无 SMP、无内核抢占；`CLONE_FILES` 已实现（共享 `FdTable`），无 `CLONE_FS`/`CLONE_SIGHAND`、无信号排队、无 `sigaltstack` syscall、无作业停止/继续状态；`sig_pending` 为单 64 位位图（每信号仅记一次，`sig_codes`/`sig_pids` 各记录最近一次 `si_code`/`si_pid`）；`SIGCHLD` 由子进程退出通知（父进程显式设置非默认/非忽略处理器或 `rt_sigtimedwait` 等待）；`SIGALRM` 由 `ITIMER_REAL` 驱动；致命信号/`SIGKILL` 终止整个线程组。
+- 调度器可由 supervisor timer 中断抢占用户态（`handle_timer_interrupt`），也可由系统调用返回/阻塞路径切换；timer tick 只在当前 `Runnable` 进程有可投递 pending 信号时装载 5 ms 周期片，其余公平性由显式 `resched`（`sched_yield`/管道写）与 `has_other_runnable` 保证；控制台写经 `suppress_resched` 抑制单次切换；从 futex 唤醒的进程在 `wake_grace`（4 次系统调用）内延后自动公平重调度。无 SMP、无内核抢占；`CLONE_FILES` 已实现（共享 `FdTable`），无 `CLONE_FS`/`CLONE_SIGHAND`、无信号排队、无 `sigaltstack` syscall、无作业停止/继续状态；`sig_pending` 为单 64 位位图（每信号仅记一次，`sig_codes`/`sig_pids` 各记录最近一次 `si_code`/`si_pid`）；`SIGCHLD` 由子进程退出通知（父进程显式设置非默认/非忽略处理器或 `rt_sigtimedwait` 等待）；`SIGALRM` 由 `ITIMER_REAL` 驱动；致命信号/`SIGKILL` 终止整个线程组。

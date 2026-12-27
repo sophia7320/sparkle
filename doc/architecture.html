@@ -674,7 +674,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
         <div class="stat"><div class="num">2</div><div class="label">目标架构：riscv64 · loongarch64</div></div>
         <div class="stat"><div class="num">6</div><div class="label">workspace crate：ostd / kernel / virtio / console / syscall-macros / tests</div></div>
         <div class="stat"><div class="num">109</div><div class="label">已注册独立编号系统调用（7 个子系统 API 模块）</div></div>
-        <div class="stat"><div class="num">128<small>MiB</small></div><div class="label">默认物理页池；内容页帧锁表容量与之匹配</div></div>
+        <div class="stat"><div class="num">256<small>MiB</small></div><div class="label">默认物理页池；内容页帧锁表容量与之匹配</div></div>
       </div>
 
       <div class="sub-head"><h3>设计原则</h3><span class="hint">与 doc/architecture.md 一致</span></div>
@@ -1176,7 +1176,7 @@ td code { background: var(--code-bg); color: var(--code-text); padding: 1px 5px;
         <table>
           <thead><tr><th>Makefile 变量</th><th>环境变量</th><th>默认值</th><th>作用</th></tr></thead>
           <tbody>
-            <tr><td><code>FRAME_POOL_MB</code></td><td><code>SPARKLE_FRAME_POOL_MB</code></td><td><code>128</code></td><td>物理页池大小（MiB），决定 <code>ram_range()</code> 与内容页帧锁表 <code>FRAME_LOCKS</code> 容量</td></tr>
+            <tr><td><code>FRAME_POOL_MB</code></td><td><code>SPARKLE_FRAME_POOL_MB</code></td><td><code>256</code></td><td>物理页池大小（MiB），决定 <code>ram_range()</code> 与内容页帧锁表 <code>FRAME_LOCKS</code> 容量</td></tr>
             <tr><td><code>HEAP_MB</code></td><td><code>SPARKLE_HEAP_MB</code></td><td><code>32</code></td><td>静态内核堆大小（MiB）</td></tr>
             <tr><td><code>FRAME_CACHE_PAGES</code></td><td><code>SPARKLE_FRAME_CACHE_PAGES</code></td><td><code>256</code></td><td>单页 <code>FrameTracker</code> 回收缓存容量（页）</td></tr>
             <tr><td><code>DMA_POOL_KB</code></td><td><code>SPARKLE_DMA_POOL_KB</code></td><td><code>64</code></td><td>静态 DMA 池大小（KiB）</td></tr>
@@ -1390,7 +1390,7 @@ const NODES = {
     summary: 'ostd::config（私有模块）提供 parse_usize 等编译期环境变量解析辅助；ostd/build.rs 将 Makefile 导出的 SPARKLE_* 变量注入编译环境并声明 rerun-if-env-changed，源码在 option_env! 缺失时使用默认值。',
     files: ['ostd/src/config.rs', 'ostd/build.rs'],
     duties: [
-      '解析 FRAME_POOL_MB=128、HEAP_MB=32、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 对应的 SPARKLE_* 环境变量。',
+      '解析 FRAME_POOL_MB=256、HEAP_MB=32、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 对应的 SPARKLE_* 环境变量。',
       '与 Makefile 变量同名映射，构建前修改会改变编译期常量。',
       '为内容页帧锁表容量与静态池大小提供统一的编译期数值。'
     ],
@@ -1435,7 +1435,7 @@ const NODES = {
     summary: 'FRAME_LOCKS 是长度 FRAME_POOL_BYTES / PAGE_SIZE 的全局静态 RwLock<()> 数组。init(start, end) 记录池基址与页数并断言不超过锁表容量；lock_for(phys) 以 (phys - pool_base) / PAGE_SIZE 直接索引，无运行时分配、无查表，池外返回 None。self_check 校验范围、相邻页索引不混叠、读写互斥与池外无锁。',
     files: ['ostd/src/mm/frame_lock.rs', 'ostd/src/mm/mod.rs'],
     duties: [
-      '编译期确定锁表容量，与默认 128 MiB 物理页池匹配（32768 项）。',
+      '编译期确定锁表容量，与默认 256 MiB 物理页池匹配（65536 项）。',
       'lock_for 直接按物理页框号索引，O(1) 获取且不分配内存。',
       'frame_lock_self_check 提供范围、索引、读写互斥与池外边界的自检。',
       '只保护用户内容页内容；页表页内容与 PteMeta 由页表页锁保护。'
@@ -1499,7 +1499,7 @@ const NODES = {
     summary: 'ostd::hal 集中管理平台差异并按目标架构导出统一接口：常量、串口、关机、时间、内存图、设备探测、TrapFrame、信号帧/定时器原语，以及指向当前平台 PagingArch 实现（Arch）的 paging 模块路径。非裸机目标选择 host 回退。',
     files: ['ostd/src/hal/mod.rs', 'ostd/src/hal/signal.rs'],
     duties: [
-      '常量：PAGE_SIZE=4096、FRAME_POOL_MB（默认 128）、FRAME_POOL_BYTES、ARCH_NAME、ELF_MACHINE、USER_MODE_SUPPORTED、CLONE_TLS_ARG、CLONE_CHILD_TID_ARG、USER_VA_LIMIT、USER_STACK_TOP、USER_STACK_PAGES=256（1 MiB）、USER_STACK_INITIAL_OFFSET=16。',
+      '常量：PAGE_SIZE=4096、FRAME_POOL_MB（默认 256）、FRAME_POOL_BYTES、ARCH_NAME、ELF_MACHINE、USER_MODE_SUPPORTED、CLONE_TLS_ARG、CLONE_CHILD_TID_ARG、USER_VA_LIMIT、USER_STACK_TOP、USER_STACK_PAGES=256（1 MiB）、USER_STACK_INITIAL_OFFSET=16。',
       '函数：console_write/console_write_bytes、exit、halt、fence、flush_tlb、busy_wait_ms、current_time_us/ms、ram_range、kernel_identity_range、mmio_identity_range、virtio_mmio_slots、pci_ecam、pci_mmio_window。',
       '导出 TrapFrame、RT_SIGFRAME_SIZE / UC_OFFSET、SIGRETURN_TRAMPOLINE_VA/BYTES、encode/decode_rt_sigframe 与 enable/acknowledge/set_next_timer_after_us。',
       '平台选择通过私有别名 platform（use <arch> as platform）；在 ostd 内部导出 paging（platform::paging，即实现 PagingArch 的 Arch）、enter_user_root 与 switch_root。PageTable/RootPageNumber 不从 hal 导出，由 ostd::mm 重导出。'
@@ -2541,7 +2541,7 @@ const FLOWS = [
       },
       {
         title: '编译期配置与构建脚本', sub: 'SPARKLE_* 变量 · 链接脚本 · 嵌入 /init', node: 'ostd-config',
-        text: 'Makefile 将 FRAME_POOL_MB=128、HEAP_MB=32、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 导出为 SPARKLE_*；ostd/build.rs 注入并声明 rerun-if-env-changed。kernel/build.rs 按目标架构注入 ostd/src/hal/linker/<arch>.ld 并启用 --gc-sections，同时编译 tests/user/init.c 与 init_start.S 为 freestanding /init 嵌入内核。',
+        text: 'Makefile 将 FRAME_POOL_MB=256、HEAP_MB=32、FRAME_CACHE_PAGES=256、DMA_POOL_KB=64 导出为 SPARKLE_*；ostd/build.rs 注入并声明 rerun-if-env-changed。kernel/build.rs 按目标架构注入 ostd/src/hal/linker/<arch>.ld 并启用 --gc-sections，同时编译 tests/user/init.c 与 init_start.S 为 freestanding /init 嵌入内核。',
         files: ['ostd/build.rs', 'kernel/build.rs', 'Makefile']
       },
       {

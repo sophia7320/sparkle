@@ -16,12 +16,12 @@
 
 | Makefile 变量 | 环境变量 | 默认值 | 作用 |
 | --- | --- | --- | --- |
-| `FRAME_POOL_MB` | `SPARKLE_FRAME_POOL_MB` | `128` | 物理页池大小（MiB），同时决定 `ram_range()` 大小与内容页帧锁表 `FRAME_LOCKS` 容量 |
+| `FRAME_POOL_MB` | `SPARKLE_FRAME_POOL_MB` | `256` | 物理页池大小（MiB），同时决定 `ram_range()` 大小与内容页帧锁表 `FRAME_LOCKS` 容量 |
 | `HEAP_MB` | `SPARKLE_HEAP_MB` | `32` | 静态内核堆大小（MiB） |
 | `FRAME_CACHE_PAGES` | `SPARKLE_FRAME_CACHE_PAGES` | `256` | 单页 `FrameTracker` 回收缓存页数 |
 | `DMA_POOL_KB` | `SPARKLE_DMA_POOL_KB` | `64` | 静态 DMA 池大小（KiB） |
 
-- 物理页池物理基址：riscv64 `0x84000000`，loongarch64 `0x04000000`；默认 128 MiB 池分别覆盖 `0x84000000..0x8c000000` 与 `0x04000000..0x0c000000`。
+- 物理页池物理基址：riscv64 `0x84000000`，loongarch64 `0x04000000`；默认 256 MiB 池分别覆盖 `0x84000000..0x94000000` 与 `0x04000000..0x14000000`。
 - `FRAME_LOCKS` 表项数量为 `FRAME_POOL_MB * 1024 * 1024 / 4096`，与池大小一致。
 
 ## Makefile 目标

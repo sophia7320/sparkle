@@ -676,6 +676,8 @@ pub struct Process {
     pub clear_child_tid: UserAddr,
     pub resched: bool,
     pub suppress_resched: bool,
+    /// Remaining syscalls allowed to run without auto-fairness reschedule after a futex wake.
+    pub wake_grace: u32,
     pub jump_to_user: bool,
     pub priority: i32,
     pub in_queue: bool,
@@ -721,6 +723,7 @@ impl Process {
             clear_child_tid: UserAddr::default(),
             resched: false,
             suppress_resched: false,
+            wake_grace: 0,
             jump_to_user: false,
             priority: 0,
             in_queue: false,
@@ -848,17 +851,17 @@ impl TaskManager {
         })
     }
 
-    fn dequeue_runnable(&mut self) -> Option<usize> {
+    fn dequeue_runnable(&mut self) -> usize {
         while let Some(entry) = self.queue.pop() {
             let Some(proc) = self.procs.get_mut(&entry.pid) else {
                 continue;
             };
             proc.in_queue = false;
             if proc.state == ProcState::Runnable {
-                return Some(entry.pid);
+                return entry.pid;
             }
         }
-        None
+        usize::MAX
     }
 }
 
@@ -902,8 +905,7 @@ pub fn rearm_timer() {
                 }
                 let deliverable = (proc.sig_pending & !proc.sig_mask) != 0
                     || proc.sig_pending & sig_bit(SIGKILL) != 0;
-                (deliverable || proc.tgid != proc.pid)
-                    .then(|| now.saturating_add(SCHED_TIMESLICE_US))
+                deliverable.then(|| now.saturating_add(SCHED_TIMESLICE_US))
             });
             match (deadline, tick) {
                 (Some(deadline), Some(tick)) => Some(deadline.min(tick)),
@@ -1277,20 +1279,25 @@ pub fn handle_timer_interrupt(frame: &mut TrapFrame) {
                         proc.ctx = Some(*frame);
                     }
                     state.enqueue(current);
-                    if let Some(next) = state.dequeue_runnable() {
-                        if next == current {
-                            returned = true;
-                        } else {
-                            state.current = next;
-                            next_pid = Some(next);
-                        }
-                    } else {
+                    let next = state.dequeue_runnable();
+                    if next == usize::MAX || next == current {
                         returned = true;
+                    } else {
+                        state.current = next;
+                        next_pid = Some(next);
                     }
                 }
             }
             if !returned && next_pid.is_none() {
-                if let Some(pid) = state.dequeue_runnable() {
+                if state
+                    .procs
+                    .get(&current)
+                    .is_some_and(|proc| proc.state == ProcState::Runnable)
+                {
+                    state.enqueue(current);
+                }
+                let pid = state.dequeue_runnable();
+                if pid != usize::MAX {
                     state.current = pid;
                     next_pid = Some(pid);
                 } else if let Some(deadline_us) = earliest_deadline_us(state) {
@@ -1421,6 +1428,10 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                         proc.resched = false;
                         enqueue_current = true;
                         need_schedule = true;
+                    } else if proc.wake_grace > 0 {
+                        proc.wake_grace -= 1;
+                        suppress_next = true;
+                        deliver_now = true;
                     } else {
                         deliver_now = true;
                     }
@@ -1454,7 +1465,8 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                     state.enqueue(current);
                 }
                 expire_timers_locked(state, ostd::hal::current_time_us());
-                if let Some(pid) = state.dequeue_runnable() {
+                let pid = state.dequeue_runnable();
+                if pid != usize::MAX {
                     state.current = pid;
                     next_pid = Some(pid);
                 } else if let Some(deadline_us) = earliest_deadline_us(state) {
@@ -1726,6 +1738,7 @@ fn clone_process(
         },
         resched: false,
         suppress_resched: false,
+        wake_grace: 0,
         jump_to_user: false,
         priority,
         in_queue: false,
@@ -1733,6 +1746,7 @@ fn clone_process(
         robust_list: UserAddr::default(),
     };
     state.procs.insert(child_pid, Box::new(child));
+    state.enqueue(current);
     state.enqueue(child_pid);
     if let Some(parent) = state.procs.get_mut(&current) {
         parent.resched = true;
@@ -2445,6 +2459,7 @@ fn futex_wake_addr(addr: usize, count: usize) -> SyscallResult {
             proc.state = ProcState::Runnable;
             proc.futex_addr = 0;
             proc.futex_deadline_ms = 0;
+            proc.wake_grace = 4;
             if !net_wait {
                 if let Some(ctx) = proc.ctx.as_mut() {
                     ctx.set_syscall_return(0);
@@ -2484,6 +2499,7 @@ pub fn futex_requeue(
             proc.state = ProcState::Runnable;
             proc.futex_addr = 0;
             proc.futex_deadline_ms = 0;
+            proc.wake_grace = 4;
             if let Some(ctx) = proc.ctx.as_mut() {
                 ctx.set_syscall_return(0);
             }
