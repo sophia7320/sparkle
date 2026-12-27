@@ -257,6 +257,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
     let mut robust_wakes = Vec::new();
     let shared = shares_fd_table(state, current);
     let mut retired = None;
+    let mut replaced_deferred = None;
     if let Some(proc) = find_proc_mut(state, current) {
         is_thread = proc.tgid != proc.pid;
         if proc.clear_child_tid.as_usize() != 0 {
@@ -287,9 +288,7 @@ pub fn exit_current(code: i32) -> SyscallResult {
         parent_pid = proc.ppid;
     }
     if let Some(space) = retired {
-        if let Some(old) = state.deferred_space.replace(space) {
-            drop(old);
-        }
+        replaced_deferred = state.deferred_space.replace(space);
     }
     if parent_pid != 0 && !is_thread {
         let status = exit_wait_status(code).to_le_bytes();
@@ -320,6 +319,9 @@ pub fn exit_current(code: i32) -> SyscallResult {
         notify_parent_sigchld(state, parent_pid);
     }
     drop(guard);
+    if let Some(old) = replaced_deferred {
+        drop(old);
+    }
     closed.wake();
     for addr in robust_wakes {
         let _ = futex_wake_addr(addr, 1);

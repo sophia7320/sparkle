@@ -1,3 +1,5 @@
+use alloc_crate::vec::Vec;
+
 use crate::hal::flush_tlb;
 use crate::hal::paging::Arch as ActivePaging;
 use crate::mm::{PagingArch, UserPerm};
@@ -24,17 +26,26 @@ impl AddressSpace {
         if level == 0 {
             return self.fork_leaf_table(child, table, child_table);
         }
-        for entry in 0..ENTRIES_PER_TABLE {
-            let pte = self.read_entry(table, entry);
-            if !ActivePaging::is_table(pte) {
-                continue;
+        let mut branches = Vec::new();
+        {
+            let parent_page = &self.tables[table];
+            let _guard = parent_page.lock.read();
+            let parent_phys = parent_page.phys_addr();
+            for entry in 0..ENTRIES_PER_TABLE {
+                let pte = TablePage::read_pte_at(parent_phys, entry);
+                if !ActivePaging::is_table(pte) {
+                    continue;
+                }
+                let Some(phys) = ActivePaging::table_phys(pte) else {
+                    continue;
+                };
+                let Some(next_table) = self.table_index(phys) else {
+                    continue;
+                };
+                branches.push((entry, next_table));
             }
-            let Some(phys) = ActivePaging::table_phys(pte) else {
-                continue;
-            };
-            let Some(next_table) = self.table_index(phys) else {
-                continue;
-            };
+        }
+        for (entry, next_table) in branches {
             let child_next = child.ensure_child(child_table, entry)?;
             self.fork_table(child, next_table, child_next, level - 1)?;
         }
