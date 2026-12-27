@@ -9,7 +9,7 @@
 - **串口**：16550 MMIO `0x1fe001e0`。
 - **关机**：ACPI GED sleep-control 寄存器 `0x100e001c` 写入 `(5 << 2) | 0x20`（S5）。
 - **待机**：`spin_loop`。
-- **时间**：`rdtime.d` 与 `cpucfg` 报告的计时频率换算。
+- **时间**：`rdtime.d` 与 `cpucfg` 报告的计时频率换算；频率首次读取后缓存。
 - **屏障/TLB**：`fence` 使用 `dbar 0`；`flush_tlb` 执行 `dbar 0`、`invtlb 0x0`、`dbar 0`。
 
 ## 中断与 supervisor timer

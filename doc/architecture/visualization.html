@@ -2079,7 +2079,7 @@ const NODES = {
       '常量：AF_INET=2、AF_INET6=10、TOKEN_BASE=0x4000_0000、TOKEN_COUNT=0x0400_0000、WAKE_ID=0x3000_0000、TCP_RX_LIMIT=256 KiB、UDP_RX_LIMIT=16、UDP_MAX_PAYLOAD=65536、DEFAULT_SOCKBUF=212_992。',
       'TCP 为面向连接的字节队列，每对端接收队列上限 256 KiB；UDP 为报文队列，每 socket 最多 16 个报文、单报文最大 65536 字节；socketpair 由 fs::fd 的 SocketPair{read_id,write_id} 两条管道表示。',
       'SockAddr 支持任意地址、loopback、IPv4-mapped IPv6 转换；NetState 管理 socket、token、端口与端点状态，由 ostd::sync::Mutex 保护。',
-      '阻塞重试经 process::block_retry_until：以 WaitingFutex + WAKE_ID 等待，由 net::wake_net（futex_wake WAKE_ID）或超时唤醒；poll/select 使用 WaitingPoll 与 socket_select_ready。'
+      '阻塞重试经 process::block_retry_until：以 WaitingFutex + WAKE_ID 等待，由 net::wake_net（wake_net_waiters 唤醒 WAKE_ID 与 WaitingPoll）或超时唤醒；poll/select 使用 WaitingPoll 与 socket_select_ready。'
     ],
     interfaces: ['NetState/Socket/Proto/SockAddr/Datagram；net::wake_net、net::with_net；net::api 导出 socket_read/socket_write/socket_fcntl_flags/socket_set_flags/socket_select_ready 供 fs::fd/fs::api 使用。'],
     limits: ['仅进程内 loopback；无 ICMP、raw socket、路由或真实网卡收发；virtio-net 未接入本栈；select_deadlines/wait_args 字段保留但不再由 pselect6/dispatch 读写。']
@@ -2518,7 +2518,7 @@ const FLOWS = [
       },
       {
         title: '阻塞、唤醒与非阻塞', sub: 'WaitingFutex + WAKE_ID · WaitingPoll · O_NONBLOCK', node: 'kernel-net-api',
-        text: 'accept/connect/read/write 或打开/UDP 队列满时，net::api 通过 process::block_retry_until(deadline_ms) 将任务置为 WaitingFutex，futex_addr=net::WAKE_ID 并 rewind_sepc(4)，由 net::wake_net 调用 futex_wake(WAKE_ID) 或 supervisor timer deadline 唤醒重试；O_NONBLOCK 来自 FileObject::Socket(token) 的 fcntl flags（F_GETFL/F_SETFL 经 fs::fd 委托 socket_fcntl_flags/socket_set_flags），非阻塞返回 EAGAIN/EINPROGRESS 等错误。ppoll/pselect6 等待使用独立的 WaitingPoll 状态与 poll_deadline_ms。',
+        text: 'accept/connect/read/write 或打开/UDP 队列满时，net::api 通过 process::block_retry_until(deadline_ms) 将任务置为 WaitingFutex，futex_addr=net::WAKE_ID 并 rewind_sepc(4)，由 net::wake_net 调用 wake_net_waiters 或 supervisor timer deadline 唤醒重试；O_NONBLOCK 来自 FileObject::Socket(token) 的 fcntl flags（F_GETFL/F_SETFL 经 fs::fd 委托 socket_fcntl_flags/socket_set_flags），非阻塞返回 EAGAIN/EINPROGRESS 等错误。ppoll/pselect6 等待使用独立的 WaitingPoll 状态与 poll_deadline_ms。',
         files: ['kernel/src/net/api.rs', 'kernel/src/net/mod.rs', 'kernel/src/fs/fd.rs', 'kernel/src/task/process.rs']
       },
       {

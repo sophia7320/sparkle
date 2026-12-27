@@ -169,15 +169,22 @@ fn read_cpucfg(index: usize) -> usize {
 }
 
 fn timer_frequency_hz() -> u64 {
+    static CACHED_FREQ_HZ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    let cached = CACHED_FREQ_HZ.load(core::sync::atomic::Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
     let base_freq = read_cpucfg(4) & 0xffff_ffff;
     let mul_div = read_cpucfg(5);
     let mul = mul_div & 0xffff;
     let div = (mul_div >> 16) & 0xffff;
-    if mul == 0 || div == 0 {
-        return 100_000_000;
-    }
-    let freq = (base_freq * mul / div) as u64;
-    if freq == 0 { 100_000_000 } else { freq }
+    let freq = if mul == 0 || div == 0 {
+        100_000_000
+    } else {
+        ((base_freq * mul / div) as u64).max(1)
+    };
+    CACHED_FREQ_HZ.store(freq, core::sync::atomic::Ordering::Relaxed);
+    freq
 }
 
 /// Monotonic time in microseconds since an arbitrary kernel epoch.

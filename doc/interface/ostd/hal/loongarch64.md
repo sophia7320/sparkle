@@ -90,7 +90,7 @@ pub fn acknowledge_timer_interrupt();
 pub fn set_next_timer_after_us(delta_us: u64);
 ```
 
-- `read_time`：`rdtime.d` 读取稳定计数器；`timer_frequency_hz` 由 `cpucfg(4)` 基础频率与 `cpucfg(5)` 的 `mul`/`div` 计算，`mul`/`div` 为 0 或结果 0 时回退 `100_000_000` Hz。
+- `read_time`：`rdtime.d` 读取稳定计数器；`timer_frequency_hz` 首次由 `cpucfg(4)` 基础频率与 `cpucfg(5)` 的 `mul`/`div` 计算并缓存到静态原子值，`mul`/`div` 为 0 时回退 `100_000_000` Hz，结果至少为 1。
 - `current_time_us`：按频率把 ticks 换算为秒与微秒（饱和运算）；`current_time_ms = current_time_us() / 1_000`。
 - `busy_wait_ms`：按频率计算每毫秒 tick（至少 1）并 `spin_loop` 忙等。
 - `enable_timer_interrupt`：置 `ECFG`（CSR 0x4）bit 11（`ECFG_TIMER`）。

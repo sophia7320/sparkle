@@ -1054,24 +1054,33 @@ fn earliest_deadline_us(state: &TaskManager) -> Option<u64> {
 
 /// Arms or disarms the supervisor timer for the earliest pending deadline.
 pub fn rearm_timer() {
-    let now = ostd::hal::current_time_us();
-    let earliest = {
+    let (deadline, deliverable) = {
         let guard = TASK_MANAGER.lock();
-        guard.as_ref().and_then(|state| {
-            let deadline = earliest_deadline_us(state);
-            let tick = find_proc(state, state.current).and_then(|proc| {
-                if proc.state != ProcState::Runnable {
-                    return None;
-                }
-                let deliverable = (proc.sig_pending & !proc.sig_mask) != 0
-                    || proc.sig_pending & sig_bit(SIGKILL) != 0;
-                deliverable.then(|| now.saturating_add(SCHED_TIMESLICE_US))
-            });
-            match (deadline, tick) {
-                (Some(deadline), Some(tick)) => Some(deadline.min(tick)),
-                (deadline, tick) => deadline.or(tick),
+        let Some(state) = guard.as_ref() else {
+            if TIMER_ARMED_DEADLINE.swap(0, AtomicOrdering::Relaxed) != 0 {
+                ostd::hal::acknowledge_timer_interrupt();
             }
-        })
+            return;
+        };
+        let deadline = earliest_deadline_us(state);
+        let deliverable = find_proc(state, state.current).is_some_and(|proc| {
+            proc.state == ProcState::Runnable
+                && ((proc.sig_pending & !proc.sig_mask) != 0
+                    || proc.sig_pending & sig_bit(SIGKILL) != 0)
+        });
+        (deadline, deliverable)
+    };
+    if deadline.is_none() && !deliverable {
+        if TIMER_ARMED_DEADLINE.swap(0, AtomicOrdering::Relaxed) != 0 {
+            ostd::hal::acknowledge_timer_interrupt();
+        }
+        return;
+    }
+    let now = ostd::hal::current_time_us();
+    let tick = deliverable.then(|| now.saturating_add(SCHED_TIMESLICE_US));
+    let earliest = match (deadline, tick) {
+        (Some(deadline), Some(tick)) => Some(deadline.min(tick)),
+        (deadline, tick) => deadline.or(tick),
     };
     let prev = TIMER_ARMED_DEADLINE.load(AtomicOrdering::Relaxed);
     match earliest {
@@ -1166,20 +1175,45 @@ fn interrupt_blocked_proc(proc: &mut Process) -> bool {
     }
 }
 
-fn expire_timers_locked(state: &mut TaskManager, now_us: u64) -> bool {
-    let now_ms = now_us / 1000;
+struct LazyClock {
+    us: Option<u64>,
+    ms: Option<u64>,
+}
+
+impl LazyClock {
+    fn us(&mut self) -> u64 {
+        if let Some(value) = self.us {
+            value
+        } else {
+            let value = ostd::hal::current_time_us();
+            self.us = Some(value);
+            value
+        }
+    }
+
+    fn ms(&mut self) -> u64 {
+        if let Some(value) = self.ms {
+            value
+        } else {
+            let value = self.us() / 1000;
+            self.ms = Some(value);
+            value
+        }
+    }
+}
+
+fn expire_timers_locked(state: &mut TaskManager) -> bool {
+    let mut clock = LazyClock { us: None, ms: None };
     let mut woke = false;
-    let pids: Vec<usize> = state.procs.keys().copied().collect();
-    for pid in pids {
-        let runnable = {
-            let Some(proc) = find_proc_mut(state, pid) else {
-                continue;
-            };
-            if proc.state == ProcState::Zombie {
-                continue;
-            }
-            let was_runnable = proc.state == ProcState::Runnable;
-            if proc.alarm_next_us != 0 && proc.alarm_next_us <= now_us {
+    let mut woke_pids: Vec<usize> = Vec::new();
+    for (&pid, proc) in state.procs.iter_mut() {
+        if proc.state == ProcState::Zombie {
+            continue;
+        }
+        let was_runnable = proc.state == ProcState::Runnable;
+        if proc.alarm_next_us != 0 {
+            let now_us = clock.us();
+            if proc.alarm_next_us <= now_us {
                 proc.sig_pending |= sig_bit(SIGALRM);
                 if proc.alarm_interval_us != 0 {
                     let mut next = proc.alarm_next_us.saturating_add(proc.alarm_interval_us);
@@ -1191,14 +1225,18 @@ fn expire_timers_locked(state: &mut TaskManager, now_us: u64) -> bool {
                     proc.alarm_next_us = 0;
                 }
             }
-            match proc.state {
-                ProcState::Sleeping if proc.sleep_until_ms <= now_ms => {
+        }
+        match proc.state {
+            ProcState::Sleeping => {
+                let now_ms = clock.ms();
+                if proc.sleep_until_ms <= now_ms {
                     proc.sleep_until_ms = 0;
                     proc.state = ProcState::Runnable;
                 }
-                ProcState::WaitingFutex
-                    if proc.futex_deadline_ms != 0 && proc.futex_deadline_ms <= now_ms =>
-                {
+            }
+            ProcState::WaitingFutex if proc.futex_deadline_ms != 0 => {
+                let now_ms = clock.ms();
+                if proc.futex_deadline_ms <= now_ms {
                     if proc.futex_addr != crate::net::WAKE_ID {
                         if let Some(ctx) = proc.ctx.as_deref_mut() {
                             ctx.set_syscall_return(Errno::ETIMEDOUT.as_isize());
@@ -1208,37 +1246,41 @@ fn expire_timers_locked(state: &mut TaskManager, now_us: u64) -> bool {
                     proc.futex_deadline_ms = 0;
                     proc.state = ProcState::Runnable;
                 }
-                ProcState::WaitingPoll
-                    if proc.poll_deadline_ms != 0 && proc.poll_deadline_ms <= now_ms =>
-                {
+            }
+            ProcState::WaitingPoll if proc.poll_deadline_ms != 0 => {
+                let now_ms = clock.ms();
+                if proc.poll_deadline_ms <= now_ms {
                     proc.state = ProcState::Runnable;
                 }
-                _ => {}
             }
-            if proc.state == ProcState::WaitingSignal
-                && !complete_sigwait_locked(proc)
-                && proc.sigwait_deadline_ms != 0
-                && proc.sigwait_deadline_ms <= now_ms
-            {
-                if let Some(ctx) = proc.ctx.as_deref_mut() {
-                    ctx.set_syscall_return(Errno::EAGAIN.as_isize());
-                }
-                proc.sigwait_set = 0;
-                proc.sigwait_info = UserAddr::default();
-                proc.sigwait_deadline_ms = 0;
-                proc.state = ProcState::Runnable;
-            }
-            let pending = proc.sig_pending & !proc.sig_mask;
-            let kill = proc.sig_pending & sig_bit(SIGKILL);
-            if (pending != 0 || kill != 0) && proc.state != ProcState::Runnable {
-                interrupt_blocked_proc(proc);
-            }
-            proc.state == ProcState::Runnable && !was_runnable
-        };
-        if runnable {
-            woke = true;
-            state.enqueue(pid);
+            _ => {}
         }
+        if proc.state == ProcState::WaitingSignal && !complete_sigwait_locked(proc) {
+            if proc.sigwait_deadline_ms != 0 {
+                let now_ms = clock.ms();
+                if proc.sigwait_deadline_ms <= now_ms {
+                    if let Some(ctx) = proc.ctx.as_deref_mut() {
+                        ctx.set_syscall_return(Errno::EAGAIN.as_isize());
+                    }
+                    proc.sigwait_set = 0;
+                    proc.sigwait_info = UserAddr::default();
+                    proc.sigwait_deadline_ms = 0;
+                    proc.state = ProcState::Runnable;
+                }
+            }
+        }
+        let pending = proc.sig_pending & !proc.sig_mask;
+        let kill = proc.sig_pending & sig_bit(SIGKILL);
+        if (pending != 0 || kill != 0) && proc.state != ProcState::Runnable {
+            interrupt_blocked_proc(proc);
+        }
+        if proc.state == ProcState::Runnable && !was_runnable {
+            woke = true;
+            woke_pids.push(pid);
+        }
+    }
+    for pid in woke_pids {
+        state.enqueue(pid);
     }
     woke
 }
@@ -1421,7 +1463,7 @@ pub fn handle_timer_interrupt(frame: &mut TrapFrame) {
                 rearm_timer();
                 return;
             };
-            expire_timers_locked(state, ostd::hal::current_time_us());
+            expire_timers_locked(state);
             let current = state.current;
             let runnable =
                 find_proc(state, current).is_some_and(|proc| proc.state == ProcState::Runnable);
@@ -1593,7 +1635,7 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
                 need_schedule = true;
             }
             if deliver_now {
-                let woke = expire_timers_locked(state, ostd::hal::current_time_us());
+                let woke = expire_timers_locked(state);
                 if deliver_pending_locked(state, current, frame, &mut closed) {
                     if let Some(proc) = find_proc_mut(state, current) {
                         proc.set_ctx(frame);
@@ -1609,7 +1651,7 @@ pub fn finish_syscall(frame: &mut TrapFrame, result: isize) {
             }
             if need_schedule && !returned {
                 state.enqueue(current);
-                expire_timers_locked(state, ostd::hal::current_time_us());
+                expire_timers_locked(state);
                 let pid = state.dequeue_runnable();
                 if pid != usize::MAX {
                     state.current = pid;
@@ -2025,21 +2067,29 @@ pub fn wait_pipe_write(id: usize) -> bool {
     true
 }
 
-pub fn wake_poll_waiters() {
+/// Wakes waiters registered on the loopback network event channel and poll waiters.
+pub fn wake_net_waiters() {
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
         return;
     };
-    let pids: Vec<usize> = state
-        .procs
-        .iter()
-        .filter(|(_, proc)| proc.state == ProcState::WaitingPoll)
-        .map(|(&pid, _)| pid)
-        .collect();
-    for pid in pids {
-        if let Some(proc) = find_proc_mut(state, pid) {
+    let mut pids: Vec<usize> = Vec::new();
+    for (&pid, proc) in state.procs.iter_mut() {
+        if proc.state == ProcState::WaitingFutex && proc.futex_addr == crate::net::WAKE_ID {
             proc.state = ProcState::Runnable;
+            proc.futex_addr = 0;
+            proc.futex_deadline_ms = 0;
+            proc.wake_grace = 4;
+            pids.push(pid);
         }
+    }
+    for (&pid, proc) in state.procs.iter_mut() {
+        if proc.state == ProcState::WaitingPoll {
+            proc.state = ProcState::Runnable;
+            pids.push(pid);
+        }
+    }
+    for pid in pids {
         state.enqueue(pid);
     }
 }
@@ -2054,24 +2104,17 @@ pub fn wake_pipe_writers(id: usize) {
 }
 
 fn wake_pipe_writers_inner(id: usize) {
-    let waiter = {
-        let guard = TASK_MANAGER.lock();
-        let Some(state) = guard.as_ref() else {
-            return;
-        };
-        state.procs.iter().find_map(|(&pid, proc)| {
-            if proc.state != ProcState::WaitingPipe {
-                return None;
-            }
-            let wait = proc.pending_pipe.as_ref()?;
-            (wait.write && wait.id == id).then_some(pid)
-        })
-    };
-    let Some(pid) = waiter else {
-        return;
-    };
     let mut guard = TASK_MANAGER.lock();
     let Some(state) = guard.as_mut() else {
+        return;
+    };
+    let Some(pid) = state.procs.iter().find_map(|(&pid, proc)| {
+        if proc.state != ProcState::WaitingPipe {
+            return None;
+        }
+        let wait = proc.pending_pipe.as_ref()?;
+        (wait.write && wait.id == id).then_some(pid)
+    }) else {
         return;
     };
     if let Some(proc) = find_proc_mut(state, pid) {

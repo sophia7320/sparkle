@@ -233,8 +233,8 @@ pub struct ProcInfo {
 - `default_rlimits()`：全部 `RLIMIT_COUNT` 项为 `(RLIM_INFINITY, RLIM_INFINITY)`，覆盖 `RLIMIT_STACK(3) = (8 MiB, RLIM_INFINITY)` 与 `RLIMIT_NOFILE(7) = (1024, 1024)`；`fork`/`clone` 继承父表。
 - `deferred_space`：当前进程退出或被杀时取出的旧 `SharedSpace` 暂存于此，在下一次 `resume_process_locked` 切换到另一任务后于任务锁外释放（避免在锁持有期间执行地址空间析构）；由 `start_init` 初始化为 `None`。
 - 关闭事件由 `fs::fd::CloseEvents`（字段 `wake_readers`/`wake_writers`/`net_tokens`）收集；`CloseEvents::record(&FileObject)` 记录槽对象产生的管道/网络唤醒，`append` 合并，`wake(&mut self)` 在释放任务表锁后唤醒管道读者/写者、清理无写者的 net socket 并调用 `net::wake_net()`（见 `../fs/fd.md`）。私有 `earliest_deadline_us(state) -> Option<u64>` 返回所有非 `Zombie` 进程的最近截止时间（微秒）：`alarm_next_us`（非 0）、`Sleeping` 的 `sleep_until_ms * 1000`、`WaitingFutex` 的 `futex_deadline_ms * 1000`、`WaitingPoll` 的 `poll_deadline_ms * 1000`、`WaitingSignal` 的 `sigwait_deadline_ms * 1000` 的最小值。
-- `pub fn rearm_timer()`：在锁内计算 `earliest_deadline_us` 与可选调度片 tick：当前进程为 `Runnable` 且存在可投递 pending 信号（`sig_pending & !sig_mask != 0` 或 `SIGKILL` pending）时，tick = `now + SCHED_TIMESLICE_US`；取 `earliest.min(tick)`（仅存在其一时取其一）。与 `TIMER_ARMED_DEADLINE` 比较：有最早截止且（从未装载、早于当前装载、或当前装载已过期）时调用 `ostd::hal::set_next_timer_after_us(delta_us.max(1))` 并记录；无截止且此前已装载时调用 `ostd::hal::acknowledge_timer_interrupt()` 并清零。公平性由系统调用返回时的重调度请求提供，tick 不对普通单线程进程周期性触发抢占。
-- 私有 `expire_timers_locked(state, now_us) -> bool`：遍历所有非 `Zombie` 进程：
+- `pub fn rearm_timer()`：先在任务表锁内计算 `earliest_deadline_us` 与“当前 `Runnable` 进程是否存在可投递 pending 信号（`sig_pending & !sig_mask != 0` 或 `SIGKILL` pending）”；两者都不存在时直接按需确认并清零 `TIMER_ARMED_DEADLINE`，不读取时钟。存在截止或信号 tick 时才读取 `current_time_us`：有信号 tick 时 tick = `now + SCHED_TIMESLICE_US`；取 `earliest.min(tick)`（仅存在其一时取其一）。与 `TIMER_ARMED_DEADLINE` 比较：有最早截止且（从未装载、早于当前装载、或当前装载已过期）时调用 `ostd::hal::set_next_timer_after_us(delta_us.max(1))` 并记录；无截止且此前已装载时调用 `ostd::hal::acknowledge_timer_interrupt()` 并清零。公平性由系统调用返回时的重调度请求提供，tick 不对普通单线程进程周期性触发抢占。
+- 私有 `expire_timers_locked(state) -> bool`：遍历 `state.procs.iter_mut()` 中的所有非 `Zombie` 进程；仅在实际检查 alarm/sleep/futex/poll/sigwait 截止时间时通过局部 `LazyClock` 读取一次当前时间（同一次遍历内复用微秒与毫秒值），无定时器时不调用 HAL 时钟；仅在进程由非 `Runnable` 转为 `Runnable` 时收集 pid 并在遍历结束后 `enqueue`，不分配全量 pid 列表：
   - `alarm_next_us != 0 && alarm_next_us <= now_us`：置 `sig_pending |= sig_bit(SIGALRM)`；若 `alarm_interval_us != 0`，下一触发 = `alarm_next_us + interval`（不晚于当前时间则重设为 `now_us + interval`），否则清 `alarm_next_us=0`。
   - `Sleeping` 且 `sleep_until_ms <= now_ms`：清 `sleep_until_ms=0`，置 `Runnable`。
   - `WaitingFutex` 且 `futex_deadline_ms != 0 && <= now_ms`：仅当 `futex_addr != crate::net::WAKE_ID` 时设置 `ctx` 返回 `ETIMEDOUT.as_isize()`；清 `futex_addr`/`futex_deadline_ms`，置 `Runnable`（`WAKE_ID` 的网络/pselect 重试超时由调用者重跑后按 `poll_deadline_ms` 过期处理）。
@@ -284,7 +284,7 @@ pub fn handle_lazy_page_fault(va: UserAddr) -> bool;
   10. 说明：代码对 `fatal` 集合不进入第 4 步的忽略分支；其默认动作（`SIG_DFL`）已在第 3 步强制终止，若显式设置 `SIG_IGN` 则仍会走帧构造路径（未额外拦截）。未使用的 `restorer` 字段不回写 trampoline。
 - 私有 `resume_process_locked(state, pid, frame, closed) -> bool`：取 `procs[pid]` 与 `ctx`（缺失则记录 `scheduler: ...` 并 `hal::exit(1)`）；`*frame = ctx`；激活该进程 `space`；若 `state.deferred_space` 有旧 `SharedSpace` 则 `take()` 后在此释放；调用 `deliver_pending_locked`；存活则 `proc.ctx = Some(*frame)` 并返回 `true`，被信号杀死返回 `false`。
 - `handle_timer_interrupt(frame)`：先 `ostd::hal::acknowledge_timer_interrupt()` 与清零 `TIMER_ARMED_DEADLINE`；循环：
-  - 锁 `TASK_MANAGER`；未初始化则解锁、`rearm_timer()` 并返回；调用 `expire_timers_locked(state, ostd::hal::current_time_us())`。
+  - 锁 `TASK_MANAGER`；未初始化则解锁、`rearm_timer()` 并返回；调用 `expire_timers_locked(state)`。
   - 若当前进程 `state == Runnable`：保存 `proc.ctx = Some(*frame)`；调用 `deliver_pending_locked(state,current,frame,&mut closed)`：存活则再保存 `proc.ctx`，`state.enqueue(current)`；若 `dequeue_runnable()` 取到 next：若 `next == current` 标记 `returned=true`（继续用当前 `frame` 返回用户态），否则 `state.current=next`、`next_pid=Some(next)`；若队列无项则 `returned=true`。
   - 若未 `returned` 且未选出 `next_pid`：当前进程仍为 `Runnable` 时先入队；尝试 `dequeue_runnable()`；否则若 `earliest_deadline_us(state)` 为 `Some` 计算当前距截止的 `wait_us`；否则 `exit_now=true`。
   - 释放锁后 `closed.wake()`；`returned` 为真则 `rearm_timer()` 后返回；`exit_now` 则 `crate::hal::exit(0)`；`wait_us` 有值时以 `busy_wait_ms(delay_us.div_ceil(1000).max(1))` 忙等后继续循环；否则若选到 `next_pid`，锁表调用 `resume_process_locked`，锁外 `closed.wake()`，存活则 `rearm_timer()` 返回，否则继续循环。定时中断在用户态被抢占后由该函数更新 `frame` 并交付 pending 信号或切换进程。
@@ -295,8 +295,8 @@ pub fn handle_lazy_page_fault(va: UserAddr) -> bool;
   1. 锁 `TASK_MANAGER`；未初始化：若 `pending_result` 仍有值则 `frame.set_syscall_return(r)`，`rearm_timer()` 并返回。
   2. 取当前进程；`jump_to_user` 为真：清标志、把 `proc.ctx` 写入 `*frame`、激活 `space`、`pending_result=None`、`deliver_now=true`（`execve` 新镜像不接收旧 syscall 返回值）。
   3. 否则若 `pending_result` 有值且进程 `state == Runnable`：取 `r` 写 `frame.set_syscall_return(r)`，保存 `proc.ctx=Some(*frame)`；若 `proc.suppress_resched` 为真（控制台写等抑制节流）则清 `suppress_resched`/`resched`、`suppress_next=true`、`deliver_now=true`；否则若 `proc.resched` 则清标志、`enqueue_current=true, need_schedule=true`（显式重调度请求总是让出，不要求有其他就绪任务）；否则若 `proc.wake_grace > 0` 则减一并设 `suppress_next=true`、`deliver_now=true`；否则 `deliver_now=true`。其他情况：`pending_result=None`、`need_schedule=true`（阻塞/僵尸/缺失进程）。
-  4. 若 `deliver_now`：`woke = expire_timers_locked(state, current_time_us())`；`deliver_pending_locked(state,current,frame,&mut closed)`：存活则保存 `proc.ctx=Some(*frame)`，若 `!suppress_next && (woke || state.has_other_runnable(current))` 则 `enqueue_current=true, need_schedule=true`，否则 `returned=true`（无其他就绪/唤醒，直接返回当前 frame）；被信号杀死则 `need_schedule=true, enqueue_current=false`。
-  5. 若 `need_schedule && !returned`：按 `enqueue_current` 入队当前进程；`expire_timers_locked`；`dequeue_runnable()` 选 `next_pid`（更新 `state.current`）；否则 `earliest_deadline_us` 给出 `wait_us`；否则 `exit_now=true`。
+  4. 若 `deliver_now`：`woke = expire_timers_locked(state)`；`deliver_pending_locked(state,current,frame,&mut closed)`：存活则保存 `proc.ctx=Some(*frame)`，若 `!suppress_next && (woke || state.has_other_runnable(current))` 则 `enqueue_current=true, need_schedule=true`，否则 `returned=true`（无其他就绪/唤醒，直接返回当前 frame）；被信号杀死则 `need_schedule=true, enqueue_current=false`。
+ 5. 若 `need_schedule && !returned`：按 `enqueue_current` 入队当前进程；`expire_timers_locked(state)`；`dequeue_runnable()` 选 `next_pid`（更新 `state.current`）；否则 `earliest_deadline_us` 给出 `wait_us`；否则 `exit_now=true`。
   6. 释放锁；`closed.wake()`；`returned` 则 `rearm_timer()` 返回；`exit_now` 则 `crate::hal::exit(0)`；`wait_us` 有值则 `busy_wait_ms(ceil ms max 1)` 后继续循环；`next_pid` 有值则重新锁表 `resume_process_locked`，锁外 `closed.wake()`，存活则 `rearm_timer()` 返回，否则 `pending_result=None` 继续循环。
   - 说明：调度切入通过恢复 `TrapFrame` 到 `frame` 完成；定时抢占可发生在用户态，syscall 阻塞时由定时器中断/事件唤醒后按上述循环恢复。`request_resched()`（置 `resched=true`）用于 `sched_yield` 与管道写入；`suppress_resched()`（置 `suppress_resched=true`）用于控制台写批量输出，避免每次 `write` 都触发上下文切换。
 - `handle_page_fault(va)`：获取当前进程 `SharedSpace`（`share()`），调用 `space.handle_fault(va)`；无当前进程返回 `false`。
@@ -410,7 +410,7 @@ pub fn has_pipe_writer(id: usize) -> bool;
 pub fn wait_pipe_read(id: usize, addr: UserAddr, len: usize) -> bool;
 pub fn has_pipe_reader(id: usize) -> bool;
 pub fn wait_pipe_write(id: usize) -> bool;
-pub fn wake_poll_waiters();
+pub fn wake_net_waiters();
 pub fn wake_pipe_writers(id: usize);
 pub fn wake_pipe_readers(id: usize);
 ```
@@ -418,9 +418,9 @@ pub fn wake_pipe_readers(id: usize);
 - `has_pipe_writer(id)`：锁任务表，扫描非 `Zombie` 进程的 `proc.fds.has_writer(id)`：匹配 `FileObject::PipeWrite(id)`、`SocketPair { write_id == id }` 或 `Socket(token == id)` 即真。`has_pipe_reader(id)` 扫描 `proc.fds.has_reader(id)`：匹配 `PipeRead(id)` 或 `SocketPair { read_id == id }`（`Socket(token)` 不匹配 reader）。
 - `wait_pipe_read(id, addr, len) -> bool`：先检查 `has_pipe_writer(id)`，无写端返回 `false`（不改状态）；锁任务表，取当前进程，置 `state=WaitingPipe`、`pending_pipe=Some(PipeWait{id,addr,len,write:false})`；返回 `true`。
 - `wait_pipe_write(id) -> bool`：先检查 `has_pipe_reader(id)`，无读端返回 `false`（调用者据此返回 `EPIPE`）；锁任务表，取当前进程，置 `state=WaitingPipe`、`pending_pipe=Some(PipeWait{id,addr:default(),len:0,write:true})`；若存在保存的 `ctx`，调用 `ctx.rewind_sepc(4)`（使系统调用在唤醒后重新执行）；返回 `true`。
-- 私有 `wake_pipe_writers_inner(id)`：锁任务表查找首个 `state==WaitingPipe` 且 `pending_pipe.write && pending_pipe.id == id` 的进程 pid；释放锁后重新加锁，置该进程 `state=Runnable`、`pending_pipe=None`、`enqueue`；不写返回值（写 syscall 已在 `wait_pipe_write` 时回退 sepc，由重试完成）。
+- 私有 `wake_pipe_writers_inner(id)`：在单次任务表锁内查找首个 `state==WaitingPipe` 且 `pending_pipe.write && pending_pipe.id == id` 的进程，置该进程 `state=Runnable`、`pending_pipe=None`、`enqueue`；不写返回值（写 syscall 已在 `wait_pipe_write` 时回退 sepc，由重试完成）。
 - 私有 `wake_pipe_readers_inner(id)`：循环处理：锁任务表查找首个 `state==WaitingPipe` 且 `pending_pipe.write == false && pending_pipe.id == id` 的进程，记录 `(pid, addr, len)`；无则返回；释放锁，`count = min(len, 4096)`；`count <= 256` 使用栈缓冲，否则使用 `vec![0;count]`；`with_vfs(|vfs| vfs.pipe_read(id,&mut buf))` 失败 → 返回；`eof = data.is_empty() && !has_pipe_writer(id)`；若 `data.is_empty() && !eof` → 返回；由 `finish_pipe_reader` 锁任务表取 `procs[pid]`（缺失返回）：若 `!eof`，使用 `proc.space.write_user(addr, data)` 写入并设置 `proc.ctx` 返回 `data.len()`（写成功）或 `EFAULT.as_isize()`（失败）；若 `eof`，设置 `ctx` 返回 0；置 `state=Runnable`、`pending_pipe=None`、`enqueue(pid)`；释放锁；若 `!data.is_empty()` 调 `wake_pipe_writers_inner(id)`（腾出管道空间）；继续循环唤醒下一个读者。
-- 公开 `wake_pipe_writers(id)`/`wake_pipe_readers(id)` 分别执行对应的 `_inner` 后调用私有 `notify_pipe_event()`：`notify_pipe_event()` 调用 `crate::net::wake_net()`，由 `wake_net()` 唤醒 `WaitingFutex + WAKE_ID` 并调用一次 `wake_poll_waiters()`。因此关闭管道端点/读写管道也会使 `ppoll`/`pselect6` 等待者重新检查就绪。`wake_poll_waiters()` 为公开函数：锁任务表收集全部 `WaitingPoll` 进程，逐个置 `Runnable` 并 `enqueue`；无任务管理器时直接返回；不修改 `ctx`。
+- 公开 `wake_pipe_writers(id)`/`wake_pipe_readers(id)` 分别执行对应的 `_inner` 后调用私有 `notify_pipe_event()`：`notify_pipe_event()` 调用 `crate::net::wake_net()`，由 `wake_net()` 经 `wake_net_waiters()` 在一次任务表锁内依次唤醒 `WaitingFutex + WAKE_ID` 与全部 `WaitingPoll` 进程并入队（前者清 futex 字段并设 `wake_grace=4`，后者只转 `Runnable`；不分配全量 pid 列表）。因此关闭管道端点/读写管道也会使 `ppoll`/`pselect6` 等待者重新检查就绪。`wake_net_waiters()` 为公开函数；无任务管理器时直接返回；不修改 `ctx`。
 - 等待者被唤醒后的 `ctx` 已保存返回值和原 sepc（读 syscall 已推进 4 字节；`read_wait` 写等待通过 `wait_pipe_write` 回退 4 字节后重跑）；由调度器恢复。
 
 ## 定时睡眠、futex 与 poll 等待状态
@@ -452,7 +452,7 @@ pub fn block_waiting_poll() -> bool;
 - `block_retry_until(deadline_ms)`：若 `current_pid_value().is_none()` 返回 `EINVAL`；`with_current_process` 将当前进程置 `state=WaitingFutex`、`futex_addr=crate::net::WAKE_ID`、`futex_deadline_ms=deadline_ms`，若保存 `ctx` 则 `ctx.rewind_sepc(4)`（唤醒后重新执行 syscall）；返回 `Ok(0)`；`deadline_ms == 0` 表示无超时。被 `net::api::block_retry`、`fs::api::pselect6_impl` 调用；由 `wake_net`/`futex_wake` 或 timer 唤醒。
 - `yield_current()`：请求当前进程重调度（`request_resched()` 置 `resched = true`）；返回 `Ok(0)`（无当前进程也返回 `Ok(0)`）。`request_resched()` 与 `suppress_resched()` 为公开辅助：前者置 `resched`，后者置 `suppress_resched`（控制台写完成后抑制本系统调用返回处的切换，并在 `finish_syscall` 中清除两个标志）。
 - `poll_wait_active()`：当前进程 `poll_active`（无当前进程 `false`）；`poll_wait_deadline_ms()`：当前进程 `poll_deadline_ms`（`0` 表示无限等；无当前进程 `0`）；`begin_poll_wait(deadline_ms)`：设置当前进程 `poll_active=true`、`poll_deadline_ms=deadline_ms`；`clear_poll_wait()`：清 `poll_active=false`、`poll_deadline_ms=0`。
-- `block_waiting_poll()`：锁任务表取当前进程，置 `state=WaitingPoll`，若存在 `ctx` 调 `ctx.rewind_sepc(4)`（使 `ppoll` 唤醒后重新执行）；成功返回 `true`，无任务/当前进程返回 `false`。`ppoll` 与 `pselect6` 共用 `poll_active`/`poll_deadline_ms`；`ppoll` 使用 `WaitingPoll`（可被 `notify_pipe_event` 的 `wake_poll_waiters` 或 timer 唤醒），`pselect6` 使用 `block_retry_until` 的 `WaitingFutex + WAKE_ID`（由 `wake_net`/pipe event 调用 `net::wake_net` 或 timer 唤醒）。
+- `block_waiting_poll()`：锁任务表取当前进程，置 `state=WaitingPoll`，若存在 `ctx` 调 `ctx.rewind_sepc(4)`（使 `ppoll` 唤醒后重新执行）；成功返回 `true`，无任务/当前进程返回 `false`。`ppoll` 与 `pselect6` 共用 `poll_active`/`poll_deadline_ms`；`ppoll` 使用 `WaitingPoll`（可被 `notify_pipe_event` 的 `wake_net_waiters` 或 timer 唤醒），`pselect6` 使用 `block_retry_until` 的 `WaitingFutex + WAKE_ID`（由 `wake_net`/pipe event 调用 `net::wake_net` 或 timer 唤醒）。
 
 ## 信号与间隔定时器接口
 

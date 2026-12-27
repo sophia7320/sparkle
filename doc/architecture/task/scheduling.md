@@ -40,7 +40,7 @@
 
 1. `earliest_deadline_us` 取所有非 `Zombie` 进程中以下截止时间的最小值：`ITIMER_REAL`、`Sleeping`、`WaitingFutex`、`WaitingPoll`、`WaitingSignal`。
 2. 若当前 `Runnable` 进程存在可投递 pending 信号，或其 `tgid != pid`（非线程组领导者线程），额外装入 5 ms 调度片 tick。
-3. 取调度片 tick 与最近截止时间中的较小值写入 HAL timer。
+3. 取调度片 tick 与最近截止时间中的较小值写入 HAL timer；两者都不存在时不读取当前时间，直接确认并清零 `TIMER_ARMED_DEADLINE`。
 
 `handle_timer_interrupt`：
 
